@@ -138,6 +138,17 @@ impl World{
         Ok(w)
     }
 
+    /// Trusted finite 12-slot choice pilot, same endowment cap and no refill.
+    pub fn with_long_summarized_transform_sequence(config:Config,tasks:Vec<(TransformTask,u64)>,
+        endowment:u64,fee:u64)->Result<Self,Code>{
+        if !(1..=128).contains(&fee){return Err(Code::BadRequest);}
+        let mut w=Self::with_long_persistent_transform_sequence(config,tasks,endowment)?;
+        let e=w.state.transform_escrow.as_mut().unwrap();
+        e.sequence.as_mut().unwrap().declined=Some(vec![]);
+        e.offer_summary_fee=Some(fee);
+        Ok(w)
+    }
+
     /// Trusted opt-in single-offer accounting pilot; no VM enable action.
     pub fn with_persistent_transform_escrow(config:Config,task:TransformTask,
         endowment:u64,price:u64)->Result<Self,Code>{
@@ -197,7 +208,8 @@ impl World{
             let resolved=seq.settled.len().checked_add(declined.len())?;
             let version=u16::try_from(resolved).ok()?;
             let paid=seq.settled.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price_a))?;
-            if seq.max_offers.is_some() || resolved>=3 || resolved.checked_add(seq.pending.len())?>=3 ||
+            let max=seq.max_offers.unwrap_or(3) as usize;
+            if !matches!(max,3|12) || resolved>=max || resolved.checked_add(seq.pending.len())?>=max ||
                 e.paid_at.is_some() || e.paid_a!=0 || e.price_a==0 || e.price_a>e.remaining_a ||
                 e.initial_a>4096 || e.initial_a.checked_sub(paid)!=Some(e.remaining_a) ||
                 o.owner!=0 || o.version!=u64::from(version) || o.bytes!=e.offer ||
@@ -285,7 +297,7 @@ impl World{
         let Some(declined)=seq.declined.as_ref() else{return;};
         let resolved=seq.settled.len()+declined.len();
         let max=seq.max_offers.unwrap_or(3) as usize;
-        if max!=3 || seq.pending.is_empty() || resolved+seq.pending.len()>=max ||
+        if !matches!(max,3|12) || seq.pending.is_empty() || resolved+seq.pending.len()>=max ||
             e.paid_at.is_some() || e.paid_a!=0 || e.price_a==0 || e.price_a>e.remaining_a ||
             seq.settled.iter().any(|r|r.outcome_key==e.outcome_key) ||
             declined.iter().any(|r|r.outcome_key==e.outcome_key){return;}
@@ -2933,6 +2945,181 @@ mod autonomous_pilot{
         }
     }
 
+
+
+    // Four reuse occasions in one finite world. No reset or reinstall.
+    fn repeated_summary_choice_root(mode:u32)->Program{
+        let mut p=if mode==0{chain_root()}else{summary_choice_root(mode)};
+        let f=&mut p.functions[0];
+        let i=|id,op|Instruction{id,op};
+        let header=f.blocks.iter_mut().find(|b|b.id=="chain_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=12;}
+        else{panic!("bounded chain");}
+        if mode==0{p.validate().unwrap();return p;}
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let dispatch=f.blocks.iter_mut().find(|b|b.id=="summary_dispatch").unwrap();
+        dispatch.instructions=vec![i(10,Op::ConstU32(3)),i(11,Op::Mod(90,10)),
+            i(12,Op::ConstU32(1)),i(13,Op::EqU32(11,12))];
+        if let Terminator::Branch{condition,..}=&mut dispatch.terminator{*condition=13;}
+        else{panic!("dispatch branch");}
+        let read=f.blocks.iter_mut().find(|b|b.id=="summary_read").unwrap();
+        read.instructions=vec![i(10,Op::ConstU32(10)),i(11,Op::EqU32(90,10))];
+        read.terminator=Terminator::Branch{condition:11,if_true:"summary_read_ten".into(),
+            true_args:vec![90],if_false:"summary_read_digit".into(),false_args:vec![90]};
+        let version=f.blocks.iter_mut().find(|b|b.id=="summary_version").unwrap();
+        version.instructions[3].op=Op::PackU16Le(90);
+        f.blocks.extend([
+            Block{id:"summary_read_ten".into(),params:ctx.clone(),instructions:vec![
+                i(10,literal(b"/sys/transform-summary/10"))],
+                terminator:Terminator::Yield{call:WorldCall::Read,args:vec![10],next:"summary_reply".into(),next_args:vec![90]}},
+            Block{id:"summary_read_digit".into(),params:ctx,instructions:vec![
+                i(10,Op::ConstU32(48)),i(11,Op::Add(90,10)),i(12,Op::PackByte(11)),
+                i(13,literal(b"/sys/transform-summary/")),i(14,Op::Concat(13,12))],
+                terminator:Terminator::Yield{call:WorldCall::Read,args:vec![14],next:"summary_reply".into(),next_args:vec![90]}}
+        ]);
+        p.validate().expect("typed repeated summary choice");p
+    }
+
+    #[test]
+    fn s29_repeated_summary_choice_native(){
+        for mode in 0..4{
+            let p=repeated_summary_choice_root(mode);
+            let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+            for first in [350u64,650,1000]{
+            for tape in ["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"]{
+            for summary_fee in [2u64,32]{
+                // Equal opportunity multiset, different ordering.
+                let choices:[(bool,u64);4]=match tape{
+                    "LOW_FIRST"=>[(false,1),(true,250),(false,250),(true,600)],
+                    "HIGH_FIRST"=>[(true,600),(false,250),(true,250),(false,1)],
+                    "INTERLEAVED"=>[(false,250),(true,600),(false,1),(true,250)],
+                    _=>[(true,250),(false,1),(true,600),(false,250)]
+                };
+                let templates=chain_tasks(first);
+                let tasks=(0..12usize).map(|slot|{
+                    let mut task=templates[slot%3].0.clone();
+                    task.task_id=char::from(b'a'+slot as u8).to_string();
+                    let price=if slot==0{first}else if slot%3==1{
+                        let (long,price)=choices[slot/3];
+                        if long{task.held_out_input=vec![255;96];}price
+                    }else{250};
+                    (task,price)
+                }).collect::<Vec<_>>();
+                assert_eq!(tasks.iter().map(|(_,p)|*p).sum::<u64>(),first+2851);
+                let config=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
+                let mut w=World::with_long_summarized_transform_sequence(config,tasks.clone(),4096,summary_fee).unwrap();
+                for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                    let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None}));
+                    assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                }
+                let install=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                w.schedule_event(ScheduledEvent{due_step:16,priority:0,sequence_no:0,
+                    kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:256}});
+                w.schedule_event(ScheduledEvent{due_step:32,priority:0,sequence_no:1,
+                    kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:0}});
+                while w.state.step<30{w.tick(None);}
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,256);
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let (mut balance,mut earned,mut payer)=(256u64,0u64,4096u64);
+                let (mut fees,mut expired,mut credit,mut post_fees,mut post_credit)=(0u64,0u64,0u64,0u64,0u64);
+                let (mut at32,mut at48,mut at64,mut gas)=(0u64,0u64,0u64,0u64);
+                let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
+                let mut summaries=Vec::new();
+                let want_decline=|slot:usize|slot%3==1&&(mode==2||(mode==3&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64));
+                let mut milestones=Vec::new();
+                for step in 30..78{
+                    assert_eq!(w.state.step,step);
+                    if step==32||step==48||step==64{
+                        expired+=balance-earned;balance=earned;
+                        if step==32{at32=balance;}else if step==48{at48=balance;}else{at64=balance;}
+                    }
+                    let finished=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished);
+                    let r=if finished{w.tick(None)}else{w.tick_autonomous(ORGANISM_ID)};
+                    let rr=if finished{replay.tick(None)}else{replay.tick_autonomous(ORGANISM_ID)};
+                    assert_eq!(r,rr);
+                    let fee=r.gas_charged+r.vm_gas_charged;
+                    let quota=balance.checked_sub(earned).unwrap();
+                    earned=earned.checked_sub(fee.saturating_sub(quota)).unwrap()+r.a_credited;
+                    balance=balance.checked_sub(fee).unwrap()+r.a_credited;
+                    payer=payer.checked_sub(r.a_credited).unwrap();fees+=fee;credit+=r.a_credited;
+                    if step>=32{post_fees+=fee;post_credit+=r.a_credited;assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch,0);}
+                    if r.code==Code::Gas{gas+=1;}
+                    let escrow=w.state.transform_escrow.as_ref().unwrap();
+                    let seq=escrow.sequence.as_ref().unwrap();
+                    assert_eq!(balance,w.state.nodes[&NodeId::A].gas_available);
+                    assert_eq!(payer,escrow.remaining_a);assert_eq!(escrow.earned_a,Some(earned));
+                    assert_eq!(balance+payer,4352-fees-expired);
+                    let a=w.audit.last().unwrap();
+                    let slot=settlements.len()+declines.len();
+                    if matches!(&a.action,Some(Action::Read{key,..}) if key.starts_with("/sys/transform-summary/"))&&r.code==Code::Ok{
+                        assert!(slot<12&&slot%3==1&&mode>0);
+                        assert!(!summaries.iter().any(|(_,i)|*i==slot));
+                        assert_eq!(r.gas_charged,summary_fee);assert_eq!(r.a_credited,0);
+                        let mut expected=vec![tasks[slot].0.task_id.as_bytes()[0],slot as u8,0,tasks[slot].0.held_out_input.len() as u8];
+                        expected.extend_from_slice(&(tasks[slot].1 as u16).to_le_bytes());
+                        assert_eq!(r.payload,expected);summaries.push((step,slot));
+                    }
+                    if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
+                        assert!(slot<12);
+                        assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
+                        reads.push((step,slot));
+                        if slot%3==1&&mode>0{assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot));}
+                    }
+                    if r.a_credited>0{
+                        assert!(slot<12);let (task,price)=&tasks[slot];
+                        let key=format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]);
+                        assert_eq!(r.a_credited,*price);assert_eq!(r.code,Code::Ok);
+                        assert!(reads.iter().any(|(s,i)|*s<step&&*i==slot));
+                        assert!(matches!(&a.action,Some(Action::Write{key:k,expected_version:None,..}) if k==&key));
+                        assert_eq!(seq.settled.last().unwrap(),&TransformSettlement{outcome_key:key,offer_version:slot as u64,step,price_a:*price});
+                        settlements.push((step,slot,*price,balance));
+                    }
+                    if seq.declined.as_ref().unwrap().len()>declines.len(){
+                        assert!(slot<12&&slot%3==1);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                        assert!(fee>0);assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!reads.iter().any(|(_,i)|*i==slot));
+                        let id=tasks[slot].0.task_id.as_bytes()[0];let key=format!("{DECLINE}{id:02x}");
+                        assert!(matches!(&a.action,Some(Action::Write{key:k,expected_version:None,..}) if k==&key));
+                        assert_eq!(w.state.objects[&key].bytes,(slot as u64).to_le_bytes().to_vec());
+                        assert_eq!(seq.declined.as_ref().unwrap().last().unwrap(),&TransformDecline{outcome_key:format!("{OUTCOME}{id:02x}"),offer_version:slot as u64,step});
+                        assert_eq!(w.state.objects[OFFER].version,slot as u64+1);
+                        assert_eq!(serde_json::from_slice::<TransformTask>(&w.state.objects[OFFER].bytes).unwrap(),tasks[slot+1].0);
+                        assert!(want_decline(slot));
+                        declines.push((step,slot,balance));
+                    }
+                    assert_eq!(seq.settled.len(),settlements.len());
+                    assert_eq!(seq.declined.as_ref().unwrap().len(),declines.len());
+                    let resolved=settlements.len()+declines.len();
+                    if resolved>0&&resolved%3==0&&milestones.len()<resolved/3{milestones.push((step,resolved,balance,post_fees,post_credit));}
+                }
+                assert_eq!(settlements.first().map(|s|(s.0,s.1,s.2)),Some((31,0,first)));
+                for (slot,(task,_)) in tasks.iter().enumerate(){
+                    let key=format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]);
+                    let paid=settlements.iter().any(|s|s.1==slot);
+                    assert_eq!(w.state.objects.contains_key(&key),paid);
+                    if paid{
+                        let o=&w.state.objects[&key];assert_eq!(o.owner,ORGANISM_ID);assert_eq!(o.version,0);
+                        assert_eq!(o.bytes.len(),280);assert_eq!(o.bytes[0],task.held_out_input.len() as u8);
+                        assert_eq!(&o.bytes[1..33],Sha256::digest(&task.held_out_input).as_slice());
+                        assert!(o.bytes[33..].iter().all(|b|*b==0x55));
+                    }
+                }
+                if mode<=1{assert!(declines.is_empty());}
+                if mode==0{assert!(summaries.is_empty());}
+                if settlements.len()+declines.len()==12{
+                    assert!(settlements.iter().any(|s|s.1==11));
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(12)));
+                    assert_eq!(milestones.len(),4);
+                    if mode>0{assert_eq!(summaries.len(),4);}
+                }
+                let net=post_credit as i64-post_fees as i64;
+                assert_eq!(balance as i64-at32 as i64,net);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_REPEATED_CHOICE mode={mode} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+            }
+            }
+            }
+        }
+    }
 
     // A second gate only on long, nominally profitable offers.
     // Both arms pay the same status observation and comparison cost.
