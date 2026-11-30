@@ -3174,7 +3174,7 @@ mod autonomous_pilot{
 
     // The source is the actually installed active root. The researcher
     // supplies only a compact splice recipe, not the full candidate.
-    fn compact_earned_upgrade_root(activate:bool)->Program{
+    fn compact_earned_upgrade_root(activate:bool,range:bool)->Program{
         let mut p=earned_upgrade_root(activate);
         let candidate=six_slot_continuation();
         let target=candidate.canonical_bytes();
@@ -3213,7 +3213,7 @@ mod autonomous_pilot{
             Block{id:"compact_source".into(),params:fb.clone(),instructions:vec![
                 i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
                 terminator:Terminator::Branch{condition:13,if_true:"compact_build".into(),true_args:vec![90,2],if_false:"failed".into(),false_args:vec![90]}},
-            Block{id:"compact_build".into(),params:fb,instructions:vec![
+            Block{id:"compact_build".into(),params:fb.clone(),instructions:vec![
                 i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
                 i(12,Op::ConstU32(0)),i(13,Op::ConstU32(prefix as u32)),i(14,Op::Slice(11,12,13)),
                 i(15,literal(&middle)),i(16,Op::Concat(14,15)),
@@ -3223,6 +3223,44 @@ mod autonomous_pilot{
                 i(23,literal(format!("/self/versions/{hash}").as_bytes())),i(24,Op::ConstU32(u32::MAX))],
                 terminator:Terminator::Yield{call:WorldCall::Write,args:vec![23,22,24],next:"upgrade_installed".into(),next_args:vec![90]}}
         ]);
+        if range{
+            assert!((1..=4096).contains(&prefix));
+            assert!((1..=4096).contains(&(source_end-source_start)));
+            f.blocks.retain(|b|!matches!(b.id.as_str(),"compact_read"|"compact_source"|"compact_build"));
+            let hash_ctx=vec![ctx[0].clone(),Param{id:91,ty:Type::Bytes}];
+            let mut first_fb=hash_ctx.clone();first_fb.push(Param{id:2,ty:Type::Bytes});
+            let mut prefix_ctx=hash_ctx.clone();prefix_ctx.push(Param{id:92,ty:Type::Bytes});
+            let mut second_fb=prefix_ctx.clone();second_fb.push(Param{id:2,ty:Type::Bytes});
+            f.blocks.extend([
+                Block{id:"compact_read".into(),params:vec![ctx[0].clone(),Param{id:2,ty:Type::Bytes}],
+                    instructions:vec![
+                        i(10,literal(b"payload")),i(91,Op::JsonFieldBytes(2,10)),
+                        i(11,literal(format!("/sys/self-range/0/{prefix}/versions/").as_bytes())),
+                        i(12,Op::Concat(11,91))],
+                    terminator:Terminator::Yield{call:WorldCall::Read,args:vec![12],next:"range_first".into(),next_args:vec![90,91]}},
+                Block{id:"range_first".into(),params:first_fb,instructions:vec![
+                    // Decode once; errors have empty payload, never the exact positive length.
+                    i(10,literal(b"payload")),i(92,Op::JsonFieldBytes(2,10)),i(11,Op::Len(92)),
+                    i(12,Op::ConstU32(prefix as u32)),i(13,Op::EqU32(11,12))],
+                    terminator:Terminator::Branch{condition:13,if_true:"range_second_read".into(),true_args:vec![90,91,92],
+                        if_false:"failed".into(),false_args:vec![90]}},
+                Block{id:"range_second_read".into(),params:prefix_ctx,instructions:vec![
+                    i(10,literal(format!("/sys/self-range/{source_start}/{}/versions/",source_end-source_start).as_bytes())),
+                    i(11,Op::Concat(10,91))],
+                    terminator:Terminator::Yield{call:WorldCall::Read,args:vec![11],next:"range_second".into(),next_args:vec![90,91,92]}},
+                Block{id:"range_second".into(),params:second_fb,instructions:vec![
+                    i(10,literal(b"payload")),i(93,Op::JsonFieldBytes(2,10)),i(11,Op::Len(93)),
+                    i(12,Op::ConstU32((source_end-source_start) as u32)),i(13,Op::EqU32(11,12))],
+                    terminator:Terminator::Branch{condition:13,if_true:"range_build".into(),true_args:vec![90,92,93],
+                        if_false:"failed".into(),false_args:vec![90]}},
+                Block{id:"range_build".into(),params:vec![ctx[0].clone(),Param{id:92,ty:Type::Bytes},Param{id:93,ty:Type::Bytes}],
+                    instructions:vec![
+                        i(10,literal(&middle)),i(11,Op::Concat(92,10)),
+                        i(12,literal(&tail)),i(13,Op::Concat(93,12)),i(14,Op::Concat(11,13)),
+                        i(15,literal(format!("/self/versions/{hash}").as_bytes())),i(16,Op::ConstU32(u32::MAX))],
+                    terminator:Terminator::Yield{call:WorldCall::Write,args:vec![15,14,16],next:"upgrade_installed".into(),next_args:vec![90]}}
+            ]);
+        }
         p.validate().expect("typed compact splice root");
         // The recipe offsets are deliberately frozen against the actual
         // resulting root. Appended blocks must not shift shared sections.
@@ -3244,9 +3282,14 @@ mod autonomous_pilot{
         run_earned_code_replacement(0..6);
     }
 
+    #[test]
+    fn s29_range_earned_code_replacement_native(){
+        run_earned_code_replacement(0..8);
+    }
+
     fn run_earned_code_replacement(modes:std::ops::Range<u32>){
         for mode in modes{
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5||mode==7,mode>=6)};
             let candidate=six_slot_continuation();let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3291,7 +3334,8 @@ mod autonomous_pilot{
                 let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
                 let mut summaries=Vec::new();
                 let mut installed_at=None;let mut switched_at=None;let mut invest_fees=0u64;
-                let activate=mode==3||mode==5;
+                let activate=mode==3||mode==5||mode==7;
+                let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 let use_value=|slot:usize,switched:bool|mode>0&&!(activate&&switched&&slot>=6);
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
@@ -3322,18 +3366,27 @@ mod autonomous_pilot{
                     let a=w.audit.last().unwrap();
                     let slot=settlements.len()+declines.len();
                     if mode>=4&&slot==6&&installed_at.is_none(){construction_fees+=fee;}
+                    if let Some(Action::Read{key,..})=&a.action{
+                        if let Some(rest)=key.strip_prefix("/sys/self-range/"){
+                            assert!(mode>=6&&slot==6&&step>=32);assert_eq!(r.a_credited,0);
+                            let mut fields=rest.splitn(3,'/');let offset=fields.next().unwrap().parse::<usize>().unwrap();
+                            let count=fields.next().unwrap().parse::<usize>().unwrap();assert_eq!(fields.next().unwrap(),format!("versions/{hash}"));
+                            if r.code==Code::Ok{assert_eq!(r.payload,raw[offset..offset+count]);assert_eq!(r.gas_charged,2+(count as u64).div_ceil(64));
+                                range_reads+=1;range_bytes+=count;max_feedback=max_feedback.max(serde_json::to_vec(&r).unwrap().len());}
+                        }
+                    }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key=="/self/active"||key==&format!("/self/versions/{hash}")){
                         assert!(mode>=4&&slot==6&&step>=32);assert_eq!(r.a_credited,0);
                         if r.code==Code::Ok{if matches!(&a.action,Some(Action::Read{key,..}) if key=="/self/active"){
                             active_reads+=1;assert_eq!(r.payload,hash.as_bytes());
-                        }else{source_reads+=1;assert_eq!(r.payload,raw);}}
+                        }else{source_reads+=1;assert_eq!(r.payload,raw);max_feedback=max_feedback.max(serde_json::to_vec(&r).unwrap().len());}}
                     }
                     if matches!(&a.action,Some(Action::Write{key,..}) if key==&candidate_key||key=="/self/active"){
                         assert!(mode>=2&&slot==6&&step>=32);invest_fees+=fee;
                         if r.code==Code::Ok{
                             assert_eq!(r.a_credited,0);assert!(fee>0);
                             if matches!(&a.action,Some(Action::Write{key,..}) if key==&candidate_key){
-                                assert!(installed_at.is_none());if mode>=4{assert_eq!(active_reads,1);assert_eq!(source_reads,1);}let o=&w.state.objects[&candidate_key];
+                                assert!(installed_at.is_none());if mode>=4{assert_eq!(active_reads,1);if mode>=6{assert_eq!(source_reads,0);assert_eq!(range_reads,2);}else{assert_eq!(source_reads,1);}}let o=&w.state.objects[&candidate_key];
                                 assert_eq!(o.owner,ORGANISM_ID);assert_eq!(o.version,0);assert_eq!(o.bytes,candidate.canonical_bytes());installed_at=Some(step);
                             }else{
                                 assert!(activate);assert!(installed_at.is_some_and(|t|t<step));assert!(switched_at.is_none());
@@ -3410,7 +3463,7 @@ mod autonomous_pilot{
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
