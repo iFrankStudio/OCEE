@@ -1056,6 +1056,37 @@ impl World {
                 // existing /self/ data. No public, system, or cross-actor
                 // capabilities are exposed through this metadata path.
                 // Generic paid own-object prefix: no task/receipt interpretation.
+                // Development-only paid exact range on an owned object.
+                // No code interpretation, compilation or privileged access.
+                if let Some(raw)=key.strip_prefix("/sys/self-range/"){
+                    let Some((offset,rest))=raw.split_once('/') else{
+                        return ActionResult::fail(Code::BadRequest);
+                    };
+                    let Some((count,relative))=rest.split_once('/') else{
+                        return ActionResult::fail(Code::BadRequest);
+                    };
+                    let offset=match offset.parse::<usize>(){
+                        Ok(v) if v.to_string()==offset=>v,
+                        _=>return ActionResult::fail(Code::BadRequest),
+                    };
+                    let count=match count.parse::<usize>(){
+                        Ok(v) if (1..=4096).contains(&v)&&v.to_string()==count=>v,
+                        _=>return ActionResult::fail(Code::BadRequest),
+                    };
+                    if relative.is_empty()||relative.split('/').any(|p|p.is_empty()||p=="."||p==".."){
+                        return ActionResult::fail(Code::BadRequest);
+                    }
+                    let Some(obj)=self.state.objects.get(&format!("/self/{relative}")) else{
+                        return ActionResult::fail(Code::NotFound);
+                    };
+                    if obj.owner!=actor{return ActionResult::fail(Code::Denied);}
+                    let Some(end)=offset.checked_add(count) else{return ActionResult::fail(Code::BadRequest);};
+                    let Some(slice)=obj.bytes.get(offset..end) else{return ActionResult::fail(Code::BadRequest);};
+                    let payload=slice.to_vec();
+                    let fee=2+(count as u64).div_ceil(64);
+                    if let Err(code)=self.spend_a_gas(fee){return ActionResult::fail(code);}
+                    return ActionResult::ok(payload,fee,0);
+                }
                 if let Some(raw)=key.strip_prefix("/sys/self-prefix/"){
                     let Some((n,relative))=raw.split_once('/') else{
                         return ActionResult::fail(Code::BadRequest);
@@ -1574,6 +1605,46 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paid_own_range_contract(){
+        let mut w=World::new(Config::default());
+        let bytes=(0..280).map(|i|(i%256) as u8).collect::<Vec<_>>();
+        assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key:"/self/range/probe".into(),
+            bytes:bytes.clone(),expected_version:None})).code,Code::Ok);
+        w.state.objects.insert("/self/range/foreign".into(),Object{owner:0,version:0,bytes:vec![9]});
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let before=w.state.objects.clone();
+        let cases=[
+            ("/sys/self-range/0/64/range/probe",Code::Ok,3,bytes[..64].to_vec()),
+            ("/sys/self-range/65/129/range/probe",Code::Ok,5,bytes[65..194].to_vec()),
+            ("/sys/self-range/279/1/range/probe",Code::Ok,3,bytes[279..].to_vec()),
+            ("/sys/self-range/280/1/range/probe",Code::BadRequest,0,vec![]),
+            ("/sys/self-range/01/1/range/probe",Code::BadRequest,0,vec![]),
+            ("/sys/self-range/0/0/range/probe",Code::BadRequest,0,vec![]),
+            ("/sys/self-range/0/4097/range/probe",Code::BadRequest,0,vec![]),
+            ("/sys/self-range/0/1/range/../probe",Code::BadRequest,0,vec![]),
+            ("/sys/self-range/0/1/range/missing",Code::NotFound,0,vec![]),
+            ("/sys/self-range/0/1/range/foreign",Code::Denied,0,vec![]),
+        ];
+        for (key,code,fee,payload) in cases{
+            let action=Action::Read{actor:ORGANISM_ID,key:key.into()};
+            let a=w.state.nodes[&NodeId::A].gas_available;
+            let r=w.tick(Some(action.clone()));
+            assert_eq!(r.code,code);assert_eq!(r.gas_charged,fee);assert_eq!(r.payload,payload);
+            assert_eq!(a-w.state.nodes[&NodeId::A].gas_available,fee);
+            assert_eq!(r,replay.tick(Some(action)));
+        }
+        assert_eq!(w.state.objects,before);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        let mut low=World::new(Config{a_gas_per_epoch:2,..Config::default()});
+        low.state.objects.insert("/self/range/probe".into(),Object{owner:ORGANISM_ID,version:0,bytes:vec![7]});
+        low.state.organisms.get_mut(&ORGANISM_ID).unwrap().storage_used=1;
+        let r=low.tick(Some(Action::Read{actor:ORGANISM_ID,key:"/sys/self-range/0/1/range/probe".into()}));
+        assert_eq!(r.code,Code::Gas);assert_eq!(r.gas_charged,0);assert!(r.payload.is_empty());
+        assert_eq!(low.state.nodes[&NodeId::A].gas_available,2);
+        println!("S29_RANGE_CONTRACT replay=true");
+    }
 
     #[test]
     fn paid_own_prefix_contract(){
