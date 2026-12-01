@@ -4195,8 +4195,8 @@ mod autonomous_pilot{
                             // credit, timing, program or other state is changed.
                             // Apply the same explicit intervention to the replay.
                             if mode>=54{
-                                for world in [&mut w,&mut replay]{
-                                    let c=world.state.organisms.get_mut(&ORGANISM_ID).unwrap().vm_continuation.as_mut().unwrap();
+                                for organisms in [&mut w.state.organisms,&mut replay.state.organisms]{
+                                    let c=organisms.get_mut(&ORGANISM_ID).unwrap().vm_continuation.as_mut().unwrap();
                                     let awaiting=c.awaiting.as_mut().unwrap();
                                     assert_eq!(awaiting.forwarded[0],Value::Bytes(expected.clone()));
                                     awaiting.forwarded[0]=Value::Bytes(effective.clone());
