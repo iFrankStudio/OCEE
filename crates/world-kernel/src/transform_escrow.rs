@@ -3625,6 +3625,55 @@ mod autonomous_pilot{
         p.validate().expect("fixed blind binary production");p
     }
 
+    // Same paid first two samples in all three arms. The adaptive arm
+    // subsequently buys information only if both observed decisions declined.
+    // No tape label or future prices are read by this program.
+    fn sampled_information_root(mode:u32)->Program{
+        assert!((27..=29).contains(&mode));
+        let mut p=efficient_value_tail(0);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let d=f.blocks.iter_mut().find(|b|b.id=="summary_dispatch").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut d.terminator{*if_true="sample_gate".into();}
+        else{panic!("summary dispatch");}
+        let d=f.blocks.iter_mut().find(|b|b.id=="summary_declined").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut d.terminator{*if_true="sample_record".into();}
+        else{panic!("decline receipt");}
+        f.blocks.extend([
+            Block{id:"sample_gate".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(6)),i(11,Op::Div(90,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"summary_read".into(),true_args:vec![90],
+                    if_false:"sample_tail".into(),false_args:vec![90]}},
+            Block{id:"sample_tail".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(2)),i(11,Op::Div(91,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                terminator:Terminator::Branch{condition:13,
+                    if_true:if mode==28{"summary_read".into()}else{"chain_read".into()},
+                    true_args:vec![90],if_false:if mode==27{"chain_read".into()}else{"summary_read".into()},
+                    false_args:vec![90]}},
+            Block{id:"sample_record".into(),params:ctx,instructions:vec![i(10,Op::ConstU32(1)),i(92,Op::Add(91,10))],
+                terminator:Terminator::Jump{target:"chain_advance".into(),args:vec![90]}}
+        ]);
+        for b in &mut f.blocks{
+            if b.id=="entry"{b.instructions.push(i(91,Op::ConstU32(0)));}
+            else{b.params.insert(0,Param{id:91,ty:Type::U32});}
+            let count=if b.id=="sample_record"{92}else{91};
+            let add=|args:&mut Vec<u32>|args.insert(0,count);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}|Terminator::RepeatScoped{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{}
+            }
+        }
+        p.validate().expect("sampled information policy");p
+    }
+
+    #[test]
+    fn s29_sampled_information_transfer_native(){
+        run_earned_code_replacement([25,26,27,28,29]);
+    }
+
     #[test]
     fn s29_information_value_crossover_native(){
         // Fixed policies only: establish an actual environmental crossover
@@ -3720,13 +3769,14 @@ mod autonomous_pilot{
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
         for mode in modes{
             let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             for first in [650u64,1000]{
-            for tape in if mode>=25{["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST"]}
-                else{["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"]}{
+            for &tape in if mode>=25{&["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST",
+                "ALTERNATING_LOSS_FIRST","ALTERNATING_GAIN_FIRST"][..]}
+                else{&["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"][..]}{
             for summary_fee in [2u64,32]{
                 // Equal opportunity multiset, different ordering.
                 let choices:[(bool,u64);4]=match tape{
@@ -3737,6 +3787,8 @@ mod autonomous_pilot{
                     "GAIN_RICH"=>[(false,250),(false,250),(false,250),(false,250)],
                     "MIXED_LOSS_FIRST"=>[(true,1),(true,1),(false,250),(false,250)],
                     "MIXED_GAIN_FIRST"=>[(false,250),(false,250),(true,1),(true,1)],
+                    "ALTERNATING_LOSS_FIRST"=>[(true,1),(false,250),(true,1),(false,250)],
+                    "ALTERNATING_GAIN_FIRST"=>[(false,250),(true,1),(false,250),(true,1)],
                     _=>[(true,250),(false,1),(true,600),(false,250)]
                 };
                 let templates=chain_tasks(first);
@@ -3786,7 +3838,11 @@ mod autonomous_pilot{
                 let mut gate_balance=None;let mut gate_path=None;let mut gate_fees=0u64;let mut gate_at=None;let mut switch_balance=None;
                 let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
-                let use_value=|slot:usize,switched:bool|mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6);
+                // Audit prediction only; the VM never receives this tape or oracle.
+                let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
+                let use_value=|slot:usize,switched:bool|if mode>=27{
+                    slot<6||mode==28||(mode==29&&sampled_losses==2)
+                }else{mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6)};
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled);
                 let mut policy_write_at=None;let mut policy_read_at=None;let mut policy_fees=0u64;
@@ -3949,13 +4005,15 @@ mod autonomous_pilot{
                     assert!(settlements.iter().any(|s|s.1==11));
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{12})));
                     assert_eq!(milestones.len(),4);
-                    if mode>0&&mode!=25{assert_eq!(summaries.len(),if switched_at.is_some()&&mode<16{2}else{4});}
+                    if mode>0&&mode!=25{
+                        assert_eq!(summaries.len(),[1usize,4,7,10].into_iter().filter(|&j|use_value(j,switched_at.is_some())).count());
+                    }
                 }
                 if let Some(start)=tail_start{assert_eq!(balance as i64-start as i64,tail_credit as i64-tail_fees as i64);}
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
