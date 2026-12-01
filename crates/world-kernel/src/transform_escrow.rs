@@ -3669,6 +3669,67 @@ mod autonomous_pilot{
         p.validate().expect("sampled information policy");p
     }
 
+    // Reversible latest-receipt policy. A paid decline marks an observed
+    // unprofitable opportunity; a paid production receipt below 200A
+    // also marks a low-return opportunity. Only uncertain slots update.
+    // The fixed controls have exactly the same state and receipt handling.
+    fn rolling_information_root(mode:u32)->Program{
+        assert!((30..=32).contains(&mode));
+        let mut p=efficient_value_tail(0);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let mut receipt=ctx.clone();receipt.push(Param{id:11,ty:Type::U32});
+        let d=f.blocks.iter_mut().find(|b|b.id=="summary_dispatch").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut d.terminator{*if_true="rolling_gate".into();}
+        else{panic!("summary dispatch");}
+        let d=f.blocks.iter_mut().find(|b|b.id=="summary_declined").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut d.terminator{*if_true="rolling_decline".into();}
+        else{panic!("decline receipt");}
+        let d=f.blocks.iter_mut().find(|b|b.id=="chain_credit").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut d.terminator{
+            *if_false="rolling_receipt".into();*false_args=vec![90,11];
+        }else{panic!("credit receipt");}
+        f.blocks.extend([
+            Block{id:"rolling_gate".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::EqU32(90,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"summary_read".into(),true_args:vec![90],
+                    if_false:"rolling_choose".into(),false_args:vec![90]}},
+            Block{id:"rolling_choose".into(),params:ctx.clone(),instructions:vec![],
+                terminator:Terminator::Branch{condition:91,
+                    if_true:if mode==31{"chain_read".into()}else{"summary_read".into()},
+                    true_args:vec![90],if_false:if mode==32{"summary_read".into()}else{"chain_read".into()},
+                    false_args:vec![90]}},
+            Block{id:"rolling_receipt".into(),params:receipt.clone(),instructions:vec![
+                i(10,Op::ConstU32(3)),i(12,Op::Mod(90,10)),i(13,Op::ConstU32(1)),i(14,Op::EqU32(12,13))],
+                terminator:Terminator::Branch{condition:14,if_true:"rolling_classify".into(),true_args:vec![90,11],
+                    if_false:"chain_advance".into(),false_args:vec![90]}},
+            Block{id:"rolling_classify".into(),params:receipt,instructions:vec![
+                i(10,Op::ConstU32(200)),i(12,Op::Div(11,10)),i(13,Op::ConstU32(0)),i(92,Op::EqU32(12,13))],
+                terminator:Terminator::Jump{target:"chain_advance".into(),args:vec![90]}},
+            Block{id:"rolling_decline".into(),params:ctx,instructions:vec![i(92,Op::ConstBool(true))],
+                terminator:Terminator::Jump{target:"chain_advance".into(),args:vec![90]}}
+        ]);
+        for b in &mut f.blocks{
+            if b.id=="entry"{b.instructions.push(i(91,Op::ConstBool(false)));}
+            else{b.params.insert(0,Param{id:91,ty:Type::Bool});}
+            let state=if matches!(b.id.as_str(),"rolling_classify"|"rolling_decline"){92}else{91};
+            let add=|args:&mut Vec<u32>|args.insert(0,state);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}|Terminator::RepeatScoped{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{}
+            }
+        }
+        p.validate().expect("reversible receipt-driven information policy");p
+    }
+
+    #[test]
+    fn s29_rolling_information_native(){
+        run_earned_code_replacement([25,26,30,31,32]);
+    }
+
     #[test]
     fn s29_sampled_information_transfer_native(){
         run_earned_code_replacement([25,26,27,28,29]);
@@ -3769,7 +3830,7 @@ mod autonomous_pilot{
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
         for mode in modes{
             let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3840,7 +3901,12 @@ mod autonomous_pilot{
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 // Audit prediction only; the VM never receives this tape or oracle.
                 let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
-                let use_value=|slot:usize,switched:bool|if mode>=27{
+                let use_value=|slot:usize,switched:bool|if mode>=30{
+                    // For these frozen tapes, declined tasks and receipts
+                    // below 200A identify the same low-return class.
+                    // Audit-only expectation; VM obtains actual feedback.
+                    slot==1||mode==32||(mode==30&&slot>=4&&tasks[slot-3].1<200)
+                }else if mode>=27{
                     slot<6||mode==28||(mode==29&&sampled_losses==2)
                 }else{mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6)};
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
