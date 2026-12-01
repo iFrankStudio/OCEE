@@ -3456,7 +3456,41 @@ mod autonomous_pilot{
     // Favorable counterfactual: the identical candidate is already
     // installed and paid for during setup in BOTH arms. Only the decision
     // to keep the old root or CAS to the candidate differs at slot six.
-    fn preinstalled_value_root(activate:bool)->Program{
+    // Researcher-proposed productive candidate: preserve the original
+    // absolute-slot choice rule, remove redundant outer JSON decoding.
+    // Same offered task bytes, SHA256 receipt, prices and ordinary writes.
+    fn efficient_value_tail()->Program{
+        let mut p=repeated_summary_choice_root(3);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let entry=f.blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+        entry.instructions=vec![i(90,Op::ConstU32(6))];
+        let header=f.blocks.iter_mut().find(|b|b.id=="chain_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=6;}
+        else{panic!("tail bound");}
+        let read=f.blocks.iter_mut().find(|b|b.id=="chain_read").unwrap();
+        if let Terminator::Yield{call,..}=&mut read.terminator{*call=WorldCall::ReadBinary;}
+        else{panic!("offer read");}
+        let offer=f.blocks.iter_mut().find(|b|b.id=="offer").unwrap();
+        offer.instructions=vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(13,Op::EqU32(11,10))];
+        let compute=f.blocks.iter_mut().find(|b|b.id=="compute").unwrap();
+        assert_eq!(compute.instructions[1].op,Op::JsonFieldBytes(2,10));
+        compute.instructions.splice(0..2,[
+            i(30,Op::Len(2)),i(31,Op::ConstU32(1)),i(32,Op::Sub(30,31)),i(11,Op::Slice(2,31,32))]);
+        // The summary itself already is a six-byte wire record.
+        for name in ["summary_read_ten","summary_read_digit"]{
+            let b=f.blocks.iter_mut().find(|b|b.id==name).unwrap();
+            if let Terminator::Yield{call,..}=&mut b.terminator{*call=WorldCall::ReadBinary;}
+            else{panic!("summary read");}
+        }
+        let reply=f.blocks.iter_mut().find(|b|b.id=="summary_reply").unwrap();
+        reply.instructions=vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(13,Op::EqU32(11,10))];
+        let shape=f.blocks.iter_mut().find(|b|b.id=="summary_shape").unwrap();
+        shape.instructions=vec![i(30,Op::Len(2)),i(31,Op::ConstU32(1)),i(32,Op::Sub(30,31)),
+            i(11,Op::Slice(2,31,32)),i(12,Op::Len(11)),i(13,Op::ConstU32(6)),i(14,Op::EqU32(12,13))];
+        p.validate().unwrap();p
+    }
+
+    fn preinstalled_value_root(activate:bool,efficient:bool)->Program{
         let mut p=earned_upgrade_root(true);
         let f=&mut p.functions[0];
         let b=f.blocks.iter_mut().find(|b|b.id=="upgrade_install").unwrap();
@@ -3466,7 +3500,17 @@ mod autonomous_pilot{
         // The unreachable literal-install feedback path must not remain.
         f.blocks.retain(|b|b.id!="upgrade_installed"&&
             (activate||!matches!(b.id.as_str(),"upgrade_activate"|"upgrade_failed")));
+        if activate&&efficient{
+            let hash=efficient_value_tail().content_hash().unwrap();
+            let b=f.blocks.iter_mut().find(|b|b.id=="upgrade_activate").unwrap();
+            b.instructions[1].op=literal(hash.as_bytes());
+        }
         p.validate().unwrap();p
+    }
+
+    #[test]
+    fn s29_efficient_candidate_value_native(){
+        run_earned_code_replacement([16,17]);
     }
 
     #[test]
@@ -3508,8 +3552,8 @@ mod autonomous_pilot{
 
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
         for mode in modes{
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else{preinstalled_value_root(mode==15)};
-            let candidate=six_slot_continuation();let candidate_hash=candidate.content_hash().unwrap();
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else{preinstalled_value_root(mode==15||mode==17,mode>=16)};
+            let candidate=if mode>=16{efficient_value_tail()}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             for first in [650u64,1000]{
@@ -3561,11 +3605,11 @@ mod autonomous_pilot{
                 let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
                 let mut summaries=Vec::new();
                 let mut installed_at=None;let mut switched_at=None;let mut invest_fees=0u64;
-                let activate=mode==3||mode==5||mode==7||mode==9||(11..=13).contains(&mode)||mode==15;
+                let activate=mode==3||mode==5||mode==7||mode==9||(11..=13).contains(&mode)||mode==15||mode==17;
                 let mut gate_balance=None;let mut gate_path=None;let mut gate_fees=0u64;let mut gate_at=None;let mut switch_balance=None;
                 let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
-                let use_value=|slot:usize,switched:bool|mode>0&&!(activate&&switched&&slot>=6);
+                let use_value=|slot:usize,switched:bool|mode>0&&!(mode<16&&activate&&switched&&slot>=6);
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled);
                 let mut tail_start=None;let mut tail_fees=0u64;let mut tail_credit=0u64;let mut tail_min=None;
@@ -3650,11 +3694,14 @@ mod autonomous_pilot{
                         assert_eq!(r.gas_charged,summary_fee);assert_eq!(r.a_credited,0);
                         let mut expected=vec![tasks[slot].0.task_id.as_bytes()[0],slot as u8,0,tasks[slot].0.held_out_input.len() as u8];
                         expected.extend_from_slice(&(tasks[slot].1 as u16).to_le_bytes());
-                        assert_eq!(r.payload,expected);summaries.push((step,slot));
+                        assert_eq!(r.payload,expected);
+                        if mode>=16&&switched_at.is_some(){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                        summaries.push((step,slot));
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
                         assert!(slot<12);
                         assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
+                        if mode>=16&&switched_at.is_some(){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
                         if slot%3==1&&use_value(slot,switched_at.is_some()){assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot,switched_at.is_some()));}
                     }
@@ -3706,9 +3753,9 @@ mod autonomous_pilot{
                 if mode==0{assert!(summaries.is_empty());}
                 if settlements.len()+declines.len()==12{
                     assert!(settlements.iter().any(|s|s.1==11));
-                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some(){6}else{12})));
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{12})));
                     assert_eq!(milestones.len(),4);
-                    if mode>0{assert_eq!(summaries.len(),if switched_at.is_some(){2}else{4});}
+                    if mode>0{assert_eq!(summaries.len(),if switched_at.is_some()&&mode<16{2}else{4});}
                 }
                 if let Some(start)=tail_start{assert_eq!(balance as i64-start as i64,tail_credit as i64-tail_fees as i64);}
                 let net=post_credit as i64-post_fees as i64;
