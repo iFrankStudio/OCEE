@@ -4005,7 +4005,7 @@ mod autonomous_pilot{
                     assert_eq!(w.state.step,step);
                     if step>=32&&step%16==0{
                         expired+=balance-earned;balance=earned;
-                        if step==32{at32=balance;}else if step==48{at48=balance;}else{at64=balance;}
+                        if step==32{at32=balance;}else if step==48{at48=balance;}else if step==64{at64=balance;}
                     }
                     let finished=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished);
                     let r=if finished{w.tick(None)}else{w.tick_autonomous(ORGANISM_ID)};
