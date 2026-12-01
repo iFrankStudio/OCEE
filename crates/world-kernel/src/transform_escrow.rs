@@ -4057,6 +4057,7 @@ mod autonomous_pilot{
                 }else{mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6)};
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled);
+                let mut phase_memory=None;
                 let mut policy_write_at=None;let mut policy_read_at=None;let mut policy_fees=0u64;
                 let mut tail_start=None;let mut tail_fees=0u64;let mut tail_credit=0u64;let mut tail_min=None;
                 let mut milestones=Vec::new();
@@ -4162,6 +4163,20 @@ mod autonomous_pilot{
                     if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
                         assert!(slot<count);
                         assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
+                        if phase_probe&&mode>=51&&slot==12{
+                            assert!(phase_memory.is_none());
+                            let mut expected=vec![0u8;4];
+                            for &(_,j,_) in &declines{
+                                assert!(j<12&&j%3==1);
+                                expected[j/3]=1;
+                            }
+                            let c=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().unwrap();
+                            let awaiting=c.awaiting.as_ref().expect("phase boundary offer feedback");
+                            assert_eq!(awaiting.next,"offer");
+                            assert_eq!(awaiting.forwarded.first(),Some(&Value::Bytes(expected.clone())));
+                            assert_eq!(awaiting.forwarded.get(1),Some(&Value::U32(12)));
+                            phase_memory=Some(expected);
+                        }
                         if mode>=24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
                         if slot%3==1&&use_value(slot,switched_at.is_some()){assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot,switched_at.is_some()));}
@@ -4214,6 +4229,7 @@ mod autonomous_pilot{
                 if switched_at.is_some(){assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_deref(),Some(candidate_hash.as_str()));}
                 if mode==0||mode==25||mode==49{assert!(summaries.is_empty());}
                 if settlements.len()+declines.len()==count{
+                    if phase_probe&&mode>=51{assert!(phase_memory.is_some());}
                     assert!(settlements.iter().any(|s|s.1==count-1));
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{count as u32})));
                     assert_eq!(milestones.len(),count/3);
@@ -4225,7 +4241,7 @@ mod autonomous_pilot{
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} count={count} endowment={endowment} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} count={count} endowment={endowment} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} phase_memory={phase_memory:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
