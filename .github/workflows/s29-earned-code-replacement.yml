@@ -1,4 +1,4 @@
-name: S29 Service Phase Causal Memory
+name: S29 Service Phase Causal Memory Retry
 on:
   push:
     branches: [main]
