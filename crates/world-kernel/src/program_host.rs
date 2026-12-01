@@ -165,7 +165,7 @@ fn utf8(v:&Value)->Result<String,Code> {
 fn into_action(actor:u64,call:WorldCall,args:&[Value])->Result<Action,Code> {
     let action=match call {
         WorldCall::Observe if args.is_empty() => Action::Observe{actor},
-        WorldCall::Read if args.len()==1 => Action::Read{
+        WorldCall::Read|WorldCall::ReadBinary if args.len()==1 => Action::Read{
             actor,key:utf8(&args[0])?
         },
         WorldCall::Write if args.len()==3 => {
@@ -257,37 +257,38 @@ pub(crate) struct VmTick {
     pub action:Option<Action>,
     pub gas_used:u64,
     pub status:Code,
+    pub binary_read:bool,
 }
 
 /// Called from the single tick pipeline after due events and epoch grant.
 impl World {
     pub(crate) fn prepare_organism_action(&mut self,actor:u64)->VmTick {
         let Some(host)=self.state.organisms.get(&actor) else {
-            return VmTick{action:None,gas_used:0,status:Code::Denied};
+            return VmTick{action:None,gas_used:0,status:Code::Denied,binary_read:false};
         };
         let Some(hash)=host.active_program_hash.clone() else {
-            return VmTick{action:None,gas_used:0,status:Code::Empty};
+            return VmTick{action:None,gas_used:0,status:Code::Empty,binary_read:false};
         };
         let program=match stored_program(&self.state,actor,&hash) {
             Ok(p)=>p,
-            Err(code)=>return VmTick{action:None,gas_used:0,status:code},
+            Err(code)=>return VmTick{action:None,gas_used:0,status:code,binary_read:false},
         };
         let mut cont=match host.vm_continuation.clone() {
             Some(c)=>c,
             None=>match Continuation::start(&program,vec![]){
                 Ok(c)=>c,
-                Err(_)=>return VmTick{action:None,gas_used:0,status:Code::InvalidCode},
+                Err(_)=>return VmTick{action:None,gas_used:0,status:Code::InvalidCode,binary_read:false},
             },
         };
         if cont.finished {
-            return VmTick{action:None,gas_used:0,status:Code::Empty};
+            return VmTick{action:None,gas_used:0,status:Code::Empty,binary_read:false};
         }
         let feedback=host.pending_feedback.clone();
         let gas_budget=self.state.nodes.get(&NodeId::A).expect("A")
             .gas_available.min(VM_SLICE_GAS);
         let slice=match cont.resume(&program,feedback,gas_budget) {
             Ok(s)=>s,
-            Err(_)=>return VmTick{action:None,gas_used:0,status:Code::InvalidCode},
+            Err(_)=>return VmTick{action:None,gas_used:0,status:Code::InvalidCode,binary_read:false},
         };
         let used=match &slice {
             SliceResult::Returned{gas_used,..}|
@@ -297,7 +298,7 @@ impl World {
         };
         // debit all VM microsteps before the external action starts
         if self.spend_a_gas(used).is_err() {
-            return VmTick{action:None,gas_used:0,status:Code::Gas};
+            return VmTick{action:None,gas_used:0,status:Code::Gas,binary_read:false};
         }
         let host=self.state.organisms.get_mut(&actor).expect("actor still exists");
         host.vm_continuation=Some(cont);
@@ -305,17 +306,18 @@ impl World {
         match slice {
             SliceResult::Returned{output,..}=>{
                 host.last_return=Some(output);
-                VmTick{action:None,gas_used:used,status:Code::Ok}
+                VmTick{action:None,gas_used:used,status:Code::Ok,binary_read:false}
             },
-            SliceResult::Exhausted{..}=>VmTick{action:None,gas_used:used,status:Code::Gas},
-            SliceResult::Faulted{..}=>VmTick{action:None,gas_used:used,status:Code::InvalidCode},
+            SliceResult::Exhausted{..}=>VmTick{action:None,gas_used:used,status:Code::Gas,binary_read:false},
+            SliceResult::Faulted{..}=>VmTick{action:None,gas_used:used,status:Code::InvalidCode,binary_read:false},
             SliceResult::Yielded{call,args,..}=>{
                 match into_action(actor,call,&args) {
-                    Ok(action)=>VmTick{action:Some(action),gas_used:used,status:Code::Ok},
+                    Ok(action)=>VmTick{action:Some(action),gas_used:used,status:Code::Ok,binary_read:call==WorldCall::ReadBinary},
                     Err(code)=>{
-                        host.pending_feedback=Some(serde_json::to_vec(&ActionResult::fail(code))
-                            .expect("feedback"));
-                        VmTick{action:None,gas_used:used,status:code}
+                        host.pending_feedback=Some(if call==WorldCall::ReadBinary{
+                            ActionResult::fail(code).binary_read_feedback()
+                        }else{serde_json::to_vec(&ActionResult::fail(code)).expect("feedback")});
+                        VmTick{action:None,gas_used:used,status:code,binary_read:false}
                     },
                 }
             }
