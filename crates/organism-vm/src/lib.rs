@@ -35,6 +35,8 @@ pub enum Op {
     Add(u32,u32), Sub(u32,u32), Xor(u32,u32), And(u32,u32), Mod(u32,u32), Div(u32,u32),
     EqU32(u32,u32), EqBytes(u32,u32),
     Len(u32), ByteAt(u32,u32), Slice(u32,u32,u32), Concat(u32,u32),
+    // Generic bounded single-copy concatenation of four byte vectors.
+    Concat4(u32,u32,u32,u32),
     Sha256(u32), HexEncode(u32),
     /// Read a JSON object's named field; the field must be an array of bytes.
     JsonFieldBytes(u32,u32),
@@ -356,6 +358,10 @@ fn check_op(op:&Op,defs:&BTreeMap<u32,Type>) -> Result<Type,VmError> {
         Op::JsonFieldU32(a,b)=>{
             need(defs,*a,Type::Bytes)?;need(defs,*b,Type::Bytes)?;Ok(Type::U32)
         },
+        Op::Concat4(a,b,c,d)=>{
+            for id in [a,b,c,d]{need(defs,*id,Type::Bytes)?;}
+            Ok(Type::Bytes)
+        },
         Op::Concat(a,b)|Op::JsonFieldBytes(a,b)|Op::JsonFieldString(a,b)|Op::JsonFieldJson(a,b)=>{
             need(defs,*a,Type::Bytes)?;need(defs,*b,Type::Bytes)?;Ok(Type::Bytes)
         },
@@ -453,6 +459,14 @@ fn execute(op:&Op,regs:&BTreeMap<u32,Value>)->Result<Value,VmError>{
             if x.len().saturating_add(y.len())>MAX_VALUE_BYTES {return Err(VmError::OutputTooLarge);}
             let mut out=x.to_vec();
             out.extend_from_slice(y);
+            Value::Bytes(out)
+        },
+        Op::Concat4(a,b,c,d)=>{
+            let parts=[bytes(regs,*a)?,bytes(regs,*b)?,bytes(regs,*c)?,bytes(regs,*d)?];
+            let len=parts.iter().map(|v|v.len()).sum::<usize>();
+            if len>MAX_VALUE_BYTES{return Err(VmError::OutputTooLarge);}
+            let mut out=Vec::with_capacity(len);
+            for part in parts{out.extend_from_slice(part);}
             Value::Bytes(out)
         },
         Op::XorFold(a)=>Value::U32(bytes(regs,*a)?.iter().fold(0u32,|acc,&v|acc ^ u32::from(v))),
@@ -726,6 +740,8 @@ fn gas_cost(op:&Op,regs:&BTreeMap<u32,Value>)->Result<u64,VmError>{
     let len = match op {
         Op::ConstBytes{hex} => hex.len()/2,
         Op::Concat(a,b) => bytes(regs,*a)?.len().saturating_add(bytes(regs,*b)?.len()),
+        Op::Concat4(a,b,c,d)=>[bytes(regs,*a)?,bytes(regs,*b)?,bytes(regs,*c)?,bytes(regs,*d)?]
+            .iter().map(|v|v.len()).sum::<usize>(),
         Op::Slice(_,_,len)=>num(regs,*len)? as usize,
         Op::Sha256(a)=>bytes(regs,*a)?.len(),
         Op::HexEncode(a)=>bytes(regs,*a)?.len().saturating_mul(2),
@@ -898,6 +914,23 @@ mod tests {
                 blocks:vec![Block{id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],
                     instructions,terminator:term}]}]}
     }
+    #[test]
+    fn concat4_metered_equivalence(){
+        let joined=p(vec![Instruction{id:1,op:Op::Concat4(0,0,0,0)}],
+            Terminator::Return{value:1},Type::Bytes);
+        let tree=p(vec![Instruction{id:1,op:Op::Concat(0,0)},Instruction{id:2,op:Op::Concat(0,0)},
+            Instruction{id:3,op:Op::Concat(1,2)}],Terminator::Return{value:3},Type::Bytes);
+        let bytes=vec![7;64];
+        let a=run_isolated(&joined,bytes.clone(),100).unwrap();
+        let b=run_isolated(&tree,bytes,100).unwrap();
+        assert_eq!(a.0,b.0);assert_eq!(a.1,18);assert_eq!(b.1,36);
+        assert_eq!(run_isolated(&joined,vec![],100).unwrap().0,Value::Bytes(vec![]));
+        assert!(run_isolated(&joined,vec![0;MAX_VALUE_BYTES/4+1],100000).is_err());
+        let invalid=p(vec![Instruction{id:1,op:Op::ConstU32(1)},Instruction{id:2,op:Op::Concat4(0,0,0,1)}],
+            Terminator::Return{value:2},Type::Bytes);
+        assert!(invalid.validate().is_err());
+    }
+
     #[test]
     fn pure_vm_runs_and_hash_is_stable() {
         let program=p(vec![Instruction{id:1,op:Op::Len(0)}],
