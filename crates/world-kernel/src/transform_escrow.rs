@@ -3531,6 +3531,95 @@ mod autonomous_pilot{
         p.validate().unwrap();p
     }
 
+    // Share all task processing, choice, output, receipt and loop blocks.
+    // Only wire adapters differ; the persistent policy selects the adapter.
+    fn shared_policy_root(fast:bool)->Program{
+        let mut p=local_policy_root(fast);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        f.blocks.retain(|b|!b.id.starts_with("fast_"));
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let mut fb=ctx.clone();fb.push(Param{id:2,ty:Type::Bytes});
+        let mut key_ctx=ctx.clone();key_ctx.push(Param{id:14,ty:Type::Bytes});
+        let find=|blocks:&[Block],name:&str|blocks.iter().position(|b|b.id==name).unwrap();
+        let n=find(&f.blocks,"policy_choose");
+        if let Terminator::Branch{if_true,..}=&mut f.blocks[n].terminator{*if_true="policy_fast".into();}
+        else{panic!("policy choice");}
+        let n=find(&f.blocks,"chain_read");
+        f.blocks[n].instructions.clear();
+        f.blocks[n].terminator=Terminator::Branch{condition:91,if_true:"offer_read_binary".into(),true_args:vec![90],
+            if_false:"offer_read_json".into(),false_args:vec![90]};
+        let n=find(&f.blocks,"offer");
+        if let Terminator::Branch{if_true,..}=&mut f.blocks[n].terminator{*if_true="offer_payload_json".into();}
+        else{panic!("offer status");}
+        let n=find(&f.blocks,"compute");
+        assert_eq!(f.blocks[n].instructions[1].op,Op::JsonFieldBytes(2,10));
+        f.blocks[n].instructions.drain(0..2);
+        f.blocks[n].params[1].id=11;
+        for (name,key) in [("summary_read_ten",10),("summary_read_digit",14)]{
+            let n=find(&f.blocks,name);
+            f.blocks[n].terminator=Terminator::Jump{target:"summary_wire".into(),args:vec![90,key]};
+        }
+        let n=find(&f.blocks,"summary_reply");
+        if let Terminator::Branch{if_true,..}=&mut f.blocks[n].terminator{*if_true="summary_payload_json".into();}
+        else{panic!("summary status");}
+        let n=find(&f.blocks,"summary_shape");
+        f.blocks[n].instructions.drain(0..2);
+        f.blocks[n].params[1].id=11;
+        f.blocks.push(Block{id:"policy_fast".into(),params:ctx.clone(),instructions:vec![i(92,Op::ConstBool(true))],
+            terminator:Terminator::Jump{target:"summary_dispatch".into(),args:vec![90]}});
+        for (name,call,next) in [
+            ("offer_read_json",WorldCall::Read,"offer"),("offer_read_binary",WorldCall::ReadBinary,"offer_binary")
+        ]{
+            f.blocks.push(Block{id:name.into(),params:ctx.clone(),instructions:vec![i(10,literal(OFFER.as_bytes()))],
+                terminator:Terminator::Yield{call,args:vec![10],next:next.into(),next_args:vec![90]}});
+        }
+        f.blocks.push(Block{id:"summary_wire".into(),params:key_ctx.clone(),instructions:vec![],
+            terminator:Terminator::Branch{condition:91,if_true:"summary_wire_binary".into(),true_args:vec![90,14],
+                if_false:"summary_wire_json".into(),false_args:vec![90,14]}});
+        for (name,call,next) in [
+            ("summary_wire_json",WorldCall::Read,"summary_reply"),
+            ("summary_wire_binary",WorldCall::ReadBinary,"summary_binary")
+        ]{
+            f.blocks.push(Block{id:name.into(),params:key_ctx.clone(),instructions:vec![],
+                terminator:Terminator::Yield{call,args:vec![14],next:next.into(),next_args:vec![90]}});
+        }
+        for (prefix,target) in [("offer","compute"),("summary","summary_shape")]{
+            f.blocks.push(Block{id:format!("{prefix}_binary"),params:fb.clone(),
+                instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(13,Op::EqU32(11,10))],
+                terminator:Terminator::Branch{condition:13,if_true:format!("{prefix}_payload_binary"),true_args:vec![90,2],
+                    if_false:"failed".into(),false_args:vec![90]}});
+            f.blocks.push(Block{id:format!("{prefix}_payload_binary"),params:fb.clone(),
+                instructions:vec![i(30,Op::Len(2)),i(31,Op::ConstU32(1)),i(32,Op::Sub(30,31)),i(11,Op::Slice(2,31,32))],
+                terminator:Terminator::Jump{target:target.into(),args:vec![90,11]}});
+            f.blocks.push(Block{id:format!("{prefix}_payload_json"),params:fb.clone(),
+                instructions:vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10))],
+                terminator:Terminator::Jump{target:target.into(),args:vec![90,11]}});
+        }
+        // Thread one Bool through the existing continuation. The only
+        // transition false->true is the branch on the actual policy read.
+        for b in &mut f.blocks{
+            if b.id=="entry"{b.instructions.push(i(91,Op::ConstBool(false)));}
+            else{b.params.insert(0,Param{id:91,ty:Type::Bool});}
+            let policy=if b.id=="policy_fast"{92}else{91};
+            let add=|args:&mut Vec<u32>|args.insert(0,policy);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}|Terminator::RepeatScoped{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{}
+            }
+        }
+        p.validate().expect("shared typed production policy");
+        assert!(p.canonical_bytes().len()<local_policy_root(fast).canonical_bytes().len());
+        p
+    }
+
+    #[test]
+    fn s29_shared_policy_value_native(){
+        run_earned_code_replacement([1,22,23]);
+    }
+
     #[test]
     fn s29_local_policy_value_native(){
         run_earned_code_replacement([1,20,21]);
@@ -3607,7 +3696,7 @@ mod autonomous_pilot{
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
         for mode in modes{
             let switch_slot=if mode>=18{3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else{local_policy_root(mode==21)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else{shared_policy_root(mode==23)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3719,12 +3808,12 @@ mod autonomous_pilot{
                             assert!(policy_write_at.is_none());assert_eq!(r.gas_charged,3);
                             let object=&w.state.objects["/self/production-policy"];
                             assert_eq!(object.owner,ORGANISM_ID);assert_eq!(object.version,0);
-                            assert_eq!(object.bytes,vec![u8::from(mode==21)]);policy_write_at=Some(step);policy_fees+=fee;
+                            assert_eq!(object.bytes,vec![u8::from((mode==21||mode==23))]);policy_write_at=Some(step);policy_fees+=fee;
                         }
                         if matches!(&a.action,Some(Action::Read{key,..}) if key=="/self/production-policy"){
                             assert_eq!(slot,3);assert!(policy_write_at.is_some_and(|n|n<step));assert!(policy_read_at.is_none());
-                            assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert_eq!(r.payload,vec![u8::from(mode==21)]);
-                            assert_eq!(w.state.organisms[&ORGANISM_ID].pending_feedback.as_deref(),Some([0,u8::from(mode==21)].as_slice()));
+                            assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert_eq!(r.payload,vec![u8::from((mode==21||mode==23))]);
+                            assert_eq!(w.state.organisms[&ORGANISM_ID].pending_feedback.as_deref(),Some([0,u8::from((mode==21||mode==23))].as_slice()));
                             policy_read_at=Some(step);policy_fees+=fee;
                         }
                     }
@@ -3769,13 +3858,13 @@ mod autonomous_pilot{
                         let mut expected=vec![tasks[slot].0.task_id.as_bytes()[0],slot as u8,0,tasks[slot].0.held_out_input.len() as u8];
                         expected.extend_from_slice(&(tasks[slot].1 as u16).to_le_bytes());
                         assert_eq!(r.payload,expected);
-                        if (mode>=16&&switched_at.is_some())||(mode==21&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                        if (mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         summaries.push((step,slot));
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
                         assert!(slot<12);
                         assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
-                        if (mode>=16&&switched_at.is_some())||(mode==21&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                        if (mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
                         if slot%3==1&&use_value(slot,switched_at.is_some()){assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot,switched_at.is_some()));}
                     }
