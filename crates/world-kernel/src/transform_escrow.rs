@@ -3280,7 +3280,7 @@ mod autonomous_pilot{
 
     // The source is the actually installed active root. The researcher
     // supplies only a compact splice recipe, not the full candidate.
-    fn compact_earned_upgrade_root(activate:bool,range:bool)->Program{
+    fn compact_earned_upgrade_root(activate:bool,range:bool,binary:bool)->Program{
         let mut p=earned_upgrade_root(activate);
         let candidate=six_slot_continuation();
         let target=candidate.canonical_bytes();
@@ -3367,6 +3367,41 @@ mod autonomous_pilot{
                     terminator:Terminator::Yield{call:WorldCall::Write,args:vec![15,14,16],next:"upgrade_installed".into(),next_args:vec![90]}}
             ]);
         }
+        if binary{
+            assert!(range);
+            for name in ["compact_read","range_second_read"]{
+                let b=f.blocks.iter_mut().find(|b|b.id==name).unwrap();
+                if let Terminator::Yield{call,..}=&mut b.terminator{*call=WorldCall::ReadBinary;}
+                else{panic!("range read");}
+            }
+            // Decode the exact same two ranges using the compact status + bytes
+            // view. Length and status are independently checked before slicing.
+            for (name,reg,count,ok,args) in [
+                ("range_first",92,prefix,"range_first_decode",vec![90,91,2]),
+                ("range_second",93,source_end-source_start,"range_second_decode",vec![90,91,92,2])
+            ]{
+                let b=f.blocks.iter_mut().find(|b|b.id==name).unwrap();
+                let params=b.params.clone();
+                let old_terminator=b.terminator.clone();
+                b.instructions=vec![
+                    i(10,Op::Len(2)),i(11,Op::ConstU32((count+1) as u32)),i(12,Op::EqU32(10,11))];
+                b.terminator=Terminator::Branch{condition:12,if_true:ok.into(),true_args:args,
+                    if_false:"failed".into(),false_args:vec![90]};
+                let (status_target,status_args)=if reg==92{("range_first_payload",vec![90,91,2])}
+                    else{("range_second_payload",vec![90,91,92,2])};
+                f.blocks.push(Block{id:ok.into(),params:params.clone(),instructions:vec![
+                    i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(11,10))],
+                    terminator:Terminator::Branch{condition:12,if_true:status_target.into(),true_args:status_args,
+                        if_false:"failed".into(),false_args:vec![90]}});
+                let (next,next_args)=match old_terminator{
+                    Terminator::Branch{if_true,true_args,..}=>(if_true,true_args),
+                    _=>panic!("range decode branch")
+                };
+                f.blocks.push(Block{id:status_target.into(),params,instructions:vec![
+                    i(10,Op::ConstU32(1)),i(11,Op::ConstU32(count as u32)),i(reg,Op::Slice(2,10,11))],
+                    terminator:Terminator::Jump{target:next,args:next_args}});
+            }
+        }
         p.validate().expect("typed compact splice root");
         // The recipe offsets are deliberately frozen against the actual
         // resulting root. Appended blocks must not shift shared sections.
@@ -3393,9 +3428,15 @@ mod autonomous_pilot{
         run_earned_code_replacement(0..8);
     }
 
+    #[test]
+    fn s29_binary_range_replacement_native(){
+        // Same matched JSON-range controls and binary range arms only.
+        run_earned_code_replacement(6..10);
+    }
+
     fn run_earned_code_replacement(modes:std::ops::Range<u32>){
         for mode in modes{
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5||mode==7,mode>=6)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5||mode==7||mode==9,mode>=6,mode>=8)};
             let candidate=six_slot_continuation();let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3440,7 +3481,7 @@ mod autonomous_pilot{
                 let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
                 let mut summaries=Vec::new();
                 let mut installed_at=None;let mut switched_at=None;let mut invest_fees=0u64;
-                let activate=mode==3||mode==5||mode==7;
+                let activate=mode==3||mode==5||mode==7||mode==9;
                 let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 let use_value=|slot:usize,switched:bool|mode>0&&!(activate&&switched&&slot>=6);
@@ -3478,7 +3519,10 @@ mod autonomous_pilot{
                             let mut fields=rest.splitn(3,'/');let offset=fields.next().unwrap().parse::<usize>().unwrap();
                             let count=fields.next().unwrap().parse::<usize>().unwrap();assert_eq!(fields.next().unwrap(),format!("versions/{hash}"));
                             if r.code==Code::Ok{assert_eq!(r.payload,raw[offset..offset+count]);assert_eq!(r.gas_charged,2+(count as u64).div_ceil(64));
-                                range_reads+=1;range_bytes+=count;max_feedback=max_feedback.max(serde_json::to_vec(&r).unwrap().len());}
+                                range_reads+=1;range_bytes+=count;let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();
+                                if mode>=8{assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                                else{assert_eq!(serde_json::from_slice::<ActionResult>(feedback).unwrap(),r);}
+                                max_feedback=max_feedback.max(feedback.len());}
                         }
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key=="/self/active"||key==&format!("/self/versions/{hash}")){
@@ -3569,7 +3613,7 @@ mod autonomous_pilot{
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",mode>=8,summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
