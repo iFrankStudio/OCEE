@@ -3280,7 +3280,7 @@ mod autonomous_pilot{
 
     // The source is the actually installed active root. The researcher
     // supplies only a compact splice recipe, not the full candidate.
-    fn compact_earned_upgrade_root(activate:bool,range:bool,binary:bool)->Program{
+    fn compact_earned_upgrade_root(activate:bool,range:bool,binary:bool,fused:bool)->Program{
         let mut p=earned_upgrade_root(activate);
         let candidate=six_slot_continuation();
         let target=candidate.canonical_bytes();
@@ -3402,6 +3402,13 @@ mod autonomous_pilot{
                     terminator:Terminator::Jump{target:next,args:next_args}});
             }
         }
+        if fused{
+            assert!(binary);
+            let b=f.blocks.iter_mut().find(|b|b.id=="range_build").unwrap();
+            b.instructions=vec![
+                i(10,literal(&middle)),i(12,literal(&tail)),i(14,Op::Concat4(92,10,93,12)),
+                i(15,literal(format!("/self/versions/{hash}").as_bytes())),i(16,Op::ConstU32(u32::MAX))];
+        }
         p.validate().expect("typed compact splice root");
         // The recipe offsets are deliberately frozen against the actual
         // resulting root. Appended blocks must not shift shared sections.
@@ -3434,9 +3441,14 @@ mod autonomous_pilot{
         run_earned_code_replacement(6..10);
     }
 
+    #[test]
+    fn s29_fused_range_replacement_native(){
+        run_earned_code_replacement(8..12);
+    }
+
     fn run_earned_code_replacement(modes:std::ops::Range<u32>){
         for mode in modes{
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5||mode==7||mode==9,mode>=6,mode>=8)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)};
             let candidate=six_slot_continuation();let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3481,7 +3493,7 @@ mod autonomous_pilot{
                 let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
                 let mut summaries=Vec::new();
                 let mut installed_at=None;let mut switched_at=None;let mut invest_fees=0u64;
-                let activate=mode==3||mode==5||mode==7||mode==9;
+                let activate=mode==3||mode==5||mode==7||mode==9||mode==11;
                 let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 let use_value=|slot:usize,switched:bool|mode>0&&!(activate&&switched&&slot>=6);
@@ -3613,7 +3625,7 @@ mod autonomous_pilot{
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",mode>=8,summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",mode>=8,mode>=10,summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
