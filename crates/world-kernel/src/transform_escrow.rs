@@ -3831,6 +3831,13 @@ mod autonomous_pilot{
     }
 
     #[test]
+    fn s29_service_phase_memory_causal_native(){
+        // Same active root, no difference in initial setup or prefix.
+        // 53 identity; 54 erase; 55 invert, at one trusted test boundary.
+        run_earned_code_replacement_cells(53..56,&[650],true);
+    }
+
+    #[test]
     fn s29_service_phase_transfer_native(){
         run_earned_code_replacement_cells(49..54,&[650],true);
     }
@@ -3969,7 +3976,7 @@ mod autonomous_pilot{
     fn run_earned_code_replacement_cells(modes:impl IntoIterator<Item=u32>,firsts:&[u64],phase_probe:bool){
         for mode in modes{
             let switch_slot=if phase_probe{12usize}else if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=51{service_phase_memory_root(mode)}else if mode>=49{sustained_service_root(mode==50)}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=51{assert!(mode<=55);service_phase_memory_root(mode.min(53))}else if mode>=49{sustained_service_root(mode==50)}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(if phase_probe{6}else{switch_slot as u32})}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -4044,7 +4051,10 @@ mod autonomous_pilot{
                 // Audit prediction only; the VM never receives this tape or oracle.
                 let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
                 let use_value=|slot:usize,switched:bool|if mode>=51{
-                    slot<12||mode==52||(mode==53&&tasks[slot-12].1<200+2*tasks[slot-12].0.held_out_input.len() as u64)
+                    slot<12||mode==52||((mode==53||mode==55)&&{
+                        let old_loss=tasks[slot-12].1<200+2*tasks[slot-12].0.held_out_input.len() as u64;
+                        if mode==55{!old_loss}else{old_loss}
+                    })
                 }else if mode>=49{mode==50}else if mode>=33{
                     slot%3==1&&((mode-33)&(1u32<<(slot/3)))!=0
                 }else if mode>=30{
@@ -4057,7 +4067,7 @@ mod autonomous_pilot{
                 }else{mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6)};
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled);
-                let mut phase_memory=None;
+                let mut phase_memory=None;let mut effective_phase_memory=None;
                 let mut policy_write_at=None;let mut policy_read_at=None;let mut policy_fees=0u64;
                 let mut tail_start=None;let mut tail_fees=0u64;let mut tail_credit=0u64;let mut tail_min=None;
                 let mut milestones=Vec::new();
@@ -4175,7 +4185,24 @@ mod autonomous_pilot{
                             assert_eq!(awaiting.next,"offer");
                             assert_eq!(awaiting.forwarded.first(),Some(&Value::Bytes(expected.clone())));
                             assert_eq!(awaiting.forwarded.get(1),Some(&Value::U32(12)));
-                            phase_memory=Some(expected);
+                            phase_memory=Some(expected.clone());
+                            let effective=match mode{
+                                54=>vec![0u8;4],
+                                55=>expected.iter().map(|&v|1-v).collect::<Vec<u8>>(),
+                                _=>expected.clone()
+                            };
+                            // Trusted causal intervention only. No world action,
+                            // credit, timing, program or other state is changed.
+                            // Apply the same explicit intervention to the replay.
+                            if mode>=54{
+                                for world in [&mut w,&mut replay]{
+                                    let c=world.state.organisms.get_mut(&ORGANISM_ID).unwrap().vm_continuation.as_mut().unwrap();
+                                    let awaiting=c.awaiting.as_mut().unwrap();
+                                    assert_eq!(awaiting.forwarded[0],Value::Bytes(expected.clone()));
+                                    awaiting.forwarded[0]=Value::Bytes(effective.clone());
+                                }
+                            }
+                            effective_phase_memory=Some(effective);
                         }
                         if mode>=24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
@@ -4241,7 +4268,7 @@ mod autonomous_pilot{
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} count={count} endowment={endowment} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} phase_memory={phase_memory:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} count={count} endowment={endowment} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} phase_memory={phase_memory:?} effective_phase_memory={effective_phase_memory:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
