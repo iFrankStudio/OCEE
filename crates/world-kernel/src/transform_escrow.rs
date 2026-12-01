@@ -3615,6 +3615,23 @@ mod autonomous_pilot{
         p
     }
 
+    fn blind_binary_root()->Program{
+        let mut p=efficient_value_tail(0);
+        let f=&mut p.functions[0];
+        f.blocks.retain(|b|!b.id.starts_with("summary_"));
+        let header=f.blocks.iter_mut().find(|b|b.id=="chain_header").unwrap();
+        if let Terminator::RepeatBounded{body,..}=&mut header.terminator{*body="chain_read".into();}
+        else{panic!("bounded production");}
+        p.validate().expect("fixed blind binary production");p
+    }
+
+    #[test]
+    fn s29_information_value_crossover_native(){
+        // Fixed policies only: establish an actual environmental crossover
+        // before asking the organism to learn which action is valuable.
+        run_earned_code_replacement([25,26]);
+    }
+
     #[test]
     fn s29_fixed_binary_dominance_native(){
         // Strong fixed-policy baseline, no policy record or switching.
@@ -3703,18 +3720,23 @@ mod autonomous_pilot{
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
         for mode in modes{
             let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else{assert_eq!(mode,24);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             for first in [650u64,1000]{
-            for tape in ["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"]{
+            for tape in if mode>=25{["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST"]}
+                else{["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"]}{
             for summary_fee in [2u64,32]{
                 // Equal opportunity multiset, different ordering.
                 let choices:[(bool,u64);4]=match tape{
                     "LOW_FIRST"=>[(false,1),(true,250),(false,250),(true,600)],
                     "HIGH_FIRST"=>[(true,600),(false,250),(true,250),(false,1)],
                     "INTERLEAVED"=>[(false,250),(true,600),(false,1),(true,250)],
+                    "LOSS_RICH"=>[(false,1),(true,1),(false,1),(true,1)],
+                    "GAIN_RICH"=>[(false,250),(false,250),(false,250),(false,250)],
+                    "MIXED_LOSS_FIRST"=>[(true,1),(true,1),(false,250),(false,250)],
+                    "MIXED_GAIN_FIRST"=>[(false,250),(false,250),(true,1),(true,1)],
                     _=>[(true,250),(false,1),(true,600),(false,250)]
                 };
                 let templates=chain_tasks(first);
@@ -3727,7 +3749,8 @@ mod autonomous_pilot{
                     }else{250};
                     (task,price)
                 }).collect::<Vec<_>>();
-                assert_eq!(tasks.iter().map(|(_,p)|*p).sum::<u64>(),first+2851);
+                let expected_total=first+7*250+choices.iter().map(|(_,p)|*p).sum::<u64>();
+                assert_eq!(tasks.iter().map(|(_,p)|*p).sum::<u64>(),expected_total);assert!(expected_total<=4096);
                 let config=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
                 let mut w=World::with_long_summarized_transform_sequence(config,tasks.clone(),4096,summary_fee).unwrap();
                 for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
@@ -3763,7 +3786,7 @@ mod autonomous_pilot{
                 let mut gate_balance=None;let mut gate_path=None;let mut gate_fees=0u64;let mut gate_at=None;let mut switch_balance=None;
                 let mut range_reads=0u64;let mut range_bytes=0usize;let mut max_feedback=0usize;
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
-                let use_value=|slot:usize,switched:bool|mode>0&&!(mode<16&&activate&&switched&&slot>=6);
+                let use_value=|slot:usize,switched:bool|mode>0&&mode!=25&&!(mode<16&&activate&&switched&&slot>=6);
                 let want_decline=|slot:usize,switched:bool|slot%3==1&&use_value(slot,switched)&&tasks[slot].1<200+2*tasks[slot].0.held_out_input.len() as u64;
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled);
                 let mut policy_write_at=None;let mut policy_read_at=None;let mut policy_fees=0u64;
@@ -3865,13 +3888,13 @@ mod autonomous_pilot{
                         let mut expected=vec![tasks[slot].0.task_id.as_bytes()[0],slot as u8,0,tasks[slot].0.held_out_input.len() as u8];
                         expected.extend_from_slice(&(tasks[slot].1 as u16).to_le_bytes());
                         assert_eq!(r.payload,expected);
-                        if mode==24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                        if mode>=24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         summaries.push((step,slot));
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
                         assert!(slot<12);
                         assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
-                        if mode==24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
+                        if mode>=24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
                         if slot%3==1&&use_value(slot,switched_at.is_some()){assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot,switched_at.is_some()));}
                     }
@@ -3914,19 +3937,19 @@ mod autonomous_pilot{
                         assert!(o.bytes[33..].iter().all(|b|*b==0x55));
                     }
                 }
-                if mode==0{assert!(declines.is_empty());}
+                if mode==0||mode==25{assert!(declines.is_empty());}
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled||installed_at.is_some());
                 if preinstalled{assert!(installed_at.is_none());assert_eq!(active_reads,0);assert_eq!(range_reads,0);assert_eq!(source_reads,0);}
                 if !activate{assert!(switched_at.is_none());}
                 if (20..24).contains(&mode){assert!(policy_write_at.is_some());assert!(policy_read_at.is_some());assert!(installed_at.is_none());assert!(switched_at.is_none());assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_deref(),Some(hash.as_str()));}
                 if (12..14).contains(&mode){assert!(gate_at.is_some());assert!(gate_path.is_some());if gate_path==Some(false){assert_eq!(active_reads,0);assert_eq!(range_reads,0);assert!(installed_at.is_none());assert!(switched_at.is_none());}}
                 if switched_at.is_some(){assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_deref(),Some(candidate_hash.as_str()));}
-                if mode==0{assert!(summaries.is_empty());}
+                if mode==0||mode==25{assert!(summaries.is_empty());}
                 if settlements.len()+declines.len()==12{
                     assert!(settlements.iter().any(|s|s.1==11));
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{12})));
                     assert_eq!(milestones.len(),4);
-                    if mode>0{assert_eq!(summaries.len(),if switched_at.is_some()&&mode<16{2}else{4});}
+                    if mode>0&&mode!=25{assert_eq!(summaries.len(),if switched_at.is_some()&&mode<16{2}else{4});}
                 }
                 if let Some(start)=tail_start{assert_eq!(balance as i64-start as i64,tail_credit as i64-tail_fees as i64);}
                 let net=post_credit as i64-post_fees as i64;
