@@ -3783,6 +3783,58 @@ mod autonomous_pilot{
         p.validate().expect("bounded sustained service");p
     }
 
+    // A four-byte local memory indexed by the opportunity's phase.
+    // First cycle samples; second cycle reuses successful decline receipts.
+    // Controls pay identical sample and memory costs, differing only in
+    // the second-cycle decision targets.
+    fn service_phase_memory_root(mode:u32)->Program{
+        assert!((51..=53).contains(&mode));
+        let mut p=sustained_service_root(true);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let b=f.blocks.iter_mut().find(|b|b.id=="summary_dispatch").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut b.terminator{*if_true="phase_gate".into();}
+        else{panic!("dispatch");}
+        let b=f.blocks.iter_mut().find(|b|b.id=="summary_declined").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut b.terminator{*if_true="phase_record".into();}
+        else{panic!("receipt");}
+        f.blocks.extend([
+            Block{id:"phase_gate".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(12)),i(11,Op::Div(90,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"summary_read".into(),true_args:vec![90],
+                    if_false:"phase_recall".into(),false_args:vec![90]}},
+            Block{id:"phase_recall".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(3)),i(11,Op::Div(90,10)),i(12,Op::ConstU32(4)),i(13,Op::Mod(11,12)),
+                i(14,Op::ByteAt(91,13)),i(15,Op::ConstU32(1)),i(16,Op::EqU32(14,15))],
+                terminator:Terminator::Branch{condition:16,
+                    if_true:if mode==51{"chain_read".into()}else{"summary_read".into()},true_args:vec![90],
+                    if_false:if mode==52{"summary_read".into()}else{"chain_read".into()},false_args:vec![90]}},
+            Block{id:"phase_record".into(),params:ctx,instructions:vec![
+                i(10,Op::ConstU32(3)),i(11,Op::Div(90,10)),i(12,Op::ConstU32(4)),i(13,Op::Mod(11,12)),
+                i(14,Op::ConstU32(1)),i(92,Op::ReplaceByte(91,13,14))],
+                terminator:Terminator::Jump{target:"chain_advance".into(),args:vec![90]}}
+        ]);
+        for b in &mut f.blocks{
+            if b.id=="entry"{b.instructions.push(i(91,literal(&[0;4])));}
+            else{b.params.insert(0,Param{id:91,ty:Type::Bytes});}
+            let memory=if b.id=="phase_record"{92}else{91};
+            let add=|args:&mut Vec<u32>|args.insert(0,memory);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}|Terminator::RepeatScoped{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{}
+            }
+        }
+        p.validate().expect("typed service phase memory");p
+    }
+
+    #[test]
+    fn s29_service_phase_transfer_native(){
+        run_earned_code_replacement_cells(49..54,&[650],true);
+    }
+
     #[test]
     fn s29_sustained_service_native(){
         // Old cap remains rejected, new trusted constructor bounded.
@@ -3911,14 +3963,18 @@ mod autonomous_pilot{
     }
 
     fn run_earned_code_replacement_first(modes:impl IntoIterator<Item=u32>,firsts:&[u64]){
+        run_earned_code_replacement_cells(modes,firsts,false);
+    }
+
+    fn run_earned_code_replacement_cells(modes:impl IntoIterator<Item=u32>,firsts:&[u64],phase_probe:bool){
         for mode in modes{
-            let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=49{assert!(mode<=50);sustained_service_root(mode==50)}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
-            let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
+            let switch_slot=if phase_probe{12usize}else if (18..24).contains(&mode){3usize}else{6usize};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=51{service_phase_memory_root(mode)}else if mode>=49{sustained_service_root(mode==50)}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let candidate=if mode>=16{efficient_value_tail(if phase_probe{6}else{switch_slot as u32})}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             for &first in firsts{
-            for &tape in if mode>=25{&["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST",
+            for &tape in if phase_probe{&["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST","ALTERNATING_LOSS_FIRST","ALTERNATING_GAIN_FIRST","SHIFT_MIXED","SHIFT_ALTERNATING"][..]}else if mode>=25{&["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST",
                 "ALTERNATING_LOSS_FIRST","ALTERNATING_GAIN_FIRST"][..]}
                 else{&["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"][..]}{
             for summary_fee in [2u64,32]{
@@ -3929,9 +3985,9 @@ mod autonomous_pilot{
                     "INTERLEAVED"=>[(false,250),(true,600),(false,1),(true,250)],
                     "LOSS_RICH"=>[(false,1),(true,1),(false,1),(true,1)],
                     "GAIN_RICH"=>[(false,250),(false,250),(false,250),(false,250)],
-                    "MIXED_LOSS_FIRST"=>[(true,1),(true,1),(false,250),(false,250)],
+                    "MIXED_LOSS_FIRST"|"SHIFT_MIXED"=>[(true,1),(true,1),(false,250),(false,250)],
                     "MIXED_GAIN_FIRST"=>[(false,250),(false,250),(true,1),(true,1)],
-                    "ALTERNATING_LOSS_FIRST"=>[(true,1),(false,250),(true,1),(false,250)],
+                    "ALTERNATING_LOSS_FIRST"|"SHIFT_ALTERNATING"=>[(true,1),(false,250),(true,1),(false,250)],
                     "ALTERNATING_GAIN_FIRST"=>[(false,250),(true,1),(false,250),(true,1)],
                     _=>[(true,250),(false,1),(true,600),(false,250)]
                 };
@@ -3942,7 +3998,8 @@ mod autonomous_pilot{
                     let mut task=templates[slot%3].0.clone();
                     task.task_id=char::from(b'a'+slot as u8).to_string();
                     let price=if slot==0{first}else if slot%3==1{
-                        let (long,price)=choices[(slot/3)%4];
+                        let shift=if slot>=12{match tape{"SHIFT_MIXED"=>2,"SHIFT_ALTERNATING"=>1,_=>0}}else{0};
+                        let (long,price)=choices[(slot/3+shift)%4];
                         if long{task.held_out_input=vec![255;96];}price
                     }else{250};
                     (task,price)
@@ -3986,7 +4043,9 @@ mod autonomous_pilot{
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 // Audit prediction only; the VM never receives this tape or oracle.
                 let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
-                let use_value=|slot:usize,switched:bool|if mode>=49{mode==50}else if mode>=33{
+                let use_value=|slot:usize,switched:bool|if mode>=51{
+                    slot<12||mode==52||(mode==53&&tasks[slot-12].1<200+2*tasks[slot-12].0.held_out_input.len() as u64)
+                }else if mode>=49{mode==50}else if mode>=33{
                     slot%3==1&&((mode-33)&(1u32<<(slot/3)))!=0
                 }else if mode>=30{
                     // For these frozen tapes, declined tasks and receipts
