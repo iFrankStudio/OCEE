@@ -1315,3 +1315,8 @@
 ### 2026-12-01 — 直接记忆干预编译失败，最小修复复验
 - [CI #46684039688](https://github.com/iFrankStudio/OCEE/actions/runs/46684039688) @145b9e8，native_exit=101，0轨迹。Rust E0502：整个world可变借用与仍有效的escrow只读借用冲突，非科学负结果。
 - @f1ff901 仅将干预可变借用限制为两world各自独立organisms字段，保持同根/边界/干预值/环境/资源/判据不变。@02abca7 重触发同48轨迹；[协议补记](./experiments/E001/DEV-S29-EARNED-CODE-REPLACEMENT.md) @b943658。待原生，不提前归档或推断因果效应。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-01 — 直接记忆干预原生验收与固定周期模型归档
+- [CI #46684790913](https://github.com/iFrankStudio/OCEE/actions/runs/46684790913) @02abca75fcf4ba033789033f80e52567b4aed14f，native/evidence 均成功，1/1原生（83.21s），[原始报告](https://github.com/iFrankStudio/OCEE/blob/research-evidence/s29-paid-price-02abca75fcf4ba033789033f80e52567b4aed14f-1/experiments/E001/evidence/s29-paid-price-report.txt)。48轨迹，三臂同根、每格安装632A；保持/清零/反转全周期净值15216/13824/12624A。清零取消第二周期查询；重复混合/交替与互补移相的保持/反转排序反转364A。复演含同位置外部干预，不是自主记忆编辑。旧编译失败日志亦核实。
+- 归档固定周期模型，不再调预测规则。下一研究方向须独立论证能力经济任务族：先冻结真实任务需求、可复用产物的验证与付费契约、无能力及固定最优能力对照、全生命周期成本和有限付款池；先测能力复用的实际净价值，再决定是否实现自主构造。不得将研究者预设能力或任务奖励视为开放演化。G0 GO/G1,G2 NO-GO，正式E001未预注册。本次仅归档既有证据，无新增原生运行。
