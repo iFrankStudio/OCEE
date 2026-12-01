@@ -1,4 +1,4 @@
-name: S29 Sustained Service
+name: S29 Service Phase Transfer
 on:
   push:
     branches: [main]
@@ -22,7 +22,7 @@ jobs:
           report="$RUNNER_TEMP/s29-paid-price-report.txt"
           printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$report"
           result=0
-          for test in s29_sustained_service_native; do
+          for test in s29_service_phase_transfer_native; do
             if [ "$result" -ne 0 ]; then
               printf 'test=%s status=skipped\n' "$test" >> "$report"
               continue
