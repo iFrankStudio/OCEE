@@ -1,4 +1,4 @@
-name: S29 Binary Range Reconstruction
+name: S29 Fused Range Reconstruction
 on:
   push:
     branches: [main]
@@ -22,14 +22,16 @@ jobs:
           report="$RUNNER_TEMP/s29-paid-price-report.txt"
           printf 'source_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$report"
           result=0
-          for test in s29_binary_range_replacement_native; do
+          for test in concat4_metered_equivalence s29_fused_range_replacement_native; do
             if [ "$result" -ne 0 ]; then
               printf 'test=%s status=skipped\n' "$test" >> "$report"
               continue
             fi
             log="$RUNNER_TEMP/$test.log"
             set +e
-            cargo test -p ocee-world-kernel "$test" -- --show-output 2>&1 | tee "$log"
+            package=ocee-world-kernel
+            if [ "$test" = concat4_metered_equivalence ]; then package=ocee-organism-vm; fi
+            cargo test -p "$package" "$test" -- --show-output 2>&1 | tee "$log"
             result=${PIPESTATUS[0]}
             set -e
             printf 'test=%s exit=%s\n' "$test" "$result" >> "$report"
