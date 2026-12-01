@@ -3725,6 +3725,34 @@ mod autonomous_pilot{
         p.validate().expect("reversible receipt-driven information policy");p
     }
 
+    // Exhaustive fixed schedules, NOT a deployable oracle. The auditor
+    // may select the best observed schedule after all runs finish.
+    fn information_schedule_root(mask:u32)->Program{
+        assert!(mask<16);
+        let mut p=efficient_value_tail(0);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let d=f.blocks.iter_mut().find(|b|b.id=="summary_dispatch").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut d.terminator{*if_true="schedule_gate_0".into();}
+        else{panic!("summary dispatch");}
+        for j in 0..4{
+            let target=if mask&(1<<j)!=0{"summary_read"}else{"chain_read"};
+            let next=if j==3{"failed".into()}else{format!("schedule_gate_{}",j+1)};
+            f.blocks.push(Block{id:format!("schedule_gate_{j}"),params:ctx.clone(),
+                instructions:vec![i(10,Op::ConstU32(1+3*j)),i(11,Op::EqU32(90,10))],
+                terminator:Terminator::Branch{condition:11,if_true:target.into(),true_args:vec![90],
+                    if_false:next,false_args:vec![90]}});
+        }
+        p.validate().expect("typed fixed information schedule");p
+    }
+
+    #[test]
+    fn s29_information_schedule_envelope_native(){
+        // Six tapes x two fees x one first receipt x 17 arms.
+        // Include compact fixed blind root as a separate lifecycle anchor.
+        run_earned_code_replacement_first(std::iter::once(25).chain(33..49),&[650]);
+    }
+
     #[test]
     fn s29_rolling_information_native(){
         run_earned_code_replacement([25,26,30,31,32]);
@@ -3828,13 +3856,17 @@ mod autonomous_pilot{
     }
 
     fn run_earned_code_replacement(modes:impl IntoIterator<Item=u32>){
+        run_earned_code_replacement_first(modes,&[650,1000]);
+    }
+
+    fn run_earned_code_replacement_first(modes:impl IntoIterator<Item=u32>,firsts:&[u64]){
         for mode in modes{
             let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
-            for first in [650u64,1000]{
+            for &first in firsts{
             for &tape in if mode>=25{&["LOSS_RICH","GAIN_RICH","MIXED_LOSS_FIRST","MIXED_GAIN_FIRST",
                 "ALTERNATING_LOSS_FIRST","ALTERNATING_GAIN_FIRST"][..]}
                 else{&["LOW_FIRST","HIGH_FIRST","INTERLEAVED","REVERSE"][..]}{
@@ -3901,7 +3933,9 @@ mod autonomous_pilot{
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 // Audit prediction only; the VM never receives this tape or oracle.
                 let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
-                let use_value=|slot:usize,switched:bool|if mode>=30{
+                let use_value=|slot:usize,switched:bool|if mode>=33{
+                    slot%3==1&&((mode-33)&(1u32<<(slot/3)))!=0
+                }else if mode>=30{
                     // For these frozen tapes, declined tasks and receipts
                     // below 200A identify the same low-return class.
                     // Audit-only expectation; VM obtains actual feedback.
