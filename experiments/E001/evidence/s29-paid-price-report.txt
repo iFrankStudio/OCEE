@@ -1,0 +1,24 @@
+source_sha=5ad74a3f8367a3a72960c241ed091e7e58ba1c16
+run_id=46581292158
+run_attempt=1
+test=s29_binary_read_feedback_native exit=0
+running 1 test
+S29_BINARY_READ binary=false size=256 price=650 foreign=false root_B=3633 setup_A=254 read_step=Some(32) code=Some(Ok) feedback_B=997 decode_A=169 post_A=193 final_A=457 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=true size=256 price=650 foreign=false root_B=3589 setup_A=251 read_step=Some(32) code=Some(Ok) feedback_B=257 decode_A=57 post_A=81 final_A=569 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=false size=1024 price=650 foreign=false root_B=3633 setup_A=302 read_step=Some(32) code=Some(Ok) feedback_B=3740 decode_A=560 post_A=596 final_A=54 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=true size=1024 price=650 foreign=false root_B=3589 setup_A=299 read_step=Some(32) code=Some(Ok) feedback_B=1025 decode_A=153 post_A=189 final_A=461 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=false size=3281 price=650 foreign=false root_B=3633 setup_A=444 read_step=Some(32) code=Some(Ok) feedback_B=11778 decode_A=2 post_A=74 final_A=576 gas=23 return=None replay=true
+S29_BINARY_READ binary=true size=3281 price=650 foreign=false root_B=3589 setup_A=441 read_step=Some(32) code=Some(Ok) feedback_B=3282 decode_A=437 post_A=509 final_A=141 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=false size=3281 price=1000 foreign=false root_B=3633 setup_A=444 read_step=Some(32) code=Some(Ok) feedback_B=11778 decode_A=746 post_A=818 final_A=182 gas=23 return=None replay=true
+S29_BINARY_READ binary=true size=3281 price=1000 foreign=false root_B=3589 setup_A=441 read_step=Some(32) code=Some(Ok) feedback_B=3282 decode_A=437 post_A=509 final_A=491 gas=0 return=Some(U32(1)) replay=true
+S29_BINARY_READ binary=false size=3281 price=32 foreign=false root_B=3633 setup_A=444 read_step=Some(32) code=Some(Gas) feedback_B=85 decode_A=13 post_A=32 final_A=0 gas=24 return=None replay=true
+S29_BINARY_READ binary=true size=3281 price=32 foreign=false root_B=3589 setup_A=441 read_step=Some(32) code=Some(Gas) feedback_B=1 decode_A=6 post_A=25 final_A=7 gas=1 return=Some(U32(0)) replay=true
+S29_BINARY_READ binary=false size=256 price=650 foreign=true root_B=3635 setup_A=254 read_step=Some(32) code=Some(Denied) feedback_B=88 decode_A=15 post_A=34 final_A=616 gas=0 return=Some(U32(0)) replay=true
+S29_BINARY_READ binary=true size=256 price=650 foreign=true root_B=3591 setup_A=251 read_step=Some(32) code=Some(Denied) feedback_B=1 decode_A=6 post_A=25 final_A=625 gas=0 return=Some(U32(0)) replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 57 filtered out; finished in 2.38s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+native_exit=0
+native_job_result=success
