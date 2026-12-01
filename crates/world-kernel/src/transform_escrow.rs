@@ -49,10 +49,14 @@ impl World{
     /// Trusted environment construction only; no corresponding VM call.
     /// The explicitly allocated payer endowment is independent of epoch grants.
     pub fn with_transform_escrow(config:Config,task:TransformTask,endowment:u64,price:u64)->Result<Self,Code>{
+        Self::with_capped_transform_escrow(config,task,endowment,price,4096)
+    }
+
+    fn with_capped_transform_escrow(config:Config,task:TransformTask,endowment:u64,price:u64,cap:u64)->Result<Self,Code>{
         let id=task.task_id.as_bytes();
         if id.len()!=1 || !id[0].is_ascii_lowercase() ||
             task.held_out_input.is_empty() || task.held_out_input.len()>255 ||
-            !task.examples.is_empty() || endowment>4096 || price==0 || price>endowment{
+            !task.examples.is_empty() || endowment>cap || price==0 || price>endowment{
             return Err(Code::BadRequest);
         }
         let outcome_key=format!("{OUTCOME}{:02x}",id[0]);
@@ -74,20 +78,22 @@ impl World{
     fn with_bounded_transform_sequence(config:Config,tasks:Vec<(TransformTask,u64)>,
         endowment:u64,max_offers:Option<u32>)->Result<Self,Code>{
         let max=max_offers.unwrap_or(3) as usize;
+        if !matches!(max,3|12|24){return Err(Code::BadRequest);}
+        let cap=if max==24{8192}else{4096};
         if !(2..=max).contains(&tasks.len()){return Err(Code::BadRequest);}
         let mut keys=std::collections::BTreeSet::new();
         let mut total=0u64;
         let mut terms=Vec::new();
         // Reuse exactly the single-offer validator, not a weaker path.
         for (task,price) in &tasks{
-            let checked=Self::with_transform_escrow(config.clone(),task.clone(),endowment,*price)?;
+            let checked=Self::with_capped_transform_escrow(config.clone(),task.clone(),endowment,*price,cap)?;
             let e=checked.state.transform_escrow.unwrap();
             if !keys.insert(e.outcome_key.clone()){return Err(Code::BadRequest);}
             total=total.checked_add(*price).ok_or(Code::BadRequest)?;
             terms.push(TransformTerms{offer:e.offer,outcome_key:e.outcome_key,price_a:*price});
         }
         if total>endowment{return Err(Code::BadRequest);}
-        let mut w=Self::with_transform_escrow(config,tasks[0].0.clone(),endowment,tasks[0].1)?;
+        let mut w=Self::with_capped_transform_escrow(config,tasks[0].0.clone(),endowment,tasks[0].1,cap)?;
         terms.remove(0);
         w.state.transform_escrow.as_mut().unwrap().sequence=Some(TransformSequence{
             pending:terms,settled:vec![],max_offers,declined:None
@@ -147,6 +153,17 @@ impl World{
         e.sequence.as_mut().unwrap().declined=Some(vec![]);
         e.offer_summary_fee=Some(fee);
         Ok(w)
+    }
+
+    /// Separate development-only finite sustained-service fixture.
+    /// The payer commits all funds at construction; no refill or new grant.
+    pub fn with_sustained_summarized_transform_sequence(config:Config,tasks:Vec<(TransformTask,u64)>,
+        endowment:u64,fee:u64)->Result<Self,Code>{
+        if !(1..=128).contains(&fee){return Err(Code::BadRequest);}
+        let mut w=Self::with_bounded_transform_sequence(config,tasks,endowment,Some(24))?;
+        let e=w.state.transform_escrow.as_mut().unwrap();
+        e.earned_a=Some(0);e.sequence.as_mut().unwrap().declined=Some(vec![]);
+        e.offer_summary_fee=Some(fee);Ok(w)
     }
 
     /// Trusted opt-in single-offer accounting pilot; no VM enable action.
@@ -209,9 +226,9 @@ impl World{
             let version=u16::try_from(resolved).ok()?;
             let paid=seq.settled.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price_a))?;
             let max=seq.max_offers.unwrap_or(3) as usize;
-            if !matches!(max,3|12) || resolved>=max || resolved.checked_add(seq.pending.len())?>=max ||
+            if !matches!(max,3|12|24) || resolved>=max || resolved.checked_add(seq.pending.len())?>=max ||
                 e.paid_at.is_some() || e.paid_a!=0 || e.price_a==0 || e.price_a>e.remaining_a ||
-                e.initial_a>4096 || e.initial_a.checked_sub(paid)!=Some(e.remaining_a) ||
+                e.initial_a>(if max==24{8192}else{4096}) || e.initial_a.checked_sub(paid)!=Some(e.remaining_a) ||
                 o.owner!=0 || o.version!=u64::from(version) || o.bytes!=e.offer ||
                 suffix!=version.to_string() ||
                 seq.settled.iter().any(|r|r.outcome_key==e.outcome_key) ||
@@ -243,7 +260,7 @@ impl World{
         let (version,already_paid)=if let Some(seq)=&escrow.sequence{
             let max=seq.max_offers.unwrap_or(3) as usize;
             let resolved=seq.settled.len()+seq.declined.as_ref().map_or(0,Vec::len);
-            if !matches!(max,3|12) || resolved>=max ||
+            if !matches!(max,3|12|24) || resolved>=max ||
                 seq.pending.len()+resolved>=max ||
                 seq.settled.iter().any(|r|r.outcome_key==key) ||
                 seq.declined.as_ref().is_some_and(|rs|rs.iter().any(|r|r.outcome_key==key)){return 0;}
@@ -297,7 +314,7 @@ impl World{
         let Some(declined)=seq.declined.as_ref() else{return;};
         let resolved=seq.settled.len()+declined.len();
         let max=seq.max_offers.unwrap_or(3) as usize;
-        if !matches!(max,3|12) || seq.pending.is_empty() || resolved+seq.pending.len()>=max ||
+        if !matches!(max,3|12|24) || seq.pending.is_empty() || resolved+seq.pending.len()>=max ||
             e.paid_at.is_some() || e.paid_a!=0 || e.price_a==0 || e.price_a>e.remaining_a ||
             seq.settled.iter().any(|r|r.outcome_key==e.outcome_key) ||
             declined.iter().any(|r|r.outcome_key==e.outcome_key){return;}
@@ -3746,6 +3763,40 @@ mod autonomous_pilot{
         p.validate().expect("typed fixed information schedule");p
     }
 
+    fn sustained_service_root(selective:bool)->Program{
+        let mut p=if selective{efficient_value_tail(0)}else{blind_binary_root()};
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let header=f.blocks.iter_mut().find(|b|b.id=="chain_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=24;}
+        else{panic!("service bound");}
+        if selective{
+            let read=f.blocks.iter_mut().find(|b|b.id=="summary_read").unwrap();
+            read.instructions=vec![i(10,Op::ConstU32(10)),i(11,Op::Div(90,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))];
+            read.terminator=Terminator::Branch{condition:13,if_true:"summary_read_digit".into(),true_args:vec![90],
+                if_false:"summary_read_ten".into(),false_args:vec![90]};
+            let read=f.blocks.iter_mut().find(|b|b.id=="summary_read_ten").unwrap();
+            read.instructions=vec![i(10,Op::ConstU32(10)),i(11,Op::Div(90,10)),i(12,Op::Mod(90,10)),
+                i(13,Op::ConstU32(48)),i(14,Op::Add(11,13)),i(15,Op::PackByte(14)),i(16,Op::Add(12,13)),
+                i(17,Op::PackByte(16)),i(18,literal(b"/sys/transform-summary/")),i(19,Op::Concat(18,15)),i(20,Op::Concat(19,17))];
+            if let Terminator::Yield{args,..}=&mut read.terminator{*args=vec![20];}else{panic!("summary yield");}
+        }
+        p.validate().expect("bounded sustained service");p
+    }
+
+    #[test]
+    fn s29_sustained_service_native(){
+        // Old cap remains rejected, new trusted constructor bounded.
+        let cfg=Config{seed:129,..Config::default()};
+        let tasks=(0..24u8).map(|j|(TransformTask{task_id:char::from(b'a'+j).to_string(),examples:vec![],
+            held_out_input:vec![7]},250)).collect::<Vec<_>>();
+        assert!(World::with_long_summarized_transform_sequence(cfg.clone(),tasks.clone(),8192,2).is_err());
+        assert!(World::with_sustained_summarized_transform_sequence(cfg.clone(),tasks.clone(),8193,2).is_err());
+        assert!(World::with_sustained_summarized_transform_sequence(cfg.clone(),tasks.clone(),5999,2).is_err());
+        let mut duplicate=tasks.clone();duplicate[23]=duplicate[0].clone();
+        assert!(World::with_sustained_summarized_transform_sequence(cfg,duplicate,8192,2).is_err());
+        run_earned_code_replacement_first([49,50],&[650]);
+    }
+
     #[test]
     fn s29_information_schedule_envelope_native(){
         // Six tapes x two fees x one first receipt x 17 arms.
@@ -3862,7 +3913,7 @@ mod autonomous_pilot{
     fn run_earned_code_replacement_first(modes:impl IntoIterator<Item=u32>,firsts:&[u64]){
         for mode in modes{
             let switch_slot=if (18..24).contains(&mode){3usize}else{6usize};
-            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
+            let p=if mode==0{repeated_summary_choice_root(0)}else if mode==1{repeated_summary_choice_root(3)}else if mode<4{earned_upgrade_root(mode==3)}else if mode<12{compact_earned_upgrade_root(mode==5||mode==7||mode==9||mode==11,mode>=6,mode>=8,mode>=10)}else if mode<14{reserve_earned_upgrade_root(mode==13)}else if mode<20{preinstalled_value_root(mode==15||mode==17||mode==19,mode>=16,switch_slot as u32)}else if mode<22{local_policy_root((mode==21||mode==23))}else if mode<24{shared_policy_root(mode==23)}else if mode==25{blind_binary_root()}else if mode>=49{assert!(mode<=50);sustained_service_root(mode==50)}else if mode>=33{information_schedule_root(mode-33)}else if mode>=30{rolling_information_root(mode)}else if mode>=27{sampled_information_root(mode)}else{assert!(mode==24||mode==26);efficient_value_tail(0)};
             let candidate=if mode>=16{efficient_value_tail(switch_slot as u32)}else{six_slot_continuation()};let candidate_hash=candidate.content_hash().unwrap();
             let candidate_key=format!("/self/versions/{candidate_hash}");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
@@ -3885,19 +3936,21 @@ mod autonomous_pilot{
                     _=>[(true,250),(false,1),(true,600),(false,250)]
                 };
                 let templates=chain_tasks(first);
-                let tasks=(0..12usize).map(|slot|{
+                let count=if mode>=49{24usize}else{12usize};
+                let endowment=if mode>=49{8192u64}else{4096u64};
+                let tasks=(0..count).map(|slot|{
                     let mut task=templates[slot%3].0.clone();
                     task.task_id=char::from(b'a'+slot as u8).to_string();
                     let price=if slot==0{first}else if slot%3==1{
-                        let (long,price)=choices[slot/3];
+                        let (long,price)=choices[(slot/3)%4];
                         if long{task.held_out_input=vec![255;96];}price
                     }else{250};
                     (task,price)
                 }).collect::<Vec<_>>();
-                let expected_total=first+7*250+choices.iter().map(|(_,p)|*p).sum::<u64>();
-                assert_eq!(tasks.iter().map(|(_,p)|*p).sum::<u64>(),expected_total);assert!(expected_total<=4096);
+                let expected_total=first+(count-count/3-1) as u64*250+(count/12) as u64*choices.iter().map(|(_,p)|*p).sum::<u64>();
+                assert_eq!(tasks.iter().map(|(_,p)|*p).sum::<u64>(),expected_total);assert!(expected_total<=endowment);
                 let config=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
-                let mut w=World::with_long_summarized_transform_sequence(config,tasks.clone(),4096,summary_fee).unwrap();
+                let mut w=if mode>=49{World::with_sustained_summarized_transform_sequence(config,tasks.clone(),endowment,summary_fee)}else{World::with_long_summarized_transform_sequence(config,tasks.clone(),endowment,summary_fee)}.unwrap();
                 for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
                     let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None}));
                     assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
@@ -3921,7 +3974,7 @@ mod autonomous_pilot{
                 while w.state.step<30{w.tick(None);}
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,256);
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
-                let (mut balance,mut earned,mut payer)=(256u64,0u64,4096u64);
+                let (mut balance,mut earned,mut payer)=(256u64,0u64,endowment);
                 let (mut fees,mut expired,mut credit,mut post_fees,mut post_credit)=(0u64,0u64,0u64,0u64,0u64);
                 let (mut at32,mut at48,mut at64,mut gas)=(0u64,0u64,0u64,0u64);
                 let mut reads=Vec::new();let mut settlements=Vec::new();let mut declines=Vec::new();
@@ -3933,7 +3986,7 @@ mod autonomous_pilot{
                 let mut construction_fees=0u64;let mut source_reads=0u64;let mut active_reads=0u64;
                 // Audit prediction only; the VM never receives this tape or oracle.
                 let sampled_losses=[1usize,4].iter().filter(|&&j|tasks[j].1<200+2*tasks[j].0.held_out_input.len() as u64).count();
-                let use_value=|slot:usize,switched:bool|if mode>=33{
+                let use_value=|slot:usize,switched:bool|if mode>=49{mode==50}else if mode>=33{
                     slot%3==1&&((mode-33)&(1u32<<(slot/3)))!=0
                 }else if mode>=30{
                     // For these frozen tapes, declined tasks and receipts
@@ -3948,9 +4001,9 @@ mod autonomous_pilot{
                 let mut policy_write_at=None;let mut policy_read_at=None;let mut policy_fees=0u64;
                 let mut tail_start=None;let mut tail_fees=0u64;let mut tail_credit=0u64;let mut tail_min=None;
                 let mut milestones=Vec::new();
-                for step in 30..78{
+                for step in 30..if mode>=49{126}else{78}{
                     assert_eq!(w.state.step,step);
-                    if step==32||step==48||step==64{
+                    if step>=32&&step%16==0{
                         expired+=balance-earned;balance=earned;
                         if step==32{at32=balance;}else if step==48{at48=balance;}else{at64=balance;}
                     }
@@ -3969,7 +4022,7 @@ mod autonomous_pilot{
                     let seq=escrow.sequence.as_ref().unwrap();
                     assert_eq!(balance,w.state.nodes[&NodeId::A].gas_available);
                     assert_eq!(payer,escrow.remaining_a);assert_eq!(escrow.earned_a,Some(earned));
-                    assert_eq!(balance+payer,4352-fees-expired);
+                    assert_eq!(balance+payer,endowment+256-fees-expired);
                     let a=w.audit.last().unwrap();
                     let slot=settlements.len()+declines.len();
                     if (4..14).contains(&mode)&&slot==6&&installed_at.is_none(){construction_fees+=fee;}
@@ -4038,7 +4091,7 @@ mod autonomous_pilot{
                         }
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key.starts_with("/sys/transform-summary/"))&&r.code==Code::Ok{
-                        assert!(slot<12&&slot%3==1&&use_value(slot,switched_at.is_some()));
+                        assert!(slot<count&&slot%3==1&&use_value(slot,switched_at.is_some()));
                         assert!(!summaries.iter().any(|(_,i)|*i==slot));
                         assert_eq!(r.gas_charged,summary_fee);assert_eq!(r.a_credited,0);
                         let mut expected=vec![tasks[slot].0.task_id.as_bytes()[0],slot as u8,0,tasks[slot].0.held_out_input.len() as u8];
@@ -4048,14 +4101,14 @@ mod autonomous_pilot{
                         summaries.push((step,slot));
                     }
                     if matches!(&a.action,Some(Action::Read{key,..}) if key==OFFER)&&r.code==Code::Ok{
-                        assert!(slot<12);
+                        assert!(slot<count);
                         assert_eq!(serde_json::from_slice::<TransformTask>(&r.payload).unwrap(),tasks[slot].0);
                         if mode>=24||(mode>=16&&switched_at.is_some())||((mode==21||mode==23)&&slot>=3){let feedback=w.state.organisms[&ORGANISM_ID].pending_feedback.as_ref().unwrap();assert_eq!(feedback[0],0);assert_eq!(&feedback[1..],r.payload.as_slice());}
                         reads.push((step,slot));
                         if slot%3==1&&use_value(slot,switched_at.is_some()){assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!want_decline(slot,switched_at.is_some()));}
                     }
                     if r.a_credited>0{
-                        assert!(slot<12);let (task,price)=&tasks[slot];
+                        assert!(slot<count);let (task,price)=&tasks[slot];
                         let key=format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]);
                         assert_eq!(r.a_credited,*price);assert_eq!(r.code,Code::Ok);
                         assert!(reads.iter().any(|(s,i)|*s<step&&*i==slot));
@@ -4064,7 +4117,7 @@ mod autonomous_pilot{
                         settlements.push((step,slot,*price,balance));
                     }
                     if seq.declined.as_ref().unwrap().len()>declines.len(){
-                        assert!(slot<12&&slot%3==1);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                        assert!(slot<count&&slot%3==1);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
                         assert!(fee>0);assert!(summaries.iter().any(|(s,i)|*s<step&&*i==slot));assert!(!reads.iter().any(|(_,i)|*i==slot));
                         let id=tasks[slot].0.task_id.as_bytes()[0];let key=format!("{DECLINE}{id:02x}");
                         assert!(matches!(&a.action,Some(Action::Write{key:k,expected_version:None,..}) if k==&key));
@@ -4093,27 +4146,27 @@ mod autonomous_pilot{
                         assert!(o.bytes[33..].iter().all(|b|*b==0x55));
                     }
                 }
-                if mode==0||mode==25{assert!(declines.is_empty());}
+                if mode==0||mode==25||mode==49{assert!(declines.is_empty());}
                 assert_eq!(w.state.objects.contains_key(&candidate_key),preinstalled||installed_at.is_some());
                 if preinstalled{assert!(installed_at.is_none());assert_eq!(active_reads,0);assert_eq!(range_reads,0);assert_eq!(source_reads,0);}
                 if !activate{assert!(switched_at.is_none());}
                 if (20..24).contains(&mode){assert!(policy_write_at.is_some());assert!(policy_read_at.is_some());assert!(installed_at.is_none());assert!(switched_at.is_none());assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_deref(),Some(hash.as_str()));}
                 if (12..14).contains(&mode){assert!(gate_at.is_some());assert!(gate_path.is_some());if gate_path==Some(false){assert_eq!(active_reads,0);assert_eq!(range_reads,0);assert!(installed_at.is_none());assert!(switched_at.is_none());}}
                 if switched_at.is_some(){assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_deref(),Some(candidate_hash.as_str()));}
-                if mode==0||mode==25{assert!(summaries.is_empty());}
-                if settlements.len()+declines.len()==12{
-                    assert!(settlements.iter().any(|s|s.1==11));
-                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{12})));
-                    assert_eq!(milestones.len(),4);
-                    if mode>0&&mode!=25{
-                        assert_eq!(summaries.len(),[1usize,4,7,10].into_iter().filter(|&j|use_value(j,switched_at.is_some())).count());
+                if mode==0||mode==25||mode==49{assert!(summaries.is_empty());}
+                if settlements.len()+declines.len()==count{
+                    assert!(settlements.iter().any(|s|s.1==count-1));
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if switched_at.is_some()&&mode<16{6}else{count as u32})));
+                    assert_eq!(milestones.len(),count/3);
+                    if mode>0&&mode!=25&&mode!=49{
+                        assert_eq!(summaries.len(),(1..count).step_by(3).filter(|&j|use_value(j,switched_at.is_some())).count());
                     }
                 }
                 if let Some(start)=tail_start{assert_eq!(balance as i64-start as i64,tail_credit as i64-tail_fees as i64);}
                 let net=post_credit as i64-post_fees as i64;
                 assert_eq!(balance as i64-at32 as i64,net);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_EARNED_REPLACE mode={mode} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
+                println!("S29_EARNED_REPLACE mode={mode} count={count} endowment={endowment} installed_at={installed_at:?} switched_at={switched_at:?} invest_fees={invest_fees} construction_fees={construction_fees} active_reads={active_reads} source_reads={source_reads} range_reads={range_reads} range_bytes={range_bytes} max_feedback={max_feedback} binary_range={} fused={} preinstalled={preinstalled} switch_slot={switch_slot} candidate_B={} candidate_setup_A={candidate_setup_fee} policy_write_at={policy_write_at:?} policy_read_at={policy_read_at:?} policy_fees={policy_fees} tail_start={tail_start:?} tail_fees={tail_fees} tail_credit={tail_credit} tail_min={tail_min:?} gate_at={gate_at:?} gate_balance={gate_balance:?} gate_path={gate_path:?} gate_fees={gate_fees} switch_balance={switch_balance:?} sampled_losses={sampled_losses} summary_fee={summary_fee} summary_count={} first={first} tape={tape} root={hash} root_B={} install_A={install} settled={} declined={} credit={credit} fees={fees} expired_A={expired} boundary32_A={at32} boundary48_A={at48} boundary64_A={at64} post_credit={post_credit} post_fees={post_fees} net={net} final_A={balance} earned={earned} payer_A={payer} gas={gas} return={:?} replay=true settlements={settlements:?} declines={declines:?} milestones={milestones:?} summaries={summaries:?}",(8..14).contains(&mode),(10..14).contains(&mode),candidate.canonical_bytes().len(),summaries.len(),raw.len(),settlements.len(),declines.len(),w.state.organisms[&ORGANISM_ID].last_return);
             }
             }
             }
