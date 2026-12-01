@@ -391,6 +391,18 @@ pub struct ActionResult {
     pub a_credited:u64,
 }
 impl ActionResult {
+    // Explicit read-only compact ABI: status byte, then exact payload on Ok.
+    // Stable tags, never Rust enum discriminants. Full fees remain in audit.
+    fn binary_read_feedback(&self)->Vec<u8>{
+        let tag=match self.code{
+            Code::Ok=>0,Code::Denied=>1,Code::NotFound=>2,Code::Conflict=>3,
+            Code::Quota=>4,Code::Gas=>5,Code::Bandwidth=>6,Code::Empty=>7,
+            Code::BadRequest=>8,Code::Unsupported=>9,Code::InvalidCode=>10,Code::IsolatedSideEffect=>11,
+        };
+        let mut out=vec![tag];
+        if self.code==Code::Ok{out.extend_from_slice(&self.payload);}
+        out
+    }
     fn fail(code: Code) -> Self {
         Self { code, payload: vec![], gas_charged: 0, vm_gas_charged: 0, bandwidth_charged: 0, exec_step:None,a_credited:0 }
     }
@@ -1541,10 +1553,10 @@ impl World {
         self.publish_transform_task();
         self.publish_compose_task();
         self.process_service_inbox(); // deterministic service phase, before VM intent
-        let (action, vm_used, no_action_code) = if let Some(actor)=organism {
+        let (action, vm_used, no_action_code, binary_read) = if let Some(actor)=organism {
             let state=self.prepare_organism_action(actor);
-            (state.action,state.gas_used,state.status)
-        } else {(input,0,Code::Ok)};
+            (state.action,state.gas_used,state.status,state.binary_read)
+        } else {(input,0,Code::Ok,false)};
         let mut result = match action.clone() {
             Some(a) => self.apply_action(a),
             None if no_action_code==Code::Ok => ActionResult::ok(vec![],0,0),
@@ -1572,11 +1584,12 @@ impl World {
             if let Some(host)=self.state.organisms.get_mut(&actor) {
                 if host.vm_continuation.as_ref().is_some_and(|c| c.awaiting.is_some())
                     && action.is_some() {
-                    let mut feedback=serde_json::to_vec(&result)
-                        .expect("serializable action feedback");
+                    let mut feedback=if binary_read{result.binary_read_feedback()}else{
+                        serde_json::to_vec(&result).expect("serializable action feedback")
+                    };
                     // The opt-in field is exactly the sum of the two already
                     // visible charges, never an estimate or a future fee.
-                    if self.state.transform_escrow.as_ref().and_then(|e|e.fee_total_feedback)==Some(true){
+                    if !binary_read&&self.state.transform_escrow.as_ref().and_then(|e|e.fee_total_feedback)==Some(true){
                         if let Some(total)=result.gas_charged.checked_add(result.vm_gas_charged){
                             assert_eq!(feedback.pop(),Some(b'}'));
                             feedback.extend_from_slice(format!(",\"f\":{total}}}").as_bytes());
