@@ -3774,6 +3774,140 @@ mod autonomous_pilot{
         }
     }
 
+
+    // Independent immutable-table lookup service: all arms read the
+    // same table once, retain one same-sized value and serve fresh queries.
+    // The fixture guarantees dense tags and fixed 29-byte record values.
+    fn artifact_table_root(mode:u32,rows:u32,queries:u32)->Program{
+        assert!(mode<=2&&matches!(rows,16|64)&&matches!(queries,1|8|24));
+        let mut p=artifact_digest_root(0);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let entry=f.blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+        entry.instructions.push(i(10,literal(b"/public/E001/compose")));
+        entry.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+            next:"table_status".into(),next_args:vec![90]};
+        let header=f.blocks.iter_mut().find(|b|b.id=="header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=queries;}
+        else{panic!("query bound");}
+        let h=f.blocks.iter_mut().find(|b|b.id=="hash").unwrap();
+        h.instructions=vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(41,10))];
+        if mode==2{
+            // 32-byte records; 5 doublings, then skip 3-byte TLV header.
+            h.instructions.extend([i(12,Op::Add(11,11)),i(13,Op::Add(12,12)),
+                i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),i(16,Op::Add(15,15)),
+                i(17,Op::ConstU32(3)),i(18,Op::Add(16,17)),i(19,Op::ConstU32(29)),
+                i(42,Op::Slice(91,18,19))]);
+        }else{h.instructions.push(i(42,Op::TlvLookup(91,11)));}
+        for b in &mut f.blocks{
+            if b.id=="entry"{continue;}
+            b.params.insert(0,Param{id:91,ty:Type::Bytes});
+            let add=|args:&mut Vec<u32>|args.insert(0,91);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{},
+                _=>panic!("unexpected table root")
+            }
+        }
+        let fb=vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes}];
+        let mut prepare=vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(rows*32)),i(12,Op::Slice(2,10,11))];
+        if mode!=0{
+            prepare.push(i(13,literal(&(0..rows as u8).collect::<Vec<_>>())));
+            prepare.push(i(14,Op::TlvReorder(12,13)));
+        }
+        f.blocks.extend([
+            Block{id:"table_status".into(),params:fb.clone(),instructions:vec![
+                i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(11,10)),
+                i(13,Op::Len(2)),i(14,Op::ConstU32(rows*32+1)),i(15,Op::EqU32(13,14))],
+                terminator:Terminator::Branch{condition:12,if_true:"table_length".into(),true_args:vec![90,2,15],
+                    if_false:"table_failed".into(),false_args:vec![90]}},
+            Block{id:"table_length".into(),params:vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes},Param{id:15,ty:Type::Bool}],
+                instructions:vec![],terminator:Terminator::Branch{condition:15,if_true:"table_prepare".into(),true_args:vec![90,2],
+                    if_false:"table_failed".into(),false_args:vec![90]}},
+            Block{id:"table_prepare".into(),params:fb,instructions:prepare,
+                terminator:Terminator::Jump{target:"header".into(),args:vec![if mode==2{14}else{12},90]}},
+            Block{id:"table_failed".into(),params:vec![Param{id:90,ty:Type::U32}],instructions:vec![],
+                terminator:Terminator::Return{value:90}}
+        ]);
+        p.validate().expect("typed immutable table service");p
+    }
+
+    #[test]
+    fn s29_artifact_table_value_native(){
+        for rows in [16u32,64]{
+        for queries in [1u32,8,24]{
+        for order in ["REVERSE","PERMUTED"]{
+            let value=|tag:u8| (0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31))).collect::<Vec<_>>();
+            let record=|tag:u8|{
+                let mut v=vec![tag,0,29];v.extend(value(tag));v
+            };
+            let canonical=(0..rows as u8).flat_map(record).collect::<Vec<_>>();
+            let source=(0..rows).flat_map(|j|record(if order=="REVERSE"{(rows-1-j) as u8}else{((j*5+3)%rows) as u8})).collect::<Vec<_>>();
+            assert_ne!(source,canonical);
+            let requests=(0..queries).map(|j|{
+                // Distinct tags even at n=1,8; at n=24 with 16 rows,
+                // repeated queries must still produce distinct nonce results.
+                let tag=((j*7+11)%rows) as u8;
+                let nonce=vec![(j+1) as u8;16];let mut input=nonce.clone();input.push(tag);
+                let key=format!("/self/artifact-result/{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
+                let mut expected=nonce;expected.extend(value(tag));(input,key,expected)
+            }).collect::<Vec<_>>();
+            for mode in 0..3{
+                let p=artifact_table_root(mode,rows,queries);let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+                let mut w=World::new(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()});
+                w.state.objects.insert("/public/E001/compose".into(),Object{owner:0,version:0,bytes:source.clone()});
+                w.state.objects.insert(OFFER.into(),Object{owner:0,version:0,bytes:requests[0].0.clone()});
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                    let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None}));assert_eq!(r.code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                let initial=w.state.nodes[&NodeId::A].gas_available;
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut fees=0u64;let mut slot=0usize;let mut read=false;let mut source_reads=0;let mut first_query_cost=None;
+                for _ in 0..(2*queries+8){
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    let r=w.tick_autonomous(ORGANISM_ID);let rr=replay.tick_autonomous(ORGANISM_ID);
+                    assert_eq!(r,rr);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(w.state.nodes[&NodeId::A].gas_available,initial-fees);
+                    assert_eq!(w.state.objects["/public/E001/compose"].bytes,source);
+                    assert_eq!(w.state.objects["/public/E001/compose"].version,0);
+                    match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                            assert_eq!(source_reads,0);assert_eq!(slot,0);assert_eq!(r.payload,source);source_reads+=1;
+                        },
+                        Some(Action::Read{key,..})=>{
+                            assert_eq!(source_reads,1);assert!(!read&&slot<requests.len());assert_eq!(key,OFFER);
+                            assert_eq!(r.payload,requests[slot].0);read=true;
+                            let c=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().unwrap();
+                            assert_eq!(c.awaiting.as_ref().unwrap().forwarded.first(),Some(&Value::Bytes(if mode==2{canonical.clone()}else{source.clone()})));
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..})=>{
+                            assert!(read&&slot<requests.len());assert_eq!(key,&requests[slot].1);assert_eq!(bytes,&requests[slot].2);
+                            assert_eq!(*expected_version,None);assert_eq!(w.state.objects[key].bytes,requests[slot].2);
+                            slot+=1;read=false;if slot==1{first_query_cost=Some(fees);}
+                            if slot<requests.len(){
+                                let o=Object{owner:0,version:slot as u64,bytes:requests[slot].0.clone()};
+                                w.state.objects.insert(OFFER.into(),o.clone());replay.state.objects.insert(OFFER.into(),o);
+                            }
+                        },
+                        None=>{},
+                        _=>panic!("unexpected table action")
+                    }
+                }
+                assert_eq!(source_reads,1);assert_eq!(slot,queries as usize);
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(queries)));
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_ARTIFACT_TABLE mode={mode} rows={rows} queries={queries} order={order} root_B={} setup_A={setup} fees_A={fees} lifecycle_A={} first_query_A={} table_B={} final_A={} storage_B={} replay=true",
+                    raw.len(),setup+fees,first_query_cost.unwrap(),source.len(),w.state.nodes[&NodeId::A].gas_available,w.state.organisms[&ORGANISM_ID].storage_used);
+            }
+        }
+        }
+        }
+    }
+
     fn blind_binary_root()->Program{
         let mut p=efficient_value_tail(0);
         let f=&mut p.functions[0];
