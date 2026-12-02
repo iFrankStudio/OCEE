@@ -4166,12 +4166,16 @@ mod autonomous_pilot{
                 let mut fees=0u64;let mut slot=0usize;let mut read=false;
                 let mut source_reads=0u64;let mut version_reads=0usize;
                 let mut artifact_writes=0u64;let mut artifact_reads=0u64;let mut artifact_fees=0u64;
+                let mut gas_stop=false;let mut failed_fee=0u64;
                 for _ in 0..(3*queries+3*generations as u32+4){
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     let r=w.tick_autonomous(ORGANISM_ID);let rr=replay.tick_autonomous(ORGANISM_ID);
-                    assert_eq!(r,rr);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    assert_eq!(r,rr);assert_eq!(r.a_credited,0);
                     let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,initial-fees);
+                    // First real resource refusal is a censored observation, not success.
+                    if r.code==Code::Gas{gas_stop=true;failed_fee=fee;break;}
+                    assert_eq!(r.code,Code::Ok);
                     let g=generation(slot.min(queries as usize-1));
                     let mut binding=vec![0];binding.extend_from_slice(&(7+g).to_le_bytes());
                     let retained=table(g,mode==2);
@@ -4220,18 +4224,29 @@ mod autonomous_pilot{
                         _=>panic!("unexpected refresh action")
                     }
                 }
-                assert_eq!(slot,queries as usize);assert_eq!(source_reads,generations);assert_eq!(version_reads,slot);
-                assert_eq!(artifact_writes,if mode==0{0}else{generations});assert_eq!(artifact_reads,artifact_writes);
-                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(queries)));
+                if !gas_stop{
+                    assert_eq!(slot,queries as usize);assert_eq!(source_reads,generations);assert_eq!(version_reads,slot);
+                    assert_eq!(artifact_writes,if mode==0{0}else{generations});assert_eq!(artifact_reads,artifact_writes);
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(queries)));
+                }else{
+                    assert!(slot<=queries as usize);assert!(source_reads<=generations);
+                    assert!(version_reads>=slot&&version_reads<=slot+1);
+                    assert!(artifact_reads<=artifact_writes&&artifact_writes<=source_reads);
+                    if mode==0{assert_eq!(artifact_writes,0);}
+                }
+                for (j,req) in requests.iter().enumerate(){
+                    if j<slot{assert_eq!(w.state.objects[&req.1].bytes,req.2);}
+                    else{assert!(!w.state.objects.contains_key(&req.1));}
+                }
                 for g in 0..generations{
                     let mut binding=vec![0];binding.extend_from_slice(&(7+g).to_le_bytes());
-                    if mode!=0{
+                    if mode!=0&&g<artifact_writes{
                         let mut expected=binding.clone();expected.extend(table(g,mode==2));
                         let o=&w.state.objects[&key_for(&binding)];assert_eq!(o.bytes,expected);assert_eq!(o.version,0);
                     }else{assert!(!w.state.objects.contains_key(&key_for(&binding)));}
                 }
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_TABLE_REFRESH mode={mode} rows={rows} queries={queries} tape={tape} generations={generations} completed={slot} source_reads={source_reads} version_reads={version_reads} artifact_writes={artifact_writes} artifact_reads={artifact_reads} artifact_A={artifact_fees} root_B={} setup_A={setup} fees_A={fees} lifecycle_A={} final_A={} storage_B={} replay=true",
+                println!("S29_TABLE_REFRESH mode={mode} rows={rows} queries={queries} tape={tape} generations={generations} completed={slot} gas_stop={gas_stop} failed_fee_A={failed_fee} source_reads={source_reads} version_reads={version_reads} artifact_writes={artifact_writes} artifact_reads={artifact_reads} artifact_A={artifact_fees} root_B={} setup_A={setup} fees_A={fees} lifecycle_A={} final_A={} storage_B={} replay=true",
                     raw.len(),setup+fees,w.state.nodes[&NodeId::A].gas_available,w.state.organisms[&ORGANISM_ID].storage_used);
             }
         }

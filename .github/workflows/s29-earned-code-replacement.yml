@@ -1,4 +1,4 @@
-name: S29 Table Reconstruction
+name: S29 Table Reconstruction Bounded Outcomes
 on:
   push:
     branches: [main]
