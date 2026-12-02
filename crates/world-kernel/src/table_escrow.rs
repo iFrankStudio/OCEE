@@ -21,6 +21,9 @@ pub struct TableEscrow{
     pub(crate) compact_awaiting:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) reentrant_return:Option<bool>,
+    /// Private buyer arrival schedule, never exposed as a VM observation.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) release_steps:Option<Vec<u64>>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 // A narrow diagnostic tariff on externally unscheduled ticks only.
@@ -62,7 +65,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -88,6 +91,30 @@ impl World{
     pub fn with_reentrant_rented_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64,rate:u64)->Result<Self,Code>{
         let mut w=Self::with_compacted_rented_table_escrow(config,sources,demands,endowment,rate)?;
         w.state.table_escrow.as_mut().unwrap().reentrant_return=Some(true);Ok(w)
+    }
+    /// Finite exogenous demand arrivals, ordered backlog and no future quote.
+    /// A previous unsettled offer remains available until paid or expiry.
+    pub fn with_timed_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64,rate:u64,release_steps:Vec<u64>)->Result<Self,Code>{
+        if release_steps.len()!=demands.len() || release_steps.iter().any(|&s|s>=512)
+            || !release_steps.windows(2).all(|w|w[0]<=w[1]){return Err(Code::BadRequest);}
+        let mut w=Self::with_reentrant_rented_table_escrow(config,sources,demands,endowment,rate)?;
+        w.state.table_escrow.as_mut().unwrap().release_steps=Some(release_steps);
+        // The legacy constructor published the first item. Hide it before
+        // the initial snapshot; actual first release is in the tick pipeline.
+        w.state.objects.remove(OFFER);w.state.objects.remove(SOURCE);
+        w.state.version_ref_index=None;Ok(w)
+    }
+    pub(super) fn publish_due_table_demand(&mut self,step:u64){
+        let Some(e)=self.state.table_escrow.as_ref() else{return;};
+        let Some(times)=&e.release_steps else{return;};
+        let index=e.receipts.len();
+        if step>=512||index>=e.demands.len(){
+            if self.state.objects.remove(OFFER).is_some(){self.state.version_ref_index=None;}
+            return;
+        }
+        if times.get(index).is_some_and(|&due|step>=due)&&!self.state.objects.contains_key(OFFER){
+            self.publish_table_demand(index);
+        }
     }
     pub(super) fn charge_table_idle_residency(&mut self)->ActionResult{
         use ocee_organism_vm::Value;
@@ -121,6 +148,7 @@ impl World{
         let horizon=if e.earned_a.is_some(){4}else{1};
         if step>=self.state.config.epoch_length*horizon{return 0;}
         let index=e.receipts.len();let Some(d)=e.demands.get(index) else{return 0;};
+        if e.release_steps.as_ref().is_some_and(|times|!times.get(index).is_some_and(|&due|step>=due)){return 0;}
         if d.price==0||k!=key(d)||e.receipts.iter().any(|r|r.key==k){return 0;}
         let Some(spent)=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price)) else{return 0;};
         if e.initial_a.checked_sub(spent)!=Some(e.remaining_a){return 0;}
@@ -142,7 +170,10 @@ impl World{
         self.state.nodes.get_mut(&NodeId::A).unwrap().gas_available=balance;
         let e=self.state.table_escrow.as_mut().unwrap();e.remaining_a=remaining;e.earned_a=earned;
         e.receipts.push(TableReceipt{key:k.into(),version,step,price});
-        if index+1<e.demands.len(){self.publish_table_demand(index+1);}
+        if e.release_steps.is_some(){
+            self.state.objects.remove(OFFER);self.state.version_ref_index=None;
+            // Next demand, even already due, appears only next tick.
+        }else if index+1<e.demands.len(){self.publish_table_demand(index+1);}
         price
     }
 }
@@ -162,6 +193,74 @@ mod tests{
     }
     fn write(k:String,bytes:Vec<u8>,expected_version:Option<u64>)->Action{
         Action::Write{actor:ORGANISM_ID,key:k,bytes,expected_version}
+    }
+
+
+    #[test]
+    fn s29_timed_table_contract_native(){
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:150,..Config::default()};
+        let sources=vec![source(7,0),source(8,13)];
+        let demands=vec![TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+            TableDemand{nonce:[2;16],tag:4,version:8,price:100},
+            TableDemand{nonce:[3;16],tag:5,version:8,price:100}];
+        let make=|times|World::with_timed_table_escrow(cfg.clone(),sources.clone(),demands.clone(),300,64,times);
+        for bad in [vec![4,128],vec![4,3,500],vec![4,128,512]]{assert!(matches!(make(bad),Err(Code::BadRequest)));}
+        let mut w=make(vec![4,128,500]).unwrap();
+        assert!(!w.state.objects.contains_key(OFFER));assert!(!w.state.objects.contains_key(SOURCE));
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let read=|path:&str|Action::Read{actor:ORGANISM_ID,key:path.into()};
+        let result=|j:usize|write(key(&demands[j]),expected(&demands[j],&sources[usize::from(j>0)].bytes).unwrap(),None);
+        let tick=|w:&mut World,replay:&mut World,a:Option<Action>|{
+            let r=w.tick(a.clone());assert_eq!(r,replay.tick(a));r
+        };
+        let mut fees=0u64;let mut credit=0u64;let mut expired=0u64;
+        let mut quota=150u64;let mut earned=0u64;
+        for step in 0..=512u64{
+            assert_eq!(w.state.step,step);
+            let a=match step{
+                0|3|4|6|127|128|130|499|500|511|512=>Some(read(OFFER)),
+                5=>Some(result(0)),
+                129=>Some(result(1)),
+                _=>None,
+            };
+            let r=tick(&mut w,&mut replay,a);
+            if step==128{expired=quota;quota=0;}
+            let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+            let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+            let e=w.state.table_escrow.as_ref().unwrap();
+            assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,300-credit);
+            assert_eq!(150+credit,fees+expired+quota+earned);
+            assert_eq!(r.a_credited,if matches!(step,5|129){100}else{0});
+            match step{
+                0|3|6|127|130|499|512=>{assert_eq!(r.code,Code::NotFound);assert!(!w.state.objects.contains_key(OFFER));}
+                4|128|500|511=>{
+                    let j=if step==4{0}else if step==128{1}else{2};
+                    assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,offer(&demands[j]));
+                    assert_eq!(w.state.objects[OFFER].version,j as u64);
+                },
+                5|129=>{assert_eq!(r.code,Code::Ok);assert!(!w.state.objects.contains_key(OFFER));}
+                _=>assert_eq!(r.code,Code::Ok),
+            }
+            if step<4{assert!(!w.state.objects.contains_key(SOURCE));}
+            else{assert_eq!(w.state.objects[SOURCE].version,if step<128{7}else{8});}
+        }
+        assert_eq!(credit,200);assert_eq!(w.state.table_escrow.as_ref().unwrap().receipts.len(),2);
+        let late=tick(&mut w,&mut replay,Some(result(2)));assert_eq!(late.code,Code::Ok);assert_eq!(late.a_credited,0);
+        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,100);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        // Already-due backlog releases next tick, without bypassing the
+        // unsettled head. Premature correct bytes still earn nothing.
+        let mut backlog=make(vec![4,4,4]).unwrap();
+        let premature=backlog.tick(Some(result(1)));assert_eq!(premature.code,Code::Ok);assert_eq!(premature.a_credited,0);
+        while backlog.state.step<4{backlog.tick(None);}
+        assert_eq!(backlog.tick(Some(read(OFFER))).payload,offer(&demands[0]));
+        assert_eq!(backlog.tick(Some(result(0))).a_credited,100);
+        assert!(!backlog.state.objects.contains_key(OFFER));
+        assert_eq!(backlog.tick(Some(read(OFFER))).payload,offer(&demands[1]));
+        assert_eq!(backlog.tick(Some(result(1))).a_credited,0); // create-only conflict, no bypass
+        assert_eq!(backlog.tick(Some(read(OFFER))).payload,offer(&demands[1]));
+        println!("S29_TIMED_TABLE credit_A={credit} fees_A={fees} expired_A={expired} earned_before_late_A={earned} payer_A=100 gap=true backlog=true early=false late=false replay=true");
     }
 
     #[test]

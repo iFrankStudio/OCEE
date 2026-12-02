@@ -1577,8 +1577,12 @@ impl World {
         self.grant_epoch_if_needed();
         self.publish_hello_sample();
         self.publish_work_item();
-        self.publish_transform_task();
-        self.publish_compose_task();
+        if self.state.table_escrow.as_ref().is_some_and(|e|e.release_steps.is_some()){
+            self.publish_due_table_demand(k);
+        }else{
+            self.publish_transform_task();
+            self.publish_compose_task();
+        }
         self.process_service_inbox(); // deterministic service phase, before VM intent
         let (action, vm_used, no_action_code, binary_read) = if let Some(actor)=organism {
             let state=self.prepare_organism_action(actor);
