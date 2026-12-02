@@ -1,0 +1,36 @@
+source_sha=d61ceeb37c31ca4ce6544c4aa6de04a361e52884
+run_id=46789881954
+run_attempt=1
+test=s29_artifact_digest_value_native exit=0
+running 1 test
+S29_ARTIFACT_DIGEST mode=0 size=256 tape=REPEAT hits=7 root_B=2633 setup_A=173 fees_A=852 lifecycle_A=1025 compare_shadow_A=0 final_A=10975 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=256 tape=REPEAT hits=7 root_B=3532 setup_A=229 fees_A=870 lifecycle_A=1099 compare_shadow_A=112 final_A=10901 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=256 tape=REPEAT hits=7 root_B=3757 setup_A=243 fees_A=688 lifecycle_A=931 compare_shadow_A=112 final_A=11069 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=256 tape=PAIRS hits=4 root_B=2633 setup_A=173 fees_A=852 lifecycle_A=1025 compare_shadow_A=0 final_A=10975 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=256 tape=PAIRS hits=4 root_B=3532 setup_A=229 fees_A=870 lifecycle_A=1099 compare_shadow_A=112 final_A=10901 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=256 tape=PAIRS hits=4 root_B=3757 setup_A=243 fees_A=766 lifecycle_A=1009 compare_shadow_A=112 final_A=10991 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=256 tape=ALTERNATE hits=0 root_B=2633 setup_A=173 fees_A=852 lifecycle_A=1025 compare_shadow_A=0 final_A=10975 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=256 tape=ALTERNATE hits=0 root_B=3532 setup_A=229 fees_A=870 lifecycle_A=1099 compare_shadow_A=112 final_A=10901 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=256 tape=ALTERNATE hits=0 root_B=3757 setup_A=243 fees_A=870 lifecycle_A=1113 compare_shadow_A=112 final_A=10887 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=256 tape=UNIQUE hits=0 root_B=2633 setup_A=173 fees_A=852 lifecycle_A=1025 compare_shadow_A=0 final_A=10975 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=256 tape=UNIQUE hits=0 root_B=3532 setup_A=229 fees_A=870 lifecycle_A=1099 compare_shadow_A=112 final_A=10901 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=256 tape=UNIQUE hits=0 root_B=3757 setup_A=243 fees_A=870 lifecycle_A=1113 compare_shadow_A=112 final_A=10887 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=4096 tape=REPEAT hits=7 root_B=2633 setup_A=173 fees_A=5172 lifecycle_A=5345 compare_shadow_A=0 final_A=6655 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=4096 tape=REPEAT hits=7 root_B=3532 setup_A=229 fees_A=5190 lifecycle_A=5419 compare_shadow_A=1792 final_A=6581 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=4096 tape=REPEAT hits=7 root_B=3757 setup_A=243 fees_A=3328 lifecycle_A=3571 compare_shadow_A=1792 final_A=8429 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=4096 tape=PAIRS hits=4 root_B=2633 setup_A=173 fees_A=5172 lifecycle_A=5345 compare_shadow_A=0 final_A=6655 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=4096 tape=PAIRS hits=4 root_B=3532 setup_A=229 fees_A=5190 lifecycle_A=5419 compare_shadow_A=1792 final_A=6581 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=4096 tape=PAIRS hits=4 root_B=3757 setup_A=243 fees_A=4126 lifecycle_A=4369 compare_shadow_A=1792 final_A=7631 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=4096 tape=ALTERNATE hits=0 root_B=2633 setup_A=173 fees_A=5172 lifecycle_A=5345 compare_shadow_A=0 final_A=6655 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=4096 tape=ALTERNATE hits=0 root_B=3532 setup_A=229 fees_A=5190 lifecycle_A=5419 compare_shadow_A=1792 final_A=6581 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=4096 tape=ALTERNATE hits=0 root_B=3757 setup_A=243 fees_A=5190 lifecycle_A=5433 compare_shadow_A=1792 final_A=6567 storage_B=4205 replay=true
+S29_ARTIFACT_DIGEST mode=0 size=4096 tape=UNIQUE hits=0 root_B=2633 setup_A=173 fees_A=5172 lifecycle_A=5345 compare_shadow_A=0 final_A=6655 storage_B=3081 replay=true
+S29_ARTIFACT_DIGEST mode=1 size=4096 tape=UNIQUE hits=0 root_B=3532 setup_A=229 fees_A=5190 lifecycle_A=5419 compare_shadow_A=1792 final_A=6581 storage_B=3980 replay=true
+S29_ARTIFACT_DIGEST mode=2 size=4096 tape=UNIQUE hits=0 root_B=3757 setup_A=243 fees_A=5190 lifecycle_A=5433 compare_shadow_A=1792 final_A=6567 storage_B=4205 replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 74 filtered out; finished in 3.17s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+native_exit=0
+native_job_result=success
