@@ -1,0 +1,36 @@
+source_sha=f92f6b62c9040c65722c3d4fdbe6aebe81ea0915
+run_id=46796850021
+run_attempt=1
+test=s29_durable_table_binding_native exit=0
+running 1 test
+S29_DURABLE_TABLE mode=0 rows=16 queries=8 changed=false completed=8 version_reads=9 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5751 setup_A=368 fees_A=1158 lifecycle_A=1526 final_A=10474 storage_B=6175 replay=true
+S29_DURABLE_TABLE mode=1 rows=16 queries=8 changed=false completed=8 version_reads=9 artifact_writes=1 artifact_reads=1 artifact_A=145 root_B=7659 setup_A=487 fees_A=1305 lifecycle_A=1792 final_A=10208 storage_B=8604 replay=true
+S29_DURABLE_TABLE mode=2 rows=16 queries=8 changed=false completed=8 version_reads=9 artifact_writes=1 artifact_reads=1 artifact_A=213 root_B=8016 setup_A=509 fees_A=941 lifecycle_A=1450 final_A=10550 storage_B=8961 replay=true
+S29_DURABLE_TABLE mode=0 rows=16 queries=8 changed=true completed=4 version_reads=6 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5751 setup_A=368 fees_A=622 lifecycle_A=990 final_A=11010 storage_B=5995 replay=true
+S29_DURABLE_TABLE mode=1 rows=16 queries=8 changed=true completed=4 version_reads=6 artifact_writes=1 artifact_reads=1 artifact_A=145 root_B=7659 setup_A=487 fees_A=769 lifecycle_A=1256 final_A=10744 storage_B=8424 replay=true
+S29_DURABLE_TABLE mode=2 rows=16 queries=8 changed=true completed=4 version_reads=6 artifact_writes=1 artifact_reads=1 artifact_A=213 root_B=8016 setup_A=509 fees_A=621 lifecycle_A=1130 final_A=10870 storage_B=8781 replay=true
+S29_DURABLE_TABLE mode=0 rows=16 queries=24 changed=false completed=24 version_reads=25 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5752 setup_A=368 fees_A=3334 lifecycle_A=3702 final_A=8298 storage_B=6896 replay=true
+S29_DURABLE_TABLE mode=1 rows=16 queries=24 changed=false completed=24 version_reads=25 artifact_writes=1 artifact_reads=1 artifact_A=145 root_B=7660 setup_A=487 fees_A=3481 lifecycle_A=3968 final_A=8032 storage_B=9325 replay=true
+S29_DURABLE_TABLE mode=2 rows=16 queries=24 changed=false completed=24 version_reads=25 artifact_writes=1 artifact_reads=1 artifact_A=213 root_B=8017 setup_A=510 fees_A=2253 lifecycle_A=2763 final_A=9237 storage_B=9682 replay=true
+S29_DURABLE_TABLE mode=0 rows=16 queries=24 changed=true completed=12 version_reads=14 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5752 setup_A=368 fees_A=1710 lifecycle_A=2078 final_A=9922 storage_B=6356 replay=true
+S29_DURABLE_TABLE mode=1 rows=16 queries=24 changed=true completed=12 version_reads=14 artifact_writes=1 artifact_reads=1 artifact_A=145 root_B=7660 setup_A=487 fees_A=1857 lifecycle_A=2344 final_A=9656 storage_B=8785 replay=true
+S29_DURABLE_TABLE mode=2 rows=16 queries=24 changed=true completed=12 version_reads=14 artifact_writes=1 artifact_reads=1 artifact_A=213 root_B=8017 setup_A=510 fees_A=1277 lifecycle_A=1787 final_A=10213 storage_B=9142 replay=true
+S29_DURABLE_TABLE mode=0 rows=64 queries=8 changed=false completed=8 version_reads=9 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5753 setup_A=368 fees_A=2814 lifecycle_A=3182 final_A=8818 storage_B=6177 replay=true
+S29_DURABLE_TABLE mode=1 rows=64 queries=8 changed=false completed=8 version_reads=9 artifact_writes=1 artifact_reads=1 artifact_A=457 root_B=7663 setup_A=487 fees_A=3273 lifecycle_A=3760 final_A=8240 storage_B=10144 replay=true
+S29_DURABLE_TABLE mode=2 rows=64 queries=8 changed=false completed=8 version_reads=9 artifact_writes=1 artifact_reads=1 artifact_A=723 root_B=8116 setup_A=516 fees_A=1571 lifecycle_A=2087 final_A=9913 storage_B=10597 replay=true
+S29_DURABLE_TABLE mode=0 rows=64 queries=8 changed=true completed=4 version_reads=6 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5753 setup_A=368 fees_A=1510 lifecycle_A=1878 final_A=10122 storage_B=5997 replay=true
+S29_DURABLE_TABLE mode=1 rows=64 queries=8 changed=true completed=4 version_reads=6 artifact_writes=1 artifact_reads=1 artifact_A=457 root_B=7663 setup_A=487 fees_A=1969 lifecycle_A=2456 final_A=9544 storage_B=9964 replay=true
+S29_DURABLE_TABLE mode=2 rows=64 queries=8 changed=true completed=4 version_reads=6 artifact_writes=1 artifact_reads=1 artifact_A=723 root_B=8116 setup_A=516 fees_A=1251 lifecycle_A=1767 final_A=10233 storage_B=10417 replay=true
+S29_DURABLE_TABLE mode=0 rows=64 queries=24 changed=false completed=24 version_reads=25 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5754 setup_A=368 fees_A=8062 lifecycle_A=8430 final_A=3570 storage_B=6898 replay=true
+S29_DURABLE_TABLE mode=1 rows=64 queries=24 changed=false completed=24 version_reads=25 artifact_writes=1 artifact_reads=1 artifact_A=457 root_B=7664 setup_A=487 fees_A=8521 lifecycle_A=9008 final_A=2992 storage_B=10865 replay=true
+S29_DURABLE_TABLE mode=2 rows=64 queries=24 changed=false completed=24 version_reads=25 artifact_writes=1 artifact_reads=1 artifact_A=723 root_B=8117 setup_A=516 fees_A=2883 lifecycle_A=3399 final_A=8601 storage_B=11318 replay=true
+S29_DURABLE_TABLE mode=0 rows=64 queries=24 changed=true completed=12 version_reads=14 artifact_writes=0 artifact_reads=0 artifact_A=0 root_B=5754 setup_A=368 fees_A=4134 lifecycle_A=4502 final_A=7498 storage_B=6358 replay=true
+S29_DURABLE_TABLE mode=1 rows=64 queries=24 changed=true completed=12 version_reads=14 artifact_writes=1 artifact_reads=1 artifact_A=457 root_B=7664 setup_A=487 fees_A=4593 lifecycle_A=5080 final_A=6920 storage_B=10325 replay=true
+S29_DURABLE_TABLE mode=2 rows=64 queries=24 changed=true completed=12 version_reads=14 artifact_writes=1 artifact_reads=1 artifact_A=723 root_B=8117 setup_A=516 fees_A=1907 lifecycle_A=2423 final_A=9577 storage_B=10778 replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 76 filtered out; finished in 11.38s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+native_exit=0
+native_job_result=success
