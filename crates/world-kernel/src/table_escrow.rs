@@ -12,6 +12,9 @@ struct TableReceipt{key:String,version:u64,step:u64,price:u64}
 #[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
 pub struct TableEscrow{
     pub initial_a:u64,pub remaining_a:u64,
+    /// Opt-in conserved earned balance, no fresh A after startup epoch.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub earned_a:Option<u64>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 fn key(d:&TableDemand)->String{
@@ -46,8 +49,14 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
+    }
+    /// Development-only bounded four-epoch contract. Startup quota expires;
+    /// only unspent settlement proceeds survive. No new A grant after epoch0.
+    pub fn with_carrying_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64)->Result<Self,Code>{
+        let mut w=Self::with_table_escrow(config,sources,demands,endowment)?;
+        w.state.table_escrow.as_mut().unwrap().earned_a=Some(0);Ok(w)
     }
     fn publish_table_demand(&mut self,index:usize){
         let e=self.state.table_escrow.as_ref().unwrap();let d=&e.demands[index];
@@ -57,8 +66,10 @@ impl World{
         self.state.version_ref_index=None;
     }
     pub(super) fn settle_table_write(&mut self,actor:u64,k:&str,step:u64)->u64{
-        if actor!=ORGANISM_ID||step>=self.state.config.epoch_length{return 0;}
+        if actor!=ORGANISM_ID{return 0;}
         let Some(e)=self.state.table_escrow.as_ref() else{return 0;};
+        let horizon=if e.earned_a.is_some(){4}else{1};
+        if step>=self.state.config.epoch_length*horizon{return 0;}
         let index=e.receipts.len();let Some(d)=e.demands.get(index) else{return 0;};
         if d.price==0||k!=key(d)||e.receipts.iter().any(|r|r.key==k){return 0;}
         let Some(spent)=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price)) else{return 0;};
@@ -73,8 +84,13 @@ impl World{
             out.owner!=actor||out.version!=0||expected(d,&source.bytes).as_ref()!=Some(&out.bytes){return 0;}
         let price=d.price;let version=d.version;
         let Some(balance)=self.state.nodes[&NodeId::A].gas_available.checked_add(price) else{return 0;};
+        let earned=if let Some(old)=e.earned_a{
+            if old>spent||old>self.state.nodes[&NodeId::A].gas_available{return 0;}
+            let Some(new)=old.checked_add(price) else{return 0;};
+            if new>e.initial_a-remaining{return 0;}Some(new)
+        }else{None};
         self.state.nodes.get_mut(&NodeId::A).unwrap().gas_available=balance;
-        let e=self.state.table_escrow.as_mut().unwrap();e.remaining_a=remaining;
+        let e=self.state.table_escrow.as_mut().unwrap();e.remaining_a=remaining;e.earned_a=earned;
         e.receipts.push(TableReceipt{key:k.into(),version,step,price});
         if index+1<e.demands.len(){self.publish_table_demand(index+1);}
         price
@@ -97,6 +113,47 @@ mod tests{
     fn write(k:String,bytes:Vec<u8>,expected_version:Option<u64>)->Action{
         Action::Write{actor:ORGANISM_ID,key:k,bytes,expected_version}
     }
+
+    #[test]
+    fn s29_table_carry_contract_native(){
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:20,..Config::default()};
+        let demands=vec![TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+            TableDemand{nonce:[2;16],tag:4,version:7,price:100},
+            TableDemand{nonce:[3;16],tag:5,version:7,price:100}];
+        let src=source(7,0);
+        let mut w=World::with_carrying_table_escrow(cfg,vec![src.clone()],demands.clone(),300).unwrap();
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let tick=|w:&mut World,replay:&mut World,a:Option<Action>|{
+            let r=w.tick(a.clone());assert_eq!(r,replay.tick(a));r
+        };
+        let account=|w:&World,total:u64,earned:u64,remaining:u64|{
+            let e=w.state.table_escrow.as_ref().unwrap();
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,total);
+            assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,remaining);
+            assert!(earned<=300-remaining);
+        };
+        let receipt=|j:usize|write(key(&demands[j]),expected(&demands[j],&src.bytes).unwrap(),None);
+        let r=tick(&mut w,&mut replay,Some(receipt(0)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,100);assert_eq!(r.gas_charged,5);
+        account(&w,115,100,200);
+        // Failed writes never debit balance or earn.
+        let r=tick(&mut w,&mut replay,Some(write("/self/overspend".into(),vec![0;2048],None)));
+        assert_eq!(r.code,Code::Gas);assert_eq!(r.a_credited,0);account(&w,115,100,200);
+        let r=tick(&mut w,&mut replay,Some(Action::Observe{actor:ORGANISM_ID}));assert_eq!(r.code,Code::Ok);account(&w,114,100,200);
+        // At epoch1 the remaining 14 startup units expire. No new grant.
+        while w.state.step<=128{tick(&mut w,&mut replay,None);}
+        account(&w,100,100,200);
+        let r=tick(&mut w,&mut replay,Some(receipt(0)));assert_eq!(r.code,Code::Conflict);assert_eq!(r.a_credited,0);account(&w,100,100,200);
+        let r=tick(&mut w,&mut replay,Some(receipt(1)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,100);account(&w,195,195,100);
+        let r=tick(&mut w,&mut replay,Some(Action::Observe{actor:ORGANISM_ID}));assert_eq!(r.code,Code::Ok);account(&w,194,194,100);
+        // No-action ticks must not mint or decay earned A.
+        while w.state.step<=512{tick(&mut w,&mut replay,None);}
+        account(&w,194,194,100);
+        // Correct receipt after finite contract expiry is not paid.
+        let r=tick(&mut w,&mut replay,Some(receipt(2)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);account(&w,189,189,100);
+        assert_eq!(w.audit,replay.audit);assert_eq!(w.snapshot_json(),replay.snapshot_json());
+        println!("S29_TABLE_CARRY credit_A=200 expired_startup_A=14 earned_A=189 payer_A=100 no_refill=true deadline=true replay=true");
+    }
+
     #[test]
     fn s29_table_payment_contract_native(){
         let mut w=world(1000);w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
