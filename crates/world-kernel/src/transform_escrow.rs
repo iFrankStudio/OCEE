@@ -3632,6 +3632,148 @@ mod autonomous_pilot{
         p
     }
 
+
+    // Independent capability-value screen: repeated content digest, bound
+    // to a distinct request nonce. No escrow or reward in this cost probe.
+    // mode 0 direct, 1 matched compare-and-recompute sham, 2 reuse.
+    fn artifact_digest_root(mode:u32)->Program{
+        assert!(mode<=2);
+        let i=|id,op|Instruction{id,op};
+        let ctx=vec![Param{id:90,ty:Type::U32}];
+        let mut fb=ctx.clone();fb.push(Param{id:2,ty:Type::Bytes});
+        let mut req=ctx.clone();req.extend([Param{id:40,ty:Type::Bytes},Param{id:41,ty:Type::Bytes}]);
+        let mut emit=req.clone();emit.push(Param{id:42,ty:Type::Bytes});
+        let mut blocks=vec![
+            Block{id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],
+                instructions:vec![i(90,Op::ConstU32(0))],terminator:Terminator::Jump{target:"header".into(),args:vec![90]}},
+            Block{id:"header".into(),params:ctx.clone(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:8,body:"read".into(),body_args:vec![90],done:"end".into(),done_args:vec![90]}},
+            Block{id:"read".into(),params:ctx.clone(),instructions:vec![i(10,literal(OFFER.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"status".into(),next_args:vec![90]}},
+            Block{id:"status".into(),params:fb.clone(),instructions:vec![
+                i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(11,10))],
+                terminator:Terminator::Branch{condition:12,if_true:"split".into(),true_args:vec![90,2],if_false:"end".into(),false_args:vec![90]}},
+            Block{id:"split".into(),params:fb.clone(),instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::ConstU32(16)),i(40,Op::Slice(2,10,11)),
+                i(12,Op::ConstU32(17)),i(13,Op::Len(2)),i(14,Op::Sub(13,12)),i(41,Op::Slice(2,12,14))],
+                terminator:Terminator::Jump{target:if mode==0{"hash".into()}else{"compare".into()},args:vec![90,40,41]}},
+            Block{id:"hash".into(),params:req.clone(),instructions:vec![i(42,Op::Sha256(41))],
+                terminator:Terminator::Jump{target:"emit".into(),args:vec![90,40,41,42]}},
+            Block{id:"emit".into(),params:emit,instructions:vec![
+                i(10,literal(b"/self/artifact-result/")),i(11,Op::HexEncode(40)),i(12,Op::Concat(10,11)),
+                i(13,Op::Concat(40,42)),i(14,Op::ConstU32(u32::MAX))],
+                terminator:Terminator::Yield{call:WorldCall::Write,args:vec![12,13,14],next:"written".into(),next_args:vec![90]}},
+            Block{id:"written".into(),params:fb,instructions:vec![
+                i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"advance".into(),true_args:vec![90],if_false:"end".into(),false_args:vec![90]}},
+            Block{id:"advance".into(),params:ctx.clone(),instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(90,10))],
+                terminator:Terminator::Jump{target:"header".into(),args:vec![11]}},
+            Block{id:"end".into(),params:ctx,instructions:vec![],terminator:Terminator::Return{value:90}}
+        ];
+        if mode!=0{
+            blocks.push(Block{id:"compare".into(),params:req.clone(),instructions:vec![i(10,Op::EqBytes(41,91))],
+                terminator:Terminator::Branch{condition:10,if_true:if mode==2{"reuse".into()}else{"hash".into()},
+                    true_args:vec![90,40,41],if_false:"hash".into(),false_args:vec![90,40,41]}});
+            if mode==2{
+                blocks.push(Block{id:"reuse".into(),params:req,instructions:vec![],
+                    terminator:Terminator::Jump{target:"emit".into(),args:vec![90,40,41,92]}});
+            }
+            for b in &mut blocks{
+                if b.id=="entry"{b.instructions.extend([i(91,literal(b"")),i(92,literal(b""))]);}
+                else{b.params.splice(0..0,[Param{id:91,ty:Type::Bytes},Param{id:92,ty:Type::Bytes}]);}
+                // The new cache is the exact input and actual digest passed
+                // to emit; other blocks preserve prior cache.
+                let state=if b.id=="emit"{[41,42]}else{[91,92]};
+                let add=|args:&mut Vec<u32>|{args.splice(0..0,state);};
+                match &mut b.terminator{
+                    Terminator::Jump{args,..}=>add(args),
+                    Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                    Terminator::RepeatBounded{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                    Terminator::Yield{next_args,..}=>add(next_args),
+                    _=>{}
+                }
+            }
+        }
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks}]};
+        p.validate().expect("typed digest capability");p
+    }
+
+    #[test]
+    fn s29_artifact_digest_value_native(){
+        for size in [256usize,4096]{
+        for tape in ["REPEAT","PAIRS","ALTERNATE","UNIQUE"]{
+            let requests=(0..8u8).map(|j|{
+                let id=match tape{"REPEAT"=>0,"PAIRS"=>j/2,"ALTERNATE"=>j%2,_=>j};
+                let blob=(0..size).map(|k|((k*31+id as usize*17)%256) as u8).collect::<Vec<_>>();
+                let nonce=vec![j+1;16];
+                let mut request=nonce.clone();request.extend_from_slice(&blob);
+                let key=format!("/self/artifact-result/{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
+                let mut expected=nonce;expected.extend_from_slice(Sha256::digest(&blob).as_slice());
+                (request,key,expected)
+            }).collect::<Vec<_>>();
+            let mut results=Vec::new();
+            for mode in 0..3{
+                let p=artifact_digest_root(mode);let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+                let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()};
+                let mut w=World::new(cfg);
+                w.state.objects.insert(OFFER.into(),Object{owner:0,version:0,bytes:requests[0].0.clone()});
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                    let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None}));assert_eq!(r.code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                let initial=w.state.nodes[&NodeId::A].gas_available;
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut fees=0u64;let mut compare_shadow=0u64;let mut slot=0usize;let mut read=false;
+                for _ in 0..32{
+                    let finished=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished);
+                    if finished{break;}
+                    let r=w.tick_autonomous(ORGANISM_ID);let rr=replay.tick_autonomous(ORGANISM_ID);
+                    assert_eq!(r,rr);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    fees+=r.gas_charged+r.vm_gas_charged;
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,initial-fees);
+                    match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..})=>{
+                            assert!(!read&&slot<8);assert_eq!(key,OFFER);assert_eq!(r.payload,requests[slot].0);
+                            if mode!=0&&slot>0{compare_shadow+=(size as u64).div_ceil(16);}
+                            read=true;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..})=>{
+                            assert!(read&&slot<8);assert_eq!(key,&requests[slot].1);assert_eq!(bytes,&requests[slot].2);
+                            assert_eq!(*expected_version,None);
+                            assert_eq!(w.state.objects[key].bytes,requests[slot].2);
+                            if mode!=0{
+                                let c=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().unwrap();
+                                let f=&c.awaiting.as_ref().unwrap().forwarded;
+                                assert_eq!(f.first(),Some(&Value::Bytes(requests[slot].0[16..].to_vec())));
+                                assert_eq!(f.get(1),Some(&Value::Bytes(requests[slot].2[16..].to_vec())));
+                            }
+                            slot+=1;read=false;
+                            if slot<8{
+                                // Explicit trusted demand publication, replayed
+                                // at the same resolved-request boundary.
+                                let o=Object{owner:0,version:slot as u64,bytes:requests[slot].0.clone()};
+                                w.state.objects.insert(OFFER.into(),o.clone());replay.state.objects.insert(OFFER.into(),o);
+                            }
+                        },
+                        None=>{},
+                        _=>panic!("unexpected action")
+                    }
+                }
+                assert_eq!(slot,8);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(8)));
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                let hits=(1..8).filter(|&j|requests[j].0[16..]==requests[j-1].0[16..]).count();
+                println!("S29_ARTIFACT_DIGEST mode={mode} size={size} tape={tape} hits={hits} root_B={} setup_A={setup} fees_A={fees} lifecycle_A={} compare_shadow_A={compare_shadow} final_A={} storage_B={} replay=true",
+                    raw.len(),setup+fees,w.state.nodes[&NodeId::A].gas_available,w.state.organisms[&ORGANISM_ID].storage_used);
+                results.push((setup,fees));
+            }
+            // Same actual output and demands; no assumed positive gain.
+            assert_eq!(results.len(),3);
+        }
+        }
+    }
+
     fn blind_binary_root()->Program{
         let mut p=efficient_value_tail(0);
         let f=&mut p.functions[0];
