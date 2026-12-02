@@ -1153,6 +1153,19 @@ impl World {
                 // oracle or a privileged version-list/read capability.
                 // Values are exact real kernel state, constrained to the
                 // VM's U32 typed observation range (never truncated).
+                // Development read-only version sensor for the already public
+                // compose snapshot. Real metadata, not a caller supplied label.
+                // No capability to publish/change the source is added.
+                if key=="/sys/public-compose-version" {
+                    let Some(object)=self.state.objects.get("/public/E001/compose") else{
+                        return ActionResult::fail(Code::NotFound);
+                    };
+                    if object.owner!=0{return ActionResult::fail(Code::Denied);}
+                    let payload=object.version.to_le_bytes().to_vec();
+                    let fee=2;
+                    if let Err(code)=self.spend_a_gas(fee){return ActionResult::fail(code);}
+                    return ActionResult::ok(payload,fee,0);
+                }
                 if key=="/sys/resource-status" {
                     let used=self.state.organisms[&actor].storage_used;
                     let cap=self.state.nodes[&NodeId::A].storage_capacity;
