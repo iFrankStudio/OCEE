@@ -1632,6 +1632,13 @@ impl World {
                         }
                     }
                     host.pending_feedback=Some(feedback);
+                    // Opt-in storage representation only: resume enters the
+                    // next block from forwarded values + feedback, not the
+                    // old register map. Never prune an exhausted slice.
+                    if self.state.table_escrow.as_ref().and_then(|e|e.compact_awaiting)==Some(true){
+                        let c=host.vm_continuation.as_mut().unwrap();
+                        assert!(c.awaiting.is_some());c.registers.clear();
+                    }
                 }
             }
         }

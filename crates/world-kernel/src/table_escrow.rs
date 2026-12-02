@@ -17,6 +17,8 @@ pub struct TableEscrow{
     pub earned_a:Option<u64>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) idle_rent:Option<IdleRent>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) compact_awaiting:Option<bool>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 // A narrow diagnostic tariff on externally unscheduled ticks only.
@@ -58,7 +60,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -73,6 +75,11 @@ impl World{
         if !matches!(rate,64|128){return Err(Code::BadRequest);}
         let mut w=Self::with_carrying_table_escrow(config,sources,demands,endowment)?;
         w.state.table_escrow.as_mut().unwrap().idle_rent=Some(IdleRent{rate,remainder:0,paid_a:0});Ok(w)
+    }
+    /// Same tariff and root semantics, prune dead old registers at completed yields.
+    pub fn with_compacted_rented_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64,rate:u64)->Result<Self,Code>{
+        let mut w=Self::with_rented_table_escrow(config,sources,demands,endowment,rate)?;
+        w.state.table_escrow.as_mut().unwrap().compact_awaiting=Some(true);Ok(w)
     }
     pub(super) fn charge_table_idle_residency(&mut self)->ActionResult{
         use ocee_organism_vm::Value;
