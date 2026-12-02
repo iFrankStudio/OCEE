@@ -1590,6 +1590,10 @@ impl World {
             None => ActionResult::fail(no_action_code),
         };
         result.vm_gas_charged=vm_used;
+        if organism.is_none() && action.is_none() && self.state.transform_escrow.is_none() &&
+            self.state.table_escrow.as_ref().is_some_and(|e|e.idle_rent.is_some()){
+            result=self.charge_table_idle_residency();
+        }
         if self.state.transform_escrow.is_some() && result.code==Code::Ok {
             if let Some(Action::Write{actor,key,expected_version:None,..})=action.as_ref(){
                 result.a_credited=self.settle_transform_write(*actor,key,k);

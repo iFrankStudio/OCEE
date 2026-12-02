@@ -15,8 +15,17 @@ pub struct TableEscrow{
     /// Opt-in conserved earned balance, no fresh A after startup epoch.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub earned_a:Option<u64>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) idle_rent:Option<IdleRent>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
+// A narrow diagnostic tariff on externally unscheduled ticks only.
+// Integer remainder carries across ticks and epochs, never rounds up per tick.
+#[derive(Clone,Copy,Debug,Eq,PartialEq,Serialize,Deserialize)]
+pub(crate) struct IdleRent{
+    pub rate:u64,pub remainder:u64,pub paid_a:u64,
+}
+const RENT_DENOMINATOR:u64=1024*128;
 fn key(d:&TableDemand)->String{
     format!("/self/artifact-result/{}",d.nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""))
 }
@@ -49,7 +58,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -57,6 +66,32 @@ impl World{
     pub fn with_carrying_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64)->Result<Self,Code>{
         let mut w=Self::with_table_escrow(config,sources,demands,endowment)?;
         w.state.table_escrow.as_mut().unwrap().earned_a=Some(0);Ok(w)
+    }
+    /// Opt-in externally scheduled idle residency diagnostic. The rate is
+    /// A per KiB per 128 idle ticks; active execution and objects excluded.
+    pub fn with_rented_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64,rate:u64)->Result<Self,Code>{
+        if !matches!(rate,64|128){return Err(Code::BadRequest);}
+        let mut w=Self::with_carrying_table_escrow(config,sources,demands,endowment)?;
+        w.state.table_escrow.as_mut().unwrap().idle_rent=Some(IdleRent{rate,remainder:0,paid_a:0});Ok(w)
+    }
+    pub(super) fn charge_table_idle_residency(&mut self)->ActionResult{
+        use ocee_organism_vm::Value;
+        let Some(rent)=self.state.table_escrow.as_ref().and_then(|e|e.idle_rent) else{return ActionResult::fail(Code::BadRequest);};
+        if !matches!(rent.rate,64|128)||rent.remainder>=RENT_DENOMINATOR{return ActionResult::fail(Code::BadRequest);}
+        let h=&self.state.organisms[&ORGANISM_ID];
+        let size=|v:&Value|->u64{match v{Value::Bool(_)=>1,Value::U32(_)=>4,Value::Bytes(b)=>b.len() as u64}};
+        let mut payload=h.pending_feedback.as_ref().map_or(0,|b|b.len() as u64);
+        if let Some(c)=&h.vm_continuation{
+            payload+=c.registers.values().map(&size).sum::<u64>();
+            if let Some(a)=&c.awaiting{payload+=a.forwarded.iter().map(&size).sum::<u64>();}
+        }
+        if let Some(v)=&h.last_return{payload+=size(v);}
+        let Some(units)=payload.checked_mul(rent.rate).and_then(|v|v.checked_add(rent.remainder)) else{return ActionResult::fail(Code::Quota);};
+        let fee=units/RENT_DENOMINATOR;
+        let Some(paid)=rent.paid_a.checked_add(fee) else{return ActionResult::fail(Code::Quota);};
+        if let Err(code)=self.spend_a_gas(fee){return ActionResult::fail(code);}
+        self.state.table_escrow.as_mut().unwrap().idle_rent=Some(IdleRent{rate:rent.rate,remainder:units%RENT_DENOMINATOR,paid_a:paid});
+        ActionResult::ok(vec![],fee,0)
     }
     fn publish_table_demand(&mut self,index:usize){
         let e=self.state.table_escrow.as_ref().unwrap();let d=&e.demands[index];
