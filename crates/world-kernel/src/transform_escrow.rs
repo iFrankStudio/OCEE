@@ -4575,6 +4575,152 @@ mod autonomous_pilot{
         p.validate().expect("volatile ordered table");p
     }
 
+
+    // A paid readiness probe precedes each ordinary lookup. Absence is a
+    // normal invocation return; no future arrival schedule is an input.
+    fn timed_poll_table_root(rows:u32,ordered:bool)->Program{
+        let mut p=if ordered{volatile_table_root(rows,None)}else{refreshing_table_root(0,rows,24)};
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let b=f.blocks.iter_mut().find(|b|b.id=="read").unwrap();
+        let mut version=b.clone();version.id="poll_version".into();
+        let ctx=b.params.clone();
+        b.instructions=vec![i(10,literal(OFFER.as_bytes()))];
+        b.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+            next:"poll_status".into(),next_args:vec![93,91,90]};
+        let mut fb=ctx.clone();fb.push(Param{id:2,ty:Type::Bytes});
+        f.blocks.extend([version,Block{id:"poll_status".into(),params:fb,
+            instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(18)),i(12,Op::EqU32(10,11))],
+            terminator:Terminator::Branch{condition:12,if_true:"poll_version".into(),true_args:vec![93,91,90],
+                if_false:"end".into(),false_args:vec![93,91,90]}}]);
+        p.validate().expect("paid readiness polling");p
+    }
+
+    #[test]
+    fn s29_timed_polling_native(){
+        for rows in [16u32,64]{
+        for tape in ["STABLE","EVERY6"]{
+        for arrival in ["BURST","SPARSE"]{
+        for price in [80u64,200]{
+        for ordered in [false,true]{
+            let grant=1500u64;let rate=64u64;
+            let value=|tag:u8,g:u64|(0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31)).wrapping_add((g as u8).wrapping_mul(13))).collect::<Vec<_>>();
+            let table=|g:u64,ordered:bool|(0..rows).flat_map(|j|{
+                let tag=if ordered{j as u8}else{((j*5+3+g as u32)%rows) as u8};
+                let mut v=vec![tag,0,29];v.extend(value(tag,g));v
+            }).collect::<Vec<_>>();
+            let generation=|slot:usize|if tape=="STABLE"{0}else{(slot/6) as u64};
+            let releases=(0..24u64).map(|j|if arrival=="BURST"{4+128*(j/6)}else{4+20*j}).collect::<Vec<_>>();
+            let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
+            let demands=(0..24u32).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:((j*7+11)%rows) as u8,version:7+generation(j as usize),price}).collect();
+            let endowment=24*price;
+            let p=timed_poll_table_root(rows,ordered);let hash=p.content_hash().unwrap();
+            let raw=p.canonical_bytes();
+            let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:grant,..Config::default()};
+            let mut w=World::with_timed_table_escrow(cfg,sources,demands,endowment,rate,releases.clone()).unwrap();
+            assert_eq!(w.tick(None).code,Code::Ok);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),raw),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=setup;let mut credit=0u64;let mut quota=grant-setup;let mut earned=0u64;let mut expired=0u64;
+            let mut slot=0usize;let mut gas_stop=false;let mut failed_fee=0u64;
+            let mut absent=0u64;let mut ready=0u64;let mut source_reads=0u64;let mut version_reads=0u64;
+            let mut absent_fees=0u64;let mut return_fees=0u64;let mut returns=0u64;
+            let mut post_complete=0u64;let mut first=None;let mut last=None;let mut latency=0u64;
+            let mut invocation_start=0usize;let mut read=false;
+            let mut epoch_credit=[0u64;4];let mut epoch_fees=[0u64;4];let mut epoch_end=[0u64;4];let mut epoch_completed=[0usize;4];
+            epoch_fees[0]=setup;
+            while w.state.step<512{
+                let k=w.state.step;let epoch=(k/128) as usize;
+                if k==128{expired=quota;quota=0;}
+                let already_complete=slot==24;
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                let fee=r.gas_charged+r.vm_gas_charged;
+                fees+=fee;credit+=r.a_credited;epoch_fees[epoch]+=fee;epoch_credit[epoch]+=r.a_credited;
+                if already_complete{post_complete+=fee;}
+                let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                let e=w.state.table_escrow.as_ref().unwrap();
+                assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,endowment-credit);
+                assert_eq!(e.idle_rent.unwrap().paid_a,0);
+                assert_eq!(grant+credit,fees+expired+quota+earned);
+                epoch_end[epoch]=earned;
+                if r.code==Code::Gas{assert_eq!(r.a_credited,0);gas_stop=true;failed_fee=fee;epoch_completed[epoch]=slot;break;}
+                let h=&w.state.organisms[&ORGANISM_ID];
+                let action=&w.audit.last().unwrap().action;
+                match action{
+                    Some(Action::Read{key,..}) if key==OFFER=>{
+                        assert_eq!(r.a_credited,0);
+                        let next=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().next;
+                        if slot==24||k<releases[slot]{
+                            assert_eq!(next,"poll_status");assert_eq!(r.code,Code::NotFound);
+                            assert!(!w.state.objects.contains_key(OFFER));assert!(!read);
+                            absent+=1;absent_fees+=fee;
+                        }else{
+                            assert_eq!(r.code,Code::Ok);
+                            let mut offer=vec![(slot+1) as u8;16];offer.push(((slot as u32*7+11)%rows) as u8);
+                            assert_eq!(r.payload,offer);
+                            if next=="poll_status"{ready+=1;assert!(!read);}
+                            else{
+                                assert_eq!(next,"status");assert!(!read);
+                                let mut binding=vec![0];binding.extend_from_slice(&(7+generation(slot)).to_le_bytes());
+                                let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
+                                assert_eq!(forwarded.first(),Some(&Value::Bytes(binding)));
+                                assert_eq!(forwarded.get(1),Some(&Value::Bytes(table(generation(slot),ordered))));
+                                read=true;
+                            }
+                        }
+                    },
+                    Some(Action::Read{key,..}) if key==TABLE_VERSION=>{
+                        assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
+                        assert_eq!(r.payload,(7+generation(slot)).to_le_bytes());assert_eq!(r.a_credited,0);version_reads+=1;
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                        assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
+                        assert_eq!(r.payload,table(generation(slot),false));assert_eq!(r.a_credited,0);source_reads+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..})=>{
+                        assert!(slot<24&&read&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
+                        let nonce=vec![(slot+1) as u8;16];
+                        let expected_key=format!("/self/artifact-result/{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
+                        let mut out=nonce;out.extend(value(((slot as u32*7+11)%rows) as u8,generation(slot)));
+                        assert_eq!(key,&expected_key);assert_eq!(bytes,&out);assert_eq!(*expected_version,None);
+                        assert_eq!(w.state.objects[key].bytes,out);assert_eq!(r.a_credited,price);
+                        assert!(!w.state.objects.contains_key(OFFER));
+                        latency+=k-releases[slot];if first.is_none(){first=Some(k);}last=Some(k);
+                        slot+=1;read=false;
+                    },
+                    None=>{
+                        assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert!(!read);
+                        assert!(h.vm_continuation.is_none());assert!(h.pending_feedback.is_none());
+                        assert_eq!(h.last_return,Some(Value::U32((slot-invocation_start) as u32)));
+                        invocation_start=slot;returns+=1;return_fees+=fee;
+                    },
+                    _=>panic!("unexpected timed polling action")
+                }
+                epoch_completed[epoch]=slot;
+            }
+            assert_eq!(credit,price*slot as u64);assert!(ready>=slot as u64);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            assert!(!w.state.objects.keys().any(|k|k.starts_with("/self/table-artifact/")));
+            for j in 0..24usize{
+                let nonce=vec![(j+1) as u8;16];
+                let key=format!("/self/artifact-result/{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
+                if j<slot{let mut out=nonce;out.extend(value(((j as u32*7+11)%rows) as u8,generation(j)));assert_eq!(w.state.objects[&key].bytes,out);}
+                else{assert!(!w.state.objects.contains_key(&key));}
+            }
+            let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+            let completed_csv=epoch_completed.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+            println!("S29_TIMED_POLL rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} completed={slot} step={} gas_stop={gas_stop} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
+                w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
+        }
+        }
+        }
+        }
+        }
+    }
+
     #[test]
     fn s29_table_durability_ablation_native(){
         let key_for=|binding:&[u8]|format!("/self/table-artifact/{}",binding.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
