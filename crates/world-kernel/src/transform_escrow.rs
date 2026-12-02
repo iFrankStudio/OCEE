@@ -3908,6 +3908,198 @@ mod autonomous_pilot{
         }
     }
 
+
+    const TABLE_VERSION:&str="/sys/public-compose-version";
+    const TABLE_ARTIFACT:&str="/self/table-artifact";
+    fn durable_table_root(mode:u32,rows:u32,queries:u32)->Program{
+        assert!(mode<=2);
+        let mut p=artifact_table_root(if mode==2{2}else{0},rows,queries);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let bound=Param{id:93,ty:Type::Bytes};
+        for b in &mut f.blocks{
+            if b.id=="entry"{continue;}
+            b.params.insert(0,bound.clone());
+            let add=|args:&mut Vec<u32>|args.insert(0,93);
+            match &mut b.terminator{
+                Terminator::Jump{args,..}=>add(args),
+                Terminator::Branch{true_args,false_args,..}=>{add(true_args);add(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}=>{add(body_args);add(done_args);},
+                Terminator::Yield{next_args,..}=>add(next_args),
+                Terminator::Return{..}=>{},
+                _=>panic!("unexpected table root")
+            }
+        }
+        let entry=f.blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+        entry.instructions=vec![i(90,Op::ConstU32(0)),i(10,literal(TABLE_VERSION.as_bytes()))];
+        entry.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+            next:"bind_version".into(),next_args:vec![90]};
+        let ctx=vec![bound.clone(),Param{id:91,ty:Type::Bytes},Param{id:90,ty:Type::U32}];
+        let mut fb=ctx.clone();fb.push(Param{id:2,ty:Type::Bytes});
+        let b=f.blocks.iter_mut().find(|b|b.id=="read").unwrap();
+        b.instructions=vec![i(10,literal(TABLE_VERSION.as_bytes()))];
+        b.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+            next:"check_version".into(),next_args:vec![93,91,90]};
+        f.blocks.extend([
+            Block{id:"bind_version".into(),params:vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
+                instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(9)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"source_start".into(),true_args:vec![2,90],
+                    if_false:"unbound_fail".into(),false_args:vec![90]}},
+            Block{id:"unbound_fail".into(),params:vec![Param{id:90,ty:Type::U32}],instructions:vec![],
+                terminator:Terminator::Return{value:90}},
+            Block{id:"source_start".into(),params:vec![bound.clone(),Param{id:90,ty:Type::U32}],
+                instructions:vec![i(10,literal(b"/public/E001/compose"))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+                    next:"table_status".into(),next_args:vec![93,90]}},
+            Block{id:"check_version".into(),params:fb,instructions:vec![i(10,Op::EqBytes(93,2))],
+                terminator:Terminator::Branch{condition:10,if_true:"read_query".into(),true_args:vec![93,91,90],
+                    if_false:"end".into(),false_args:vec![93,91,90]}},
+            Block{id:"read_query".into(),params:ctx,instructions:vec![i(10,literal(OFFER.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"status".into(),
+                    next_args:vec![93,91,90]}}
+        ]);
+        if mode!=0{
+            let b=f.blocks.iter_mut().find(|b|b.id=="table_prepare").unwrap();
+            b.instructions.extend([i(20,literal(TABLE_ARTIFACT.as_bytes())),
+                i(21,Op::Concat(93,if mode==2{14}else{12})),i(22,Op::ConstU32(u32::MAX))]);
+            // No table forwarded across persistence: use only actual readback.
+            b.terminator=Terminator::Yield{call:WorldCall::Write,args:vec![20,21,22],
+                next:"artifact_written".into(),next_args:vec![93,90]};
+            let bc=vec![bound.clone(),Param{id:90,ty:Type::U32}];
+            let mut bf=bc.clone();bf.push(Param{id:2,ty:Type::Bytes});
+            f.blocks.extend([
+                Block{id:"artifact_written".into(),params:bf.clone(),instructions:vec![
+                    i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                    terminator:Terminator::Branch{condition:13,if_true:"artifact_read".into(),true_args:vec![93,90],
+                        if_false:"table_failed".into(),false_args:vec![93,90]}},
+                Block{id:"artifact_read".into(),params:bc.clone(),instructions:vec![i(10,literal(TABLE_ARTIFACT.as_bytes()))],
+                    terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"artifact_shape".into(),next_args:vec![93,90]}},
+                Block{id:"artifact_shape".into(),params:bf.clone(),instructions:vec![
+                    i(10,Op::Len(2)),i(11,Op::ConstU32(rows*32+10)),i(12,Op::EqU32(10,11))],
+                    terminator:Terminator::Branch{condition:12,if_true:"artifact_binding".into(),true_args:vec![93,90,2],
+                        if_false:"table_failed".into(),false_args:vec![93,90]}},
+                Block{id:"artifact_binding".into(),params:bf.clone(),instructions:vec![
+                    i(10,Op::ConstU32(1)),i(11,Op::ConstU32(9)),i(12,Op::Slice(2,10,11)),i(13,Op::EqBytes(12,93))],
+                    terminator:Terminator::Branch{condition:13,if_true:"artifact_load".into(),true_args:vec![93,90,2],
+                        if_false:"table_failed".into(),false_args:vec![93,90]}},
+                Block{id:"artifact_load".into(),params:bf,instructions:vec![
+                    i(10,Op::ConstU32(10)),i(11,Op::ConstU32(rows*32)),i(91,Op::Slice(2,10,11))],
+                    terminator:Terminator::Jump{target:"header".into(),args:vec![93,91,90]}}
+            ]);
+        }
+        p.validate().expect("typed durable version-bound table");p
+    }
+
+    #[test]
+    fn s29_durable_table_binding_native(){
+        // One narrow sensor contract check: absence, real version, ownership
+        // and insufficient budget use the ordinary action/accounting path.
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:2,..Config::default()};
+        let mut sensor=World::new(cfg);sensor.tick(None);
+        let read=||Action::Read{actor:ORGANISM_ID,key:TABLE_VERSION.into()};
+        assert_eq!(sensor.tick(Some(read())).code,Code::NotFound);
+        sensor.state.objects.insert("/public/E001/compose".into(),Object{owner:ORGANISM_ID,version:7,bytes:vec![0]});
+        assert_eq!(sensor.tick(Some(read())).code,Code::Denied);
+        sensor.state.objects.get_mut("/public/E001/compose").unwrap().owner=0;
+        let r=sensor.tick(Some(read()));assert_eq!(r.code,Code::Ok);
+        assert_eq!(r.payload,7u64.to_le_bytes());assert_eq!(r.gas_charged,2);
+        assert_eq!(sensor.tick(Some(read())).code,Code::Gas);
+        for rows in [16u32,64]{
+        for queries in [8u32,24]{
+        for changed in [false,true]{
+            let value=|tag:u8| (0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31))).collect::<Vec<_>>();
+            let record=|tag:u8|{let mut v=vec![tag,0,29];v.extend(value(tag));v};
+            let canonical=(0..rows as u8).flat_map(record).collect::<Vec<_>>();
+            let source=(0..rows).flat_map(|j|record(((j*5+3)%rows) as u8)).collect::<Vec<_>>();
+            let mut changed_source=source.clone();changed_source[3]^=1;
+            let requests=(0..queries).map(|j|{
+                let tag=((j*7+11)%rows) as u8;
+                let nonce=vec![(j+1) as u8;16];let mut input=nonce.clone();input.push(tag);
+                let key=format!("/self/artifact-result/{}",nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""));
+                let mut expected=nonce;expected.extend(value(tag));(input,key,expected)
+            }).collect::<Vec<_>>();
+            for mode in 0..3{
+                let p=durable_table_root(mode,rows,queries);let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+                let mut w=World::new(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()});
+                w.state.objects.insert("/public/E001/compose".into(),Object{owner:0,version:7,bytes:source.clone()});
+                w.state.objects.insert(OFFER.into(),Object{owner:0,version:0,bytes:requests[0].0.clone()});
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                    let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None}));assert_eq!(r.code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                let initial=w.state.nodes[&NodeId::A].gas_available;
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut binding=vec![0];binding.extend_from_slice(&7u64.to_le_bytes());
+                let mut artifact=binding.clone();artifact.extend_from_slice(if mode==2{&canonical}else{&source});
+                let mut fees=0u64;let mut slot=0usize;let mut read=false;let mut source_reads=0;
+                let mut version_reads=0;let mut artifact_writes=0;let mut artifact_reads=0;let mut artifact_fees=0u64;
+                let stop=if changed{queries as usize/2}else{queries as usize};
+                for _ in 0..(3*queries+12){
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    let r=w.tick_autonomous(ORGANISM_ID);let rr=replay.tick_autonomous(ORGANISM_ID);
+                    assert_eq!(r,rr);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,initial-fees);
+                    match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..}) if key==TABLE_VERSION=>{
+                            let current=if changed&&slot==stop{8u64}else{7u64};
+                            assert_eq!(r.payload,current.to_le_bytes());assert_eq!(r.gas_charged,2);version_reads+=1;
+                        },
+                        Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                            assert_eq!(source_reads,0);assert_eq!(version_reads,1);
+                            assert_eq!(r.payload,source);source_reads+=1;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==TABLE_ARTIFACT=>{
+                            assert!(mode!=0&&slot==0);assert_eq!(bytes,&artifact);assert_eq!(*expected_version,None);
+                            assert_eq!(w.state.objects[key].bytes,artifact);artifact_writes+=1;artifact_fees+=fee;
+                            let c=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().unwrap();
+                            assert_eq!(c.awaiting.as_ref().unwrap().forwarded,vec![Value::Bytes(binding.clone()),Value::U32(0)]);
+                        },
+                        Some(Action::Read{key,..}) if key==TABLE_ARTIFACT=>{
+                            assert_eq!(artifact_writes,1);assert_eq!(r.payload,artifact);artifact_reads+=1;artifact_fees+=fee;
+                        },
+                        Some(Action::Read{key,..})=>{
+                            assert_eq!(source_reads,1);assert!(!read&&slot<stop);assert_eq!(key,OFFER);
+                            assert_eq!(version_reads,slot+2);assert_eq!(r.payload,requests[slot].0);read=true;
+                            let c=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().unwrap();
+                            let f=&c.awaiting.as_ref().unwrap().forwarded;
+                            assert_eq!(f.first(),Some(&Value::Bytes(binding.clone())));
+                            assert_eq!(f.get(1),Some(&Value::Bytes(if mode==2{canonical.clone()}else{source.clone()})));
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..})=>{
+                            assert!(read&&slot<stop);assert_eq!(key,&requests[slot].1);assert_eq!(bytes,&requests[slot].2);
+                            assert_eq!(*expected_version,None);assert_eq!(w.state.objects[key].bytes,requests[slot].2);
+                            slot+=1;read=false;
+                            if slot<requests.len(){
+                                let o=Object{owner:0,version:slot as u64,bytes:requests[slot].0.clone()};
+                                w.state.objects.insert(OFFER.into(),o.clone());replay.state.objects.insert(OFFER.into(),o);
+                            }
+                            if changed&&slot==stop{
+                                // Trusted demand-side publication, not organism input
+                                // beyond the actual paid version response.
+                                let o=Object{owner:0,version:8,bytes:changed_source.clone()};
+                                w.state.objects.insert("/public/E001/compose".into(),o.clone());
+                                replay.state.objects.insert("/public/E001/compose".into(),o);
+                            }
+                        },
+                        None=>{},
+                        _=>panic!("unexpected durable table action")
+                    }
+                }
+                assert_eq!(source_reads,1);assert_eq!(slot,stop);
+                assert_eq!(version_reads,1+stop+usize::from(changed));
+                assert_eq!(artifact_writes,usize::from(mode!=0));assert_eq!(artifact_reads,usize::from(mode!=0));
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(stop as u32)));
+                for req in &requests[stop..]{assert!(!w.state.objects.contains_key(&req.1));}
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_DURABLE_TABLE mode={mode} rows={rows} queries={queries} changed={changed} completed={slot} version_reads={version_reads} artifact_writes={artifact_writes} artifact_reads={artifact_reads} artifact_A={artifact_fees} root_B={} setup_A={setup} fees_A={fees} lifecycle_A={} final_A={} storage_B={} replay=true",
+                    raw.len(),setup+fees,w.state.nodes[&NodeId::A].gas_available,w.state.organisms[&ORGANISM_ID].storage_used);
+            }
+        }
+        }
+        }
+    }
+
     fn blind_binary_root()->Program{
         let mut p=efficient_value_tail(0);
         let f=&mut p.functions[0];
