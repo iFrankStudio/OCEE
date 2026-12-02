@@ -1,0 +1,48 @@
+source_sha=c866939e795ad63282445e50a377e82e5c8b9d0b
+run_id=46795943109
+run_attempt=1
+test=s29_artifact_table_value_native exit=0
+running 1 test
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=1 order=REVERSE root_B=4082 setup_A=264 fees_A=188 lifecycle_A=452 first_query_A=169 table_B=512 final_A=11548 storage_B=4191 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=1 order=REVERSE root_B=4193 setup_A=271 fees_A=256 lifecycle_A=527 first_query_A=237 table_B=512 final_A=11473 storage_B=4302 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=1 order=REVERSE root_B=4439 setup_A=286 fees_A=202 lifecycle_A=488 first_query_A=183 table_B=512 final_A=11512 storage_B=4548 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=1 order=PERMUTED root_B=4082 setup_A=264 fees_A=188 lifecycle_A=452 first_query_A=169 table_B=512 final_A=11548 storage_B=4191 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=1 order=PERMUTED root_B=4193 setup_A=271 fees_A=256 lifecycle_A=527 first_query_A=237 table_B=512 final_A=11473 storage_B=4302 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=1 order=PERMUTED root_B=4439 setup_A=286 fees_A=202 lifecycle_A=488 first_query_A=183 table_B=512 final_A=11512 storage_B=4548 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=8 order=REVERSE root_B=4082 setup_A=264 fees_A=1084 lifecycle_A=1348 first_query_A=169 table_B=512 final_A=10652 storage_B=4506 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=8 order=REVERSE root_B=4193 setup_A=271 fees_A=1152 lifecycle_A=1423 first_query_A=237 table_B=512 final_A=10577 storage_B=4617 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=8 order=REVERSE root_B=4439 setup_A=286 fees_A=720 lifecycle_A=1006 first_query_A=183 table_B=512 final_A=10994 storage_B=4863 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=8 order=PERMUTED root_B=4082 setup_A=264 fees_A=1084 lifecycle_A=1348 first_query_A=169 table_B=512 final_A=10652 storage_B=4506 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=8 order=PERMUTED root_B=4193 setup_A=271 fees_A=1152 lifecycle_A=1423 first_query_A=237 table_B=512 final_A=10577 storage_B=4617 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=8 order=PERMUTED root_B=4439 setup_A=286 fees_A=720 lifecycle_A=1006 first_query_A=183 table_B=512 final_A=10994 storage_B=4863 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=24 order=REVERSE root_B=4083 setup_A=264 fees_A=3132 lifecycle_A=3396 first_query_A=169 table_B=512 final_A=8604 storage_B=5227 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=24 order=REVERSE root_B=4194 setup_A=271 fees_A=3200 lifecycle_A=3471 first_query_A=237 table_B=512 final_A=8529 storage_B=5338 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=24 order=REVERSE root_B=4440 setup_A=286 fees_A=1904 lifecycle_A=2190 first_query_A=183 table_B=512 final_A=9810 storage_B=5584 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=16 queries=24 order=PERMUTED root_B=4083 setup_A=264 fees_A=3132 lifecycle_A=3396 first_query_A=169 table_B=512 final_A=8604 storage_B=5227 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=16 queries=24 order=PERMUTED root_B=4194 setup_A=271 fees_A=3200 lifecycle_A=3471 first_query_A=237 table_B=512 final_A=8529 storage_B=5338 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=16 queries=24 order=PERMUTED root_B=4440 setup_A=286 fees_A=1904 lifecycle_A=2190 first_query_A=183 table_B=512 final_A=9810 storage_B=5584 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=1 order=REVERSE root_B=4084 setup_A=264 fees_A=500 lifecycle_A=764 first_query_A=481 table_B=2048 final_A=11236 storage_B=4193 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=1 order=REVERSE root_B=4291 setup_A=277 fees_A=766 lifecycle_A=1043 first_query_A=747 table_B=2048 final_A=10957 storage_B=4400 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=1 order=REVERSE root_B=4537 setup_A=292 fees_A=520 lifecycle_A=812 first_query_A=501 table_B=2048 final_A=11188 storage_B=4646 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=1 order=PERMUTED root_B=4084 setup_A=264 fees_A=500 lifecycle_A=764 first_query_A=481 table_B=2048 final_A=11236 storage_B=4193 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=1 order=PERMUTED root_B=4291 setup_A=277 fees_A=766 lifecycle_A=1043 first_query_A=747 table_B=2048 final_A=10957 storage_B=4400 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=1 order=PERMUTED root_B=4537 setup_A=292 fees_A=520 lifecycle_A=812 first_query_A=501 table_B=2048 final_A=11188 storage_B=4646 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=8 order=REVERSE root_B=4084 setup_A=264 fees_A=2740 lifecycle_A=3004 first_query_A=481 table_B=2048 final_A=8996 storage_B=4508 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=8 order=REVERSE root_B=4291 setup_A=277 fees_A=3006 lifecycle_A=3283 first_query_A=747 table_B=2048 final_A=8717 storage_B=4715 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=8 order=REVERSE root_B=4537 setup_A=292 fees_A=1038 lifecycle_A=1330 first_query_A=501 table_B=2048 final_A=10670 storage_B=4961 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=8 order=PERMUTED root_B=4084 setup_A=264 fees_A=2740 lifecycle_A=3004 first_query_A=481 table_B=2048 final_A=8996 storage_B=4508 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=8 order=PERMUTED root_B=4291 setup_A=277 fees_A=3006 lifecycle_A=3283 first_query_A=747 table_B=2048 final_A=8717 storage_B=4715 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=8 order=PERMUTED root_B=4537 setup_A=292 fees_A=1038 lifecycle_A=1330 first_query_A=501 table_B=2048 final_A=10670 storage_B=4961 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=24 order=REVERSE root_B=4085 setup_A=264 fees_A=7860 lifecycle_A=8124 first_query_A=481 table_B=2048 final_A=3876 storage_B=5229 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=24 order=REVERSE root_B=4292 setup_A=277 fees_A=8126 lifecycle_A=8403 first_query_A=747 table_B=2048 final_A=3597 storage_B=5436 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=24 order=REVERSE root_B=4538 setup_A=292 fees_A=2222 lifecycle_A=2514 first_query_A=501 table_B=2048 final_A=9486 storage_B=5682 replay=true
+S29_ARTIFACT_TABLE mode=0 rows=64 queries=24 order=PERMUTED root_B=4085 setup_A=264 fees_A=7860 lifecycle_A=8124 first_query_A=481 table_B=2048 final_A=3876 storage_B=5229 replay=true
+S29_ARTIFACT_TABLE mode=1 rows=64 queries=24 order=PERMUTED root_B=4292 setup_A=277 fees_A=8126 lifecycle_A=8403 first_query_A=747 table_B=2048 final_A=3597 storage_B=5436 replay=true
+S29_ARTIFACT_TABLE mode=2 rows=64 queries=24 order=PERMUTED root_B=4538 setup_A=292 fees_A=2222 lifecycle_A=2514 first_query_A=501 table_B=2048 final_A=9486 storage_B=5682 replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 75 filtered out; finished in 10.26s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+native_exit=0
+native_job_result=success
