@@ -1,0 +1,21 @@
+source_sha=809b08fbcdb798241b46dfe8ce4dc14adc546878
+run_id=46829704865
+run_attempt=1
+test=s29_table_carry_contract_native exit=0
+running 1 test
+S29_TABLE_CARRY credit_A=200 expired_startup_A=14 earned_A=189 payer_A=100 no_refill=true deadline=true replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.37s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+test=s29_table_payment_contract_native exit=0
+running 1 test
+S29_TABLE_PAYMENT settled=2 credit=200 fees=19 payer_A=1 final_A=1181 stale=true future=true gas=true replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 87 filtered out; finished in 0.01s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 0.00s
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+native_exit=0
+native_job_result=success
