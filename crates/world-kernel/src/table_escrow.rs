@@ -1,0 +1,141 @@
+//! Finite development buyer for version-bound structured lookup.
+//! No reward for building, retaining, or using any particular representation.
+use super::*;
+const SOURCE:&str="/public/E001/compose";
+const OFFER:&str="/public/E001/transform";
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+pub struct TableSource{pub version:u64,pub bytes:Vec<u8>}
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+pub struct TableDemand{pub nonce:[u8;16],pub tag:u8,pub version:u64,pub price:u64}
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+struct TableReceipt{key:String,version:u64,step:u64,price:u64}
+#[derive(Clone,Debug,Eq,PartialEq,Serialize,Deserialize)]
+pub struct TableEscrow{
+    pub initial_a:u64,pub remaining_a:u64,
+    sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
+}
+fn key(d:&TableDemand)->String{
+    format!("/self/artifact-result/{}",d.nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""))
+}
+fn offer(d:&TableDemand)->Vec<u8>{let mut v=d.nonce.to_vec();v.push(d.tag);v}
+fn expected(d:&TableDemand,source:&[u8])->Option<Vec<u8>>{
+    let mut matches=source.chunks_exact(32).filter(|r|r[0]==d.tag&&r[1]==0&&r[2]==29);
+    let r=matches.next()?;if matches.next().is_some(){return None;}
+    let mut v=d.nonce.to_vec();v.extend_from_slice(&r[3..]);Some(v)
+}
+fn valid_source(s:&TableSource)->bool{
+    let n=s.bytes.len()/32;
+    if !matches!(n,16|64)||s.bytes.len()!=n*32{return false;}
+    let mut seen=BTreeSet::new();
+    s.bytes.chunks_exact(32).all(|r|r[1]==0&&r[2]==29&&(r[0] as usize)<n&&seen.insert(r[0]))
+}
+impl World{
+    /// Explicit buyer precommitment; one epoch only, no new grants or
+    /// earned-balance persistence guaranteed across epochs by this contract.
+    pub fn with_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64)->Result<Self,Code>{
+        if config.epoch_length!=128 || !(1..=24).contains(&demands.len()) ||
+            !(1..=6).contains(&sources.len()) || endowment>8192 ||
+            !sources.iter().all(valid_source) ||
+            !sources.windows(2).all(|s|s[0].version<s[1].version) ||
+            !demands.windows(2).all(|d|d[0].version<=d[1].version){return Err(Code::BadRequest);}
+        let mut nonces=BTreeSet::new();let mut total=0u64;let mut used=BTreeSet::new();
+        for d in &demands{
+            let Some(s)=sources.iter().find(|s|s.version==d.version) else{return Err(Code::BadRequest);};
+            if !nonces.insert(d.nonce)||d.price==0||expected(d,&s.bytes).is_none(){return Err(Code::BadRequest);}
+            used.insert(d.version);total=total.checked_add(d.price).ok_or(Code::BadRequest)?;
+        }
+        if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
+        let mut w=Self::new(config);
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,sources,demands,receipts:vec![]});
+        w.publish_table_demand(0);Ok(w)
+    }
+    fn publish_table_demand(&mut self,index:usize){
+        let e=self.state.table_escrow.as_ref().unwrap();let d=&e.demands[index];
+        let s=e.sources.iter().find(|s|s.version==d.version).unwrap();
+        self.state.objects.insert(SOURCE.into(),Object{owner:0,version:s.version,bytes:s.bytes.clone()});
+        self.state.objects.insert(OFFER.into(),Object{owner:0,version:index as u64,bytes:offer(d)});
+        self.state.version_ref_index=None;
+    }
+    pub(super) fn settle_table_write(&mut self,actor:u64,k:&str,step:u64)->u64{
+        if actor!=ORGANISM_ID||step>=self.state.config.epoch_length{return 0;}
+        let Some(e)=self.state.table_escrow.as_ref() else{return 0;};
+        let index=e.receipts.len();let Some(d)=e.demands.get(index) else{return 0;};
+        if d.price==0||k!=key(d)||e.receipts.iter().any(|r|r.key==k){return 0;}
+        let Some(spent)=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price)) else{return 0;};
+        if e.initial_a.checked_sub(spent)!=Some(e.remaining_a){return 0;}
+        let Some(remaining)=e.remaining_a.checked_sub(d.price) else{return 0;};
+        let Some(o)=self.state.objects.get(OFFER) else{return 0;};
+        let Some(source)=self.state.objects.get(SOURCE) else{return 0;};
+        let Some(bound)=e.sources.iter().find(|s|s.version==d.version) else{return 0;};
+        let Some(out)=self.state.objects.get(k) else{return 0;};
+        if o.owner!=0||o.version!=index as u64||o.bytes!=offer(d)||
+            source.owner!=0||source.version!=d.version||source.bytes!=bound.bytes||
+            out.owner!=actor||out.version!=0||expected(d,&source.bytes).as_ref()!=Some(&out.bytes){return 0;}
+        let price=d.price;let version=d.version;
+        let Some(balance)=self.state.nodes[&NodeId::A].gas_available.checked_add(price) else{return 0;};
+        self.state.nodes.get_mut(&NodeId::A).unwrap().gas_available=balance;
+        let e=self.state.table_escrow.as_mut().unwrap();e.remaining_a=remaining;
+        e.receipts.push(TableReceipt{key:k.into(),version,step,price});
+        if index+1<e.demands.len(){self.publish_table_demand(index+1);}
+        price
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    fn source(version:u64,delta:u8)->TableSource{
+        let bytes=(0..16u8).rev().flat_map(|tag|{
+            let mut v=vec![tag,0,29];v.extend((0..29u8).map(|x|x.wrapping_add(tag).wrapping_add(delta)));v
+        }).collect();TableSource{version,bytes}
+    }
+    fn world(gas:u64)->World{
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:gas,..Config::default()};
+        World::with_table_escrow(cfg,vec![source(7,0),source(8,13)],
+            vec![TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+                 TableDemand{nonce:[2;16],tag:3,version:8,price:100}],201).unwrap()
+    }
+    fn write(k:String,bytes:Vec<u8>,expected_version:Option<u64>)->Action{
+        Action::Write{actor:ORGANISM_ID,key:k,bytes,expected_version}
+    }
+    #[test]
+    fn s29_table_payment_contract_native(){
+        let mut w=world(1000);w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let e=w.state.table_escrow.as_ref().unwrap();let d=e.demands.clone();
+        let out0=expected(&d[0],&source(7,0).bytes).unwrap();
+        let out1=expected(&d[1],&source(8,13).bytes).unwrap();
+        let actions=[
+            write("/self/table-artifact/test".into(),vec![0;32],None),
+            write(key(&d[0]),out0.clone(),None),
+            write(key(&d[0]),out0.clone(),None),
+            write(key(&d[0]),out0.clone(),Some(0)),
+            write(key(&d[1]),out1.clone(),None),
+        ];
+        let mut fees=0;let mut credit=0;
+        for (i,a) in actions.into_iter().enumerate(){
+            let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+            assert_eq!(r.a_credited,if matches!(i,1|4){100}else{0});
+            if matches!(i,0|1|4){assert_eq!(r.code,Code::Ok);}
+            fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,1000+credit-fees);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,201-credit);
+            assert_eq!(w.state.objects[SOURCE].version,if i==0{7}else{8});
+        }
+        assert_eq!(credit,200);assert_eq!(w.state.table_escrow.as_ref().unwrap().receipts.len(),2);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        // Wrong-version result has the current nonce but an obsolete value.
+        let mut stale=world(1000);stale.tick(None);
+        assert_eq!(stale.tick(Some(write(key(&d[0]),out0.clone(),None))).a_credited,100);
+        let mut wrong=d[1].nonce.to_vec();wrong.extend_from_slice(&out0[16..]);
+        let r=stale.tick(Some(write(key(&d[1]),wrong,None)));
+        assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+        assert_eq!(stale.state.table_escrow.as_ref().unwrap().remaining_a,101);
+        // Future key and insufficient compute cannot unlock payer credit.
+        let mut future=world(1000);future.tick(None);
+        assert_eq!(future.tick(Some(write(key(&d[1]),out1,None))).a_credited,0);
+        assert_eq!(future.state.table_escrow.as_ref().unwrap().remaining_a,201);
+        let mut poor=world(0);poor.tick(None);
+        let r=poor.tick(Some(write(key(&d[0]),out0,None)));assert_eq!(r.code,Code::Gas);assert_eq!(r.a_credited,0);
+        assert_eq!(poor.state.table_escrow.as_ref().unwrap().remaining_a,201);
+        println!("S29_TABLE_PAYMENT settled=2 credit={credit} fees={fees} payer_A=1 final_A={} stale=true future=true gas=true replay=true",w.state.nodes[&NodeId::A].gas_available);
+    }
+}

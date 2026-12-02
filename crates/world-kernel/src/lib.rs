@@ -14,6 +14,8 @@ use ocee_protocol_sim::{Family, ParseError, Service, ServiceOutput};
 mod program_host;
 mod transform_escrow;
 pub use transform_escrow::TransformEscrow;
+mod table_escrow;
+pub use table_escrow::{TableDemand,TableSource,TableEscrow};
 
 pub const ORGANISM_ID: u64 = 1;
 
@@ -110,6 +112,8 @@ pub struct WorldState {
     /// Optional finite, independently endowed development payer.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub transform_escrow:Option<TransformEscrow>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub table_escrow:Option<TableEscrow>,
     pub mailboxes: BTreeMap<NodeId, Vec<Message>>,
     pub pending_deliveries: Vec<Message>,
     pub events: Vec<ScheduledEvent>,
@@ -472,7 +476,7 @@ impl World {
                 task_fences:BTreeMap::new(),guarded_sends:BTreeMap::new(),
                 fence_drops:vec![],last_guarded_send:BTreeMap::new(),
                 initial_root_hash:None,guarded_restarts:BTreeMap::new(),
-                version_ref_index:None,transform_escrow:None,
+                version_ref_index:None,transform_escrow:None,table_escrow:None,
             },
             audit: vec![],
         }
@@ -1580,6 +1584,11 @@ impl World {
             if let Some(Action::Write{actor,key,expected_version:None,..})=action.as_ref(){
                 result.a_credited=self.settle_transform_write(*actor,key,k);
                 if result.a_credited==0{self.decline_transform_write(*actor,key,k);}
+            }
+        }
+        if self.state.table_escrow.is_some() && self.state.transform_escrow.is_none() && result.code==Code::Ok {
+            if let Some(Action::Write{actor,key,expected_version:None,..})=action.as_ref(){
+                result.a_credited=self.settle_table_write(*actor,key,k);
             }
         }
         if matches!(action.as_ref(),Some(Action::Exec{..})) &&
