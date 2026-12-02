@@ -273,6 +273,8 @@ impl World {
             Ok(p)=>p,
             Err(code)=>return VmTick{action:None,gas_used:0,status:code,binary_read:false},
         };
+        let reentrant=self.state.table_escrow.as_ref().and_then(|e|e.reentrant_return)==Some(true);
+        let fresh=host.vm_continuation.is_none();
         let mut cont=match host.vm_continuation.clone() {
             Some(c)=>c,
             None=>match Continuation::start(&program,vec![]){
@@ -303,9 +305,13 @@ impl World {
         let host=self.state.organisms.get_mut(&actor).expect("actor still exists");
         host.vm_continuation=Some(cont);
         host.pending_feedback=None;
+        if reentrant&&fresh{host.last_return=None;}
         match slice {
             SliceResult::Returned{output,..}=>{
                 host.last_return=Some(output);
+                // A completed invocation releases its execution frame. A new
+                // invocation requires another ordinary scheduler tick.
+                if reentrant{host.vm_continuation=None;}
                 VmTick{action:None,gas_used:used,status:Code::Ok,binary_read:false}
             },
             SliceResult::Exhausted{..}=>VmTick{action:None,gas_used:used,status:Code::Gas,binary_read:false},
