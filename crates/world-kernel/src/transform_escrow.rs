@@ -5359,7 +5359,8 @@ mod autonomous_pilot{
         // Independent isolated execution preflight: the same actual candidate
         // is correct on sample 1 and either correct or stale on sample 2.
         let mut pre=World::with_bounded_transform_sequence(Config{seed:129,a_gas_per_epoch:12000,..Config::default()},
-            vec![(TransformTask{task_id:"p".into(),examples:vec![],held_out_input:sample(1)},300)],300,Some(24)).unwrap();
+            vec![(TransformTask{task_id:"p".into(),examples:vec![],held_out_input:sample(1)},300),
+                (TransformTask{task_id:"q".into(),examples:vec![],held_out_input:sample(2)},300)],600,Some(24)).unwrap();
         assert_eq!(pre.tick(Some(Action::Write{actor:ORGANISM_ID,key:new_key.clone(),bytes:new.canonical_bytes(),expected_version:None})).code,Code::Ok);
         for j in [1usize,2]{
             let input=sample(j);
