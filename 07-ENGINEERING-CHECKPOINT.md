@@ -1597,3 +1597,8 @@
 ### 2026-12-03 — B32j 反馈切换验收与 B32k 结构派生修复
 - [B32j CI #47130546230](https://github.com/iFrankStudio/OCEE/actions/runs/47130546230) @b38a783，原生1/1 (17.39s)，6轨迹精确复演，B32i回归1/1 (10.48s)；[证据](./experiments/E001/evidence/B32j-earned-recovery-failover-native.txt)。旧版本可用/隔离：固定回退24/2项、终664/712A，固定改写24/24项、终639/639A，反馈切换24/24项、终665/608A。同反馈根，实际NotFound41后真实改写CAS45、46恢复结算；可用时CAS42。安装比固定多77A，隔离时比直接修复多31运行A。无错误写或新增grant，规则预设。
 - [B32k协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：旧工具隔离、高资本、错误候选，真实摘要寄存器2/7×固定源2/结构派生源，共4轨迹。结构臂付费读取实际代码，通过现有JSON原语提取首条指令id并构造Slice操作数，不注入预期hash；固定源在布局7为语法有效但语义错误。继续执行真实改写、校验、CAS、结算及复演，保留资金截尾和错误修复拒绝。只覆盖首条指令为摘要生产者且单数字id、固定目标/切片形状，未自主定位任意错误或发明算法。[CI #47134669381](https://github.com/iFrankStudio/OCEE/actions/runs/47134669381) @f543020 运行中，含B32j回归。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-03 — B32k 结构修复资金截尾与 B32l 生产优先融资
+- [B32k CI #47134669381](https://github.com/iFrankStudio/OCEE/actions/runs/47134669381) @f543020，原生1/1 (4.98s)，4精确复演，B32j回归1/1 (14.76s)；[证据](./experiments/E001/evidence/B32k-earned-structural-repair-native.txt)。布局2固定修复24项/终470A，布局7固定修复2项/拒绝错误候选/终230A。结构修复两布局均真实构造并验证正确新程序，44tick CAS，下一emit Gas，仅2项/终1A；安装1198A vs1153A。结构泛化仅代码正确性，未达到生产恢复。
+- [B32l协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定B32k环境，两布局×立即结构修复/先真实结算一项再修复/只使用参考输出不修复，共6轨迹。利用现有付费验证已经计算的正确摘要，延期臂要求实际正额结算反馈，再读取下一真实任务和失败代码进行付费修复；循环界限21避免多消费任务。参考输出对照不修复错误注册表且后续仍执行/验证候选，不等同最优直接生产。无oracle、补资、放松买方或新原语，保留真实资金截尾，检验修复是否优于已存在的生产能力。[CI #47140236965](https://github.com/iFrankStudio/OCEE/actions/runs/47140236965) @7f6c659 运行中，含B32k回归。G0 GO/G1,G2 NO-GO。
