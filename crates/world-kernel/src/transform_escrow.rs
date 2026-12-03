@@ -4600,18 +4600,18 @@ mod autonomous_pilot{
     // structure; only the three literal arguments differ. The old end
     // returns the count and discards binding/table, so only count is live.
     fn bounded_wait_table_root(rows:u32,ordered:bool,arm:u32)->Program{
-        assert!(matches!(arm,1|2|3));
+        assert!(matches!(arm,1|2|3|4));
         let mut p=timed_poll_table_root(rows,ordered);
         let f=&mut p.functions[0];
         let b=f.blocks.iter_mut().find(|b|b.id=="poll_status").unwrap();
         if let Terminator::Branch{if_false,false_args,..}=&mut b.terminator{
-            *if_false="poll_wait".into();*false_args=if arm==3{vec![93,91,90]}else{vec![90]};
+            *if_false="poll_wait".into();*false_args=if arm>=3{vec![93,91,90]}else{vec![90]};
         }else{panic!("poll status");}
-        let (mode,key,duration)=if arm==1{(0,b"".as_slice(),8)}else{(1,OFFER.as_bytes(),64)};
+        let (mode,key,duration)=if arm==1{(0,b"".as_slice(),8)}else{(1,OFFER.as_bytes(),if arm==4{16}else{64})};
         // B22 retains binding and table while waiting, then rechecks
         // readiness and actual version via the existing bounded header.
         // The retry consumes a loop entry, not a paid-query count.
-        let ctx=if arm==3{
+        let ctx=if arm>=3{
             let h=f.blocks.iter_mut().find(|b|b.id=="header").unwrap();
             if let Terminator::RepeatBounded{limit,..}=&mut h.terminator{*limit=256;}
             else{panic!("bounded retry header");}
@@ -4626,10 +4626,32 @@ mod autonomous_pilot{
                 terminator:Terminator::Yield{call:WorldCall::WaitLocal,args:vec![10,11,12],
                     next:"poll_wait_return".into(),next_args:forwarded.clone()}},
             Block{id:"poll_wait_return".into(),params:resumed,
-                instructions:vec![],terminator:if arm==3{
+                instructions:if arm==4{vec![
+                    Instruction{id:10,op:literal(b"payload")},
+                    Instruction{id:11,op:Op::JsonFieldBytes(2,10)},
+                    Instruction{id:12,op:literal(&[1])},
+                    Instruction{id:13,op:Op::EqBytes(11,12)}
+                ]}else{vec![]},terminator:if arm==4{
+                    Terminator::Branch{condition:13,if_true:"header".into(),true_args:forwarded,
+                        if_false:"poll_wait_cold".into(),false_args:vec![90]}
+                }else if arm==3{
                     Terminator::Jump{target:"header".into(),args:forwarded}
                 }else{Terminator::Return{value:90}}}
         ]);
+        // B23: only an actual timeout discards the cached data. A second
+        // bounded conditional wait retains just the count, then returns.
+        if arm==4{
+            f.blocks.extend([
+                Block{id:"poll_wait_cold".into(),params:vec![Param{id:90,ty:Type::U32}],
+                    instructions:vec![Instruction{id:10,op:Op::ConstU32(1)},
+                        Instruction{id:11,op:literal(OFFER.as_bytes())},
+                        Instruction{id:12,op:Op::ConstU32(64)}],
+                    terminator:Terminator::Yield{call:WorldCall::WaitLocal,args:vec![10,11,12],
+                        next:"poll_wait_cold_return".into(),next_args:vec![90]}},
+                Block{id:"poll_wait_cold_return".into(),params:vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
+                    instructions:vec![],terminator:Terminator::Return{value:90}}
+            ]);
+        }
         p.validate().expect("bounded wait absent branch");p
     }
 
@@ -4641,6 +4663,9 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_retained_wait_matrix_native(){timed_wait_matrix(&[2,3]);}
+
+    #[test]
+    fn s29_two_stage_wait_matrix_native(){timed_wait_matrix(&[2,3,4]);}
 
     fn timed_wait_matrix(arms:&[u32]){
         for rows in [16u32,64]{
@@ -4677,7 +4702,8 @@ mod autonomous_pilot{
             let mut absent_fees=0u64;let mut return_fees=0u64;let mut returns=0u64;
             let mut post_complete=0u64;let mut first=None;let mut last=None;let mut latency=0u64;
             let mut invocation_start=0usize;let mut read=false;
-            let mut wait:Option<(u64,u64,usize)>=None;
+            let mut wait:Option<(u64,u64,usize,bool)>=None;
+            let mut cold_next=false;let mut cold_regs=0u64;let mut short_timeouts=0u64;
             let mut registrations=0u64;let mut register_fees=0u64;let mut wait_ticks=0u64;
             let mut wake_ready=0u64;let mut wake_timeout=0u64;let mut wait_fees=0u64;
             let mut rent_paid=0u64;let mut rent_remainder=0u64;let mut residency=0u64;
@@ -4695,13 +4721,13 @@ mod autonomous_pilot{
                 // B22 additionally forwards the actual live binding/table;
                 // check bytes against the last settled generation, not the
                 // future tape, and charge every retained logical copy.
-                let footprint=if let Some((_,_,key_len))=wait{
+                let footprint=if let Some((_,_,key_len,retain))=wait{
                     let c=pre_host.vm_continuation.as_ref().unwrap();
                     assert!(c.registers.is_empty());assert!(pre_host.pending_feedback.is_none());
                     let forwarded=&c.awaiting.as_ref().unwrap().forwarded;
                     let mut expected=vec![];
                     let mut retained=0u64;
-                    if arm==3{
+                    if retain{
                         let (binding,bytes)=if slot==invocation_start{(vec![],vec![])}else{
                             let g=generation(slot-1);
                             let mut b=vec![0];b.extend_from_slice(&(7+g).to_le_bytes());
@@ -4785,12 +4811,15 @@ mod autonomous_pilot{
                         assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
                         assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());
                         // An offer may arrive between the missing poll and the request.
-                        assert_eq!((*mode,key.as_str(),*duration),if arm==1{(0,"",8)}else{(1,OFFER,64)});
-                        wait=Some((k,k+u64::from(*duration),key.len()));registrations+=1;register_fees+=fee;
+                        let retain=arm==3||(arm==4&&!cold_next);
+                        let expected=if arm==1{(0,"",8)}else if arm==4&&!cold_next{(1,OFFER,16)}else{(1,OFFER,64)};
+                        assert_eq!((*mode,key.as_str(),*duration),expected);
+                        if arm==4&&cold_next{cold_regs+=1;cold_next=false;}
+                        wait=Some((k,k+u64::from(*duration),key.len(),retain));registrations+=1;register_fees+=fee;
                     },
                     None if waiting=>{
                         assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert!(!read);
-                        let (requested,expires,_)=wait.unwrap();assert!(k>requested);
+                        let (requested,expires,_,retain)=wait.unwrap();assert!(k>requested);
                         let actual_ready=slot<24&&k>=releases[slot];
                         assert_eq!(w.state.objects.contains_key(OFFER),actual_ready);
                         let reason=if arm>=2&&actual_ready{1}else if k>=expires{0}else{2};
@@ -4800,7 +4829,9 @@ mod autonomous_pilot{
                             assert!(h.local_wait.is_none());
                             let fb:ActionResult=serde_json::from_slice(h.pending_feedback.as_ref().unwrap()).unwrap();
                             assert_eq!(fb.payload,vec![reason]);assert_eq!(fb.gas_charged,2);
-                            wait=None;if reason==1{wake_ready+=1;}else{wake_timeout+=1;}
+                            wait=None;if reason==1{wake_ready+=1;}else{wake_timeout+=1;
+                                if arm==4&&retain{cold_next=true;short_timeouts+=1;}
+                            }
                         }
                     },
                     None=>{
@@ -4817,6 +4848,7 @@ mod autonomous_pilot{
             assert_eq!(registrations,wake_ready+wake_timeout+u64::from(wait.is_some()));
             assert_eq!(wait_fees,wait_ticks+rent_paid);
             if arm==3{assert_eq!(returns,0,"retry bound must not truncate this horizon");}
+            if arm==4{assert_eq!(short_timeouts,cold_regs+u64::from(cold_next));assert!(returns<=cold_regs);}
             assert!(absent_fees+return_fees+register_fees+wait_fees<=fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             assert!(!w.state.objects.keys().any(|k|k.starts_with("/self/table-artifact/")));
@@ -4829,7 +4861,7 @@ mod autonomous_pilot{
             let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             let completed_csv=epoch_completed.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             if arms.len()>1{
-                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
+                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} cold_regs={cold_regs} short_timeouts={short_timeouts} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
                     w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
             }else{
             println!("S29_TIMED_POLL rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} completed={slot} step={} gas_stop={gas_stop} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",

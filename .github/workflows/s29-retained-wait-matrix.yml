@@ -1,9 +1,5 @@
 name: S29 B22 Retained Wait Production Matrix
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-retained-wait-matrix.yml'
   workflow_dispatch:
 permissions:
   contents: read
