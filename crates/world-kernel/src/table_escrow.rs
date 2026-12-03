@@ -28,6 +28,9 @@ pub struct TableEscrow{
     /// FIFO state/serialization remains unchanged when absent.
     #[serde(default,skip_serializing_if="Option::is_none")]
     ready_choice:Option<bool>,
+    /// Opt-in paid commitment of the current FIFO receipt, never its bytes.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    commitment_fee:Option<u64>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 // A narrow diagnostic tariff on externally unscheduled ticks only.
@@ -83,7 +86,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,ready_choice:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,ready_choice:None,commitment_fee:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -92,6 +95,44 @@ impl World{
         let mut w=Self::with_table_escrow(config,sources,demands,endowment)?;
         w.state.table_escrow.as_mut().unwrap().earned_a=Some(0);Ok(w)
     }
+    /// Trusted finite FIFO buyer opt-in; no new funding or settlement rule.
+    pub fn with_committed_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,
+        endowment:u64,fee:u64)->Result<Self,Code>{
+        if !(1..=128).contains(&fee){return Err(Code::BadRequest);}
+        let mut w=Self::with_carrying_table_escrow(config,sources,demands,endowment)?;
+        w.state.table_escrow.as_mut().unwrap().commitment_fee=Some(fee);Ok(w)
+    }
+
+    /// Paid current commitment: nonce16 | source version u64 LE |
+    /// offer index u64 LE | SHA256(receipt)32. No result bytes, future
+    /// commitment, alternate-candidate query or payment on this path.
+    pub(super) fn read_table_commitment(&mut self,actor:u64)->ActionResult{
+        let Some(fee)=self.state.table_escrow.as_ref().and_then(|e|e.commitment_fee)
+            else{return ActionResult::fail(Code::NotFound);};
+        if actor!=ORGANISM_ID{return ActionResult::fail(Code::Denied);}
+        if !(1..=128).contains(&fee){return ActionResult::fail(Code::BadRequest);}
+        if let Err(code)=self.spend_a_gas(fee){return ActionResult::fail(code);}
+        let payload=(||{
+            let e=self.state.table_escrow.as_ref()?;
+            if e.earned_a.is_none()||e.ready_choice.is_some()||e.release_steps.is_some()||
+                self.state.step>=self.state.config.epoch_length.checked_mul(4)?{return None;}
+            let index=e.receipts.len();let d=e.demands.get(index)?;
+            let o=self.state.objects.get(OFFER)?;let s=self.state.objects.get(SOURCE)?;
+            let bound=e.sources.iter().find(|s|s.version==d.version)?;
+            let spent=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price))?;
+            if e.initial_a.checked_sub(spent)!=Some(e.remaining_a)||d.price==0||d.price>e.remaining_a||
+                e.receipts.iter().any(|r|r.key==key(d))||o.owner!=0||o.version!=index as u64||
+                o.bytes!=offer(d)||s.owner!=0||s.version!=d.version||s.bytes!=bound.bytes{return None;}
+            let mut bytes=d.nonce.to_vec();bytes.extend(d.version.to_le_bytes());
+            bytes.extend((index as u64).to_le_bytes());bytes.extend(Sha256::digest(expected(d,&bound.bytes)?));
+            Some(bytes)
+        })();
+        match payload{
+            Some(bytes)=>ActionResult::ok(bytes,fee,0),
+            None=>ActionResult{gas_charged:fee,..ActionResult::fail(Code::NotFound)}
+        }
+    }
+
     /// Opt-in externally scheduled idle residency diagnostic. The rate is
     /// A per KiB per 128 idle ticks; active execution and objects excluded.
     pub fn with_rented_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,endowment:u64,rate:u64)->Result<Self,Code>{
@@ -265,6 +306,49 @@ mod tests{
         Action::Write{actor:ORGANISM_ID,key:k,bytes,expected_version}
     }
 
+
+    #[test]
+    fn s29_table_commitment_contract_native(){
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:12000,..Config::default()};
+        let sources=vec![source(7,0),source(8,13)];
+        let demands=vec![TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+            TableDemand{nonce:[2;16],tag:3,version:8,price:100}];
+        let read=||Action::Read{actor:ORGANISM_ID,key:"/sys/table-commitment".into()};
+        let mut legacy=World::with_carrying_table_escrow(cfg.clone(),sources.clone(),demands.clone(),200).unwrap();
+        legacy.tick(None);let absent=legacy.tick(Some(read()));
+        assert_eq!(absent.code,Code::NotFound);assert_eq!(absent.gas_charged,0);
+        assert!(World::with_committed_table_escrow(cfg.clone(),sources.clone(),demands.clone(),200,0).is_err());
+        let mut w=World::with_committed_table_escrow(cfg,sources.clone(),demands.clone(),200,8).unwrap();
+        w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let mut fees=0;let mut credit=0;
+        for (index,d) in demands.iter().enumerate(){
+            let before=w.state.nodes[&NodeId::A].gas_available;
+            let r=w.tick(Some(read()));assert_eq!(r,replay.tick(Some(read())));
+            assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,8);assert_eq!(r.a_credited,0);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,before-8);
+            let receipt=expected(d,&sources[index].bytes).unwrap();
+            assert_eq!(r.payload.len(),64);assert_eq!(&r.payload[..16],&d.nonce);
+            assert_eq!(&r.payload[16..24],&d.version.to_le_bytes());
+            assert_eq!(&r.payload[24..32],&(index as u64).to_le_bytes());
+            assert_eq!(&r.payload[32..],Sha256::digest(&receipt).as_slice());
+            let mut wrong=receipt.clone();wrong[16]^=1;
+            assert_ne!(&r.payload[32..],Sha256::digest(&wrong).as_slice());
+            let again=w.tick(Some(read()));assert_eq!(again,replay.tick(Some(read())));
+            assert_eq!(again,r);fees+=r.gas_charged+again.gas_charged;
+            let action=write(key(d),receipt,None);
+            let paid=w.tick(Some(action.clone()));assert_eq!(paid,replay.tick(Some(action)));
+            assert_eq!(paid.code,Code::Ok);assert_eq!(paid.a_credited,100);
+            fees+=paid.gas_charged;credit+=paid.a_credited;
+            println!("S29_TABLE_COMMITMENT index={index} version={} fee_A={} receipt_credit_A={} digest={} replay=true",
+                d.version,r.gas_charged,paid.a_credited,r.payload[32..].iter().map(|b|format!("{b:02x}")).collect::<String>());
+        }
+        let ended=w.tick(Some(read()));assert_eq!(ended,replay.tick(Some(read())));
+        assert_eq!(ended.code,Code::NotFound);assert_eq!(ended.gas_charged,8);assert_eq!(ended.a_credited,0);
+        fees+=ended.gas_charged;
+        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);assert_eq!(credit,200);
+        assert_eq!(w.state.nodes[&NodeId::A].gas_available,12000+credit-fees);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+    }
 
     #[test]
     fn s29_table_ready_choice_contract_native(){
