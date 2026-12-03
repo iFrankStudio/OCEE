@@ -4600,22 +4600,35 @@ mod autonomous_pilot{
     // structure; only the three literal arguments differ. The old end
     // returns the count and discards binding/table, so only count is live.
     fn bounded_wait_table_root(rows:u32,ordered:bool,arm:u32)->Program{
-        assert!(matches!(arm,1|2));
+        assert!(matches!(arm,1|2|3));
         let mut p=timed_poll_table_root(rows,ordered);
         let f=&mut p.functions[0];
         let b=f.blocks.iter_mut().find(|b|b.id=="poll_status").unwrap();
         if let Terminator::Branch{if_false,false_args,..}=&mut b.terminator{
-            *if_false="poll_wait".into();*false_args=vec![90];
+            *if_false="poll_wait".into();*false_args=if arm==3{vec![93,91,90]}else{vec![90]};
         }else{panic!("poll status");}
         let (mode,key,duration)=if arm==1{(0,b"".as_slice(),8)}else{(1,OFFER.as_bytes(),64)};
+        // B22 retains binding and table while waiting, then rechecks
+        // readiness and actual version via the existing bounded header.
+        // The retry consumes a loop entry, not a paid-query count.
+        let ctx=if arm==3{
+            let h=f.blocks.iter_mut().find(|b|b.id=="header").unwrap();
+            if let Terminator::RepeatBounded{limit,..}=&mut h.terminator{*limit=256;}
+            else{panic!("bounded retry header");}
+            vec![Param{id:93,ty:Type::Bytes},Param{id:91,ty:Type::Bytes},Param{id:90,ty:Type::U32}]
+        }else{vec![Param{id:90,ty:Type::U32}]};
+        let forwarded=ctx.iter().map(|p|p.id).collect::<Vec<_>>();
+        let mut resumed=ctx.clone();resumed.push(Param{id:2,ty:Type::Bytes});
         f.blocks.extend([
-            Block{id:"poll_wait".into(),params:vec![Param{id:90,ty:Type::U32}],
+            Block{id:"poll_wait".into(),params:ctx,
                 instructions:vec![Instruction{id:10,op:Op::ConstU32(mode)},
                     Instruction{id:11,op:literal(key)},Instruction{id:12,op:Op::ConstU32(duration)}],
                 terminator:Terminator::Yield{call:WorldCall::WaitLocal,args:vec![10,11,12],
-                    next:"poll_wait_return".into(),next_args:vec![90]}},
-            Block{id:"poll_wait_return".into(),params:vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
-                instructions:vec![],terminator:Terminator::Return{value:90}}
+                    next:"poll_wait_return".into(),next_args:forwarded.clone()}},
+            Block{id:"poll_wait_return".into(),params:resumed,
+                instructions:vec![],terminator:if arm==3{
+                    Terminator::Jump{target:"header".into(),args:forwarded}
+                }else{Terminator::Return{value:90}}}
         ]);
         p.validate().expect("bounded wait absent branch");p
     }
@@ -4625,6 +4638,9 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_bounded_wait_matrix_native(){timed_wait_matrix(&[0,1,2]);}
+
+    #[test]
+    fn s29_retained_wait_matrix_native(){timed_wait_matrix(&[2,3]);}
 
     fn timed_wait_matrix(arms:&[u32]){
         for rows in [16u32,64]{
@@ -4675,15 +4691,29 @@ mod autonomous_pilot{
                 let waiting=wait.is_some();
                 let pre_host=&w.state.organisms[&ORGANISM_ID];
                 assert_eq!(pre_host.local_wait.is_some(),waiting);
-                // Independent footprint: only the still-live query count is
-                // forwarded through the wait; no dead table or binding copies.
+                // Independent footprint: B21 waits forward only count.
+                // B22 additionally forwards the actual live binding/table;
+                // check bytes against the last settled generation, not the
+                // future tape, and charge every retained logical copy.
                 let footprint=if let Some((_,_,key_len))=wait{
                     let c=pre_host.vm_continuation.as_ref().unwrap();
                     assert!(c.registers.is_empty());assert!(pre_host.pending_feedback.is_none());
                     let forwarded=&c.awaiting.as_ref().unwrap().forwarded;
-                    assert_eq!(forwarded,&vec![Value::U32((slot-invocation_start) as u32)]);
+                    let mut expected=vec![];
+                    let mut retained=0u64;
+                    if arm==3{
+                        let (binding,bytes)=if slot==invocation_start{(vec![],vec![])}else{
+                            let g=generation(slot-1);
+                            let mut b=vec![0];b.extend_from_slice(&(7+g).to_le_bytes());
+                            (b,table(g,ordered))
+                        };
+                        retained=(binding.len()+bytes.len()) as u64;
+                        expected.push(Value::Bytes(binding));expected.push(Value::Bytes(bytes));
+                    }
+                    expected.push(Value::U32((slot-invocation_start) as u32));
+                    assert_eq!(forwarded,&expected);
                     assert!(pre_host.last_return.is_none());
-                    4+52+key_len as u64
+                    retained+4+52+key_len as u64
                 }else{0};
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                 let fee=r.gas_charged+r.vm_gas_charged;
@@ -4763,7 +4793,7 @@ mod autonomous_pilot{
                         let (requested,expires,_)=wait.unwrap();assert!(k>requested);
                         let actual_ready=slot<24&&k>=releases[slot];
                         assert_eq!(w.state.objects.contains_key(OFFER),actual_ready);
-                        let reason=if arm==2&&actual_ready{1}else if k>=expires{0}else{2};
+                        let reason=if arm>=2&&actual_ready{1}else if k>=expires{0}else{2};
                         assert_eq!(r.payload,vec![reason]);
                         if reason==2{assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());}
                         else{
@@ -4786,6 +4816,7 @@ mod autonomous_pilot{
             assert_eq!(credit,price*slot as u64);assert!(ready>=slot as u64);
             assert_eq!(registrations,wake_ready+wake_timeout+u64::from(wait.is_some()));
             assert_eq!(wait_fees,wait_ticks+rent_paid);
+            if arm==3{assert_eq!(returns,0,"retry bound must not truncate this horizon");}
             assert!(absent_fees+return_fees+register_fees+wait_fees<=fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             assert!(!w.state.objects.keys().any(|k|k.starts_with("/self/table-artifact/")));

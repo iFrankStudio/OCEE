@@ -1,9 +1,5 @@
 name: S29 B21b Bounded Wait Production Matrix
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-bounded-wait-matrix.yml'
   workflow_dispatch:
 permissions:
   contents: read
