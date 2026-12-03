@@ -1567,3 +1567,8 @@
 ### 2026-12-03 — B32d 原生验收与 B32e 付费回退
 - [B32d CI #47065763483](https://github.com/iFrankStudio/OCEE/actions/runs/47065763483) @cae22ae，1/1 (5.98s)，4唯一轨迹复演；[证据](./experiments/E001/evidence/B32d-earned-fault-native.txt)。正确逐次/一次验证24/24项，终781/1089A；错误两臂均2项，第40tick首次错误，逐次无错误写/终453A，一次真实错误对象零收入、44tick冲突/终129A，运行额外324A。两者错误候选仍注册v1，买方未对错误付费。检测不等于恢复。
 - [B32e协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：同固定64B故障夹具，正确/错误×回退禁用/启用，均逐次验证、同图仅开关不同。实际错误时付费运行保留旧工具、独立验证同输入、普通CAS v1→2、用真实输出恢复当前任务，后续续体持有旧hash。零后续grant、不修改买方或已有错误对象；报告实际结算恢复和资金截尾，不以CAS即成功。旧hash/纠错策略由研究者赋予，非通用自主学习，CAS后未再读注册表。 [CI #47068533283](https://github.com/iFrankStudio/OCEE/actions/runs/47068533283) @b787423 运行中，待原生。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-03 — B32e 真实付费恢复验收与 B32f 恢复后的验证成本
+- [B32e CI #47068533283](https://github.com/iFrankStudio/OCEE/actions/runs/47068533283) @b787423，1/1 (7.68s)，4唯一轨迹复演；[原始证据](./experiments/E001/evidence/B32e-earned-rollback-native.txt)。正确两臂24项/终781A；错误禁回退2项/终451A，启用回退第40tick错误、42真实CAS v1→2、43恢复结算、24项全部完成/终384A，22次旧工具EXEC、无错误写/32后无grant。第3结算后524A至第24结算402A，仍消耗储备；根安装1031A，较B32d多155A。有限真实恢复，非一般自我维持；旧hash与规则预设，CAS后续体持hash未重新读注册表。
+- [B32f协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：保持任务与资源不变，四轨迹正确/错误×始终验证/仅已知旧hash后续免重复参考验证，均允许回退。同图同hash比较开销、首次验证与回退前验证不变、新候选始终验证、买方独立核验不变。对照完整成本及恢复后储备斜率，若选择门开销抵消节省则保留负结论；已知正确旧工具是特定夹具，非hash普遍正确性证明。 [CI #47070341576](https://github.com/iFrankStudio/OCEE/actions/runs/47070341576) @173fcd7 待原生，含B32e回归。G0 GO/G1,G2 NO-GO。
