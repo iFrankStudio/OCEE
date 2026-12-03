@@ -1,0 +1,18 @@
+name: S29 B32k Structure-Derived Repair
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-earned-structural-repair.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_earned_structural_repair_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_earned_recovery_failover_native -- --show-output
