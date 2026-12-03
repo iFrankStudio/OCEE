@@ -4667,10 +4667,22 @@ mod autonomous_pilot{
     #[test]
     fn s29_two_stage_wait_matrix_native(){timed_wait_matrix(&[2,3,4]);}
 
+    // B24 freezes two unseen deterministic arrival tapes, crossed with
+    // stable or independently irregular version boundaries. Both unchanged
+    // B22 policies are evaluated; no root sees these fixture labels or times.
+    #[test]
+    fn s29_fresh_wait_matrix_native(){
+        wait_matrix(&[2,3],&["STABLE","IRREGULAR"],&["JITTER","CLUSTER"]);
+    }
+
     fn timed_wait_matrix(arms:&[u32]){
+        wait_matrix(arms,&["STABLE","EVERY6"],&["BURST","SPARSE"]);
+    }
+
+    fn wait_matrix(arms:&[u32],tapes:&[&str],arrivals:&[&str]){
         for rows in [16u32,64]{
-        for tape in ["STABLE","EVERY6"]{
-        for arrival in ["BURST","SPARSE"]{
+        for &tape in tapes{
+        for &arrival in arrivals{
         for price in [80u64,200]{
         for ordered in [false,true]{
         for &arm in arms{
@@ -4680,8 +4692,21 @@ mod autonomous_pilot{
                 let tag=if ordered{j as u8}else{((j*5+3+g as u32)%rows) as u8};
                 let mut v=vec![tag,0,29];v.extend(value(tag,g));v
             }).collect::<Vec<_>>();
-            let generation=|slot:usize|if tape=="STABLE"{0}else{(slot/6) as u64};
-            let releases=(0..24u64).map(|j|if arrival=="BURST"{4+128*(j/6)}else{4+20*j}).collect::<Vec<_>>();
+            let generation=|slot:usize|match tape{
+                "STABLE"=>0,
+                "EVERY6"=>(slot/6) as u64,
+                "IRREGULAR"=>[3usize,8,14,19,22].iter().filter(|&&cut|slot>=cut).count() as u64,
+                _=>panic!("unfrozen version tape")
+            };
+            let releases=match arrival{
+                "BURST"=>(0..24u64).map(|j|4+128*(j/6)).collect::<Vec<_>>(),
+                "SPARSE"=>(0..24u64).map(|j|4+20*j).collect::<Vec<_>>(),
+                "JITTER"=>vec![7,15,48,53,80,99,111,146,151,174,208,219,236,270,273,310,328,341,374,392,407,436,455,487],
+                "CLUSTER"=>vec![11,11,11,31,31,75,75,75,75,149,149,149,170,170,238,238,238,307,307,307,360,430,430,480],
+                _=>panic!("unfrozen arrival tape")
+            };
+            assert_eq!(releases.len(),24);
+            assert!(releases.windows(2).all(|w|w[0]<=w[1])&&releases[23]<512);
             let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
             let demands=(0..24u32).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:((j*7+11)%rows) as u8,version:7+generation(j as usize),price}).collect();
             let endowment=24*price;
