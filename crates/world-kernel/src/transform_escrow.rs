@@ -4655,6 +4655,47 @@ mod autonomous_pilot{
         p.validate().expect("bounded wait absent branch");p
     }
 
+
+    // B25: reuse the actual binary readiness response, not a guessed nonce
+    // or a version oracle. Carry it through the normal paid version/source
+    // path. The timed buyer leaves its head unchanged until settlement or
+    // deadline; final write validation is still the ordinary kernel contract.
+    fn fused_offer_wait_root(rows:u32,ordered:bool)->Program{
+        let mut p=bounded_wait_table_root(rows,ordered,3);
+        let f=&mut p.functions[0];
+        let carries=|id:&str|matches!(id,"poll_version"|"check_version"|"bind_version"|
+            "source_start"|"table_status"|"table_length"|"table_prepare"|"read_query");
+        for b in &mut f.blocks{
+            let carry=carries(&b.id);
+            if carry{b.params.insert(0,Param{id:96,ty:Type::Bytes});}
+            if b.id=="read_query"{
+                b.instructions.clear();
+                b.terminator=Terminator::Jump{target:"status".into(),args:vec![93,91,90,96]};
+                continue;
+            }
+            let source=if carry{96}else if b.id=="poll_status"{2}else{u32::MAX};
+            let forward=|target:&str,args:&mut Vec<u32>|{
+                if carries(target){
+                    assert_ne!(source,u32::MAX,"unbound actual offer edge");
+                    args.insert(0,source);
+                }
+            };
+            match &mut b.terminator{
+                Terminator::Jump{target,args}=>forward(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    forward(if_true,true_args);forward(if_false,false_args);
+                },
+                Terminator::Yield{next,next_args,..}=>forward(next,next_args),
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{
+                    forward(body,body_args);forward(done,done_args);
+                },
+                Terminator::Return{..}=>{},
+                _=>panic!("unexpected fixed root terminator")
+            }
+        }
+        p.validate().expect("actual readiness response forwarded through version validation");p
+    }
+
     #[test]
     fn s29_timed_polling_native(){timed_wait_matrix(&[0]);}
 
@@ -4673,6 +4714,11 @@ mod autonomous_pilot{
     #[test]
     fn s29_fresh_wait_matrix_native(){
         wait_matrix(&[2,3],&["STABLE","IRREGULAR"],&["JITTER","CLUSTER"]);
+    }
+
+    #[test]
+    fn s29_fused_offer_matrix_native(){
+        wait_matrix(&[3,5],&["STABLE","IRREGULAR"],&["JITTER","CLUSTER"]);
     }
 
     fn timed_wait_matrix(arms:&[u32]){
@@ -4710,7 +4756,7 @@ mod autonomous_pilot{
             let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
             let demands=(0..24u32).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:((j*7+11)%rows) as u8,version:7+generation(j as usize),price}).collect();
             let endowment=24*price;
-            let p=if arm==0{timed_poll_table_root(rows,ordered)}else{bounded_wait_table_root(rows,ordered,arm)};let hash=p.content_hash().unwrap();
+            let p=if arm==0{timed_poll_table_root(rows,ordered)}else if arm==5{fused_offer_wait_root(rows,ordered)}else{bounded_wait_table_root(rows,ordered,arm)};let hash=p.content_hash().unwrap();
             let raw=p.canonical_bytes();let root_bytes=raw.len();
             let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:grant,..Config::default()};
             let mut w=if arm==0{World::with_timed_table_escrow(cfg,sources,demands,endowment,rate,releases.clone())}
@@ -4727,6 +4773,8 @@ mod autonomous_pilot{
             let mut absent_fees=0u64;let mut return_fees=0u64;let mut returns=0u64;
             let mut post_complete=0u64;let mut first=None;let mut last=None;let mut latency=0u64;
             let mut invocation_start=0usize;let mut read=false;
+            let mut offer_reads=0u64;let mut offer_read_fees=0u64;let mut source_fees=0u64;let mut version_fees=0u64;let mut output_fees=0u64;
+            let mut failure_block=String::from("none");let mut failure_pc=0usize;
             let mut wait:Option<(u64,u64,usize,bool)>=None;
             let mut cold_next=false;let mut cold_regs=0u64;let mut short_timeouts=0u64;
             let mut registrations=0u64;let mut register_fees=0u64;let mut wait_ticks=0u64;
@@ -4772,6 +4820,16 @@ mod autonomous_pilot{
                 if already_complete{post_complete+=fee;}
                 let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                // Disjoint fee attribution by actual yielded action. VM
+                // microsteps preceding the action belong to the same slice,
+                // not a claim of exact individual opcode attribution.
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key==OFFER=>{offer_read_fees+=fee;offer_reads+=1;},
+                    Some(Action::Read{key,..}) if key==TABLE_VERSION=>version_fees+=fee,
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>source_fees+=fee,
+                    Some(Action::Write{..})=>output_fees+=fee,
+                    _=>{}
+                }
                 let e=w.state.table_escrow.as_ref().unwrap();
                 assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,endowment-credit);
                 let rent=e.idle_rent.unwrap();
@@ -4786,6 +4844,9 @@ mod autonomous_pilot{
                 epoch_end[epoch]=earned;
                 if r.code==Code::Gas{assert_eq!(r.a_credited,0);gas_stop=true;failed_fee=fee;
                     failed_kind=if waiting{"wait"}else if matches!(&w.audit.last().unwrap().action,Some(Action::WaitLocal{..})){"register"}else{"production_or_poll"};
+                    if let Some(c)=&w.state.organisms[&ORGANISM_ID].vm_continuation{
+                        failure_block=c.block.clone();failure_pc=c.pc;
+                    }
                     epoch_completed[epoch]=slot;break;}
                 let h=&w.state.organisms[&ORGANISM_ID];
                 let action=&w.audit.last().unwrap().action;
@@ -4801,8 +4862,18 @@ mod autonomous_pilot{
                             assert_eq!(r.code,Code::Ok);
                             let mut offer=vec![(slot+1) as u8;16];offer.push(((slot as u32*7+11)%rows) as u8);
                             assert_eq!(r.payload,offer);
-                            if next=="poll_status"{ready+=1;assert!(!read);}
+                            if next=="poll_status"{
+                                ready+=1;assert!(!read);
+                                if arm==5{
+                                    // First actual read is the only request
+                                    // read. Its full binary feedback is then
+                                    // forwarded, never observer-injected.
+                                    assert_eq!(h.pending_feedback.as_ref().unwrap(),&r.binary_read_feedback());
+                                    read=true;
+                                }
+                            }
                             else{
+                                assert_ne!(arm,5);
                                 assert_eq!(next,"status");assert!(!read);
                                 let mut binding=vec![0];binding.extend_from_slice(&(7+generation(slot)).to_le_bytes());
                                 let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
@@ -4815,10 +4886,22 @@ mod autonomous_pilot{
                     Some(Action::Read{key,..}) if key==TABLE_VERSION=>{
                         assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
                         assert_eq!(r.payload,(7+generation(slot)).to_le_bytes());assert_eq!(r.a_credited,0);version_reads+=1;
+                        if arm==5{
+                            assert!(read);
+                            let mut offer=vec![0];offer.extend(w.state.objects[OFFER].bytes.clone());
+                            let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
+                            assert_eq!(forwarded.first(),Some(&Value::Bytes(offer)));
+                        }
                     },
                     Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
                         assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
                         assert_eq!(r.payload,table(generation(slot),false));assert_eq!(r.a_credited,0);source_reads+=1;
+                        if arm==5{
+                            assert!(read);
+                            let mut offer=vec![0];offer.extend(w.state.objects[OFFER].bytes.clone());
+                            let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
+                            assert_eq!(forwarded.first(),Some(&Value::Bytes(offer)));
+                        }
                     },
                     Some(Action::Write{key,bytes,expected_version,..})=>{
                         assert!(slot<24&&read&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
@@ -4836,7 +4919,7 @@ mod autonomous_pilot{
                         assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
                         assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());
                         // An offer may arrive between the missing poll and the request.
-                        let retain=arm==3||(arm==4&&!cold_next);
+                        let retain=matches!(arm,3|5)||(arm==4&&!cold_next);
                         let expected=if arm==1{(0,"",8)}else if arm==4&&!cold_next{(1,OFFER,16)}else{(1,OFFER,64)};
                         assert_eq!((*mode,key.as_str(),*duration),expected);
                         if arm==4&&cold_next{cold_regs+=1;cold_next=false;}
@@ -4872,7 +4955,10 @@ mod autonomous_pilot{
             assert_eq!(credit,price*slot as u64);assert!(ready>=slot as u64);
             assert_eq!(registrations,wake_ready+wake_timeout+u64::from(wait.is_some()));
             assert_eq!(wait_fees,wait_ticks+rent_paid);
-            if arm==3{assert_eq!(returns,0,"retry bound must not truncate this horizon");}
+            if matches!(arm,3|5){assert_eq!(returns,0,"retry bound must not truncate this horizon");}
+            if arm==5{assert!(offer_reads<=absent+ready+1);}
+            let attributed=offer_read_fees+source_fees+version_fees+output_fees;
+            assert!(attributed<=fees);let other_fees=fees-attributed;
             if arm==4{assert_eq!(short_timeouts,cold_regs+u64::from(cold_next));assert!(returns<=cold_regs);}
             assert!(absent_fees+return_fees+register_fees+wait_fees<=fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
@@ -4886,7 +4972,7 @@ mod autonomous_pilot{
             let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             let completed_csv=epoch_completed.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             if arms.len()>1{
-                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} cold_regs={cold_regs} short_timeouts={short_timeouts} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
+                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failure_block={failure_block} failure_pc={failure_pc} failed_fee_A={failed_fee} offer_reads={offer_reads} offer_read_fees_A={offer_read_fees} version_fees_A={version_fees} source_fees_A={source_fees} output_fees_A={output_fees} other_fees_A={other_fees} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} cold_regs={cold_regs} short_timeouts={short_timeouts} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
                     w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
             }else{
             println!("S29_TIMED_POLL rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} completed={slot} step={} gas_stop={gas_stop} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
