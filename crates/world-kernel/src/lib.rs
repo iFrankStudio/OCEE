@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use ocee_protocol_sim::{Family, ParseError, Service, ServiceOutput};
 
 mod program_host;
+mod local_wait;
 mod transform_escrow;
 pub use transform_escrow::TransformEscrow;
 mod table_escrow;
@@ -70,6 +71,8 @@ pub struct OrganismHostState {
     pub vm_continuation: Option<ocee_organism_vm::Continuation>,
     pub pending_feedback: Option<Vec<u8>>,
     pub last_return: Option<ocee_organism_vm::Value>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub local_wait: Option<local_wait::LocalWait>,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Message {
@@ -114,6 +117,8 @@ pub struct WorldState {
     pub transform_escrow:Option<TransformEscrow>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub table_escrow:Option<TableEscrow>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub(crate) local_wait_enabled:Option<bool>,
     pub mailboxes: BTreeMap<NodeId, Vec<Message>>,
     pub pending_deliveries: Vec<Message>,
     pub events: Vec<ScheduledEvent>,
@@ -371,6 +376,8 @@ pub enum Action {
     /// S43A: bind the exact received Message JSON to kernel service
     /// request/response correspondence and an actual audited RECEIVE.
     ConfirmResponseFor {actor:u64,request_id:u64,reply:Vec<u8>},
+    /// B21 active-only bounded local wait; never an isolated EXEC or driver primitive.
+    WaitLocal {actor:u64,mode:u32,key:String,duration:u32},
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -463,7 +470,7 @@ impl World {
         organisms.insert(ORGANISM_ID, OrganismHostState {
             id: ORGANISM_ID, home: NodeId::A, storage_used: 0,
             active_program_hash: None, vm_continuation: None,
-            pending_feedback: None, last_return: None,
+            pending_feedback: None, last_return: None, local_wait:None,
         });
         Self {
             state: WorldState {
@@ -476,7 +483,7 @@ impl World {
                 task_fences:BTreeMap::new(),guarded_sends:BTreeMap::new(),
                 fence_drops:vec![],last_guarded_send:BTreeMap::new(),
                 initial_root_hash:None,guarded_restarts:BTreeMap::new(),
-                version_ref_index:None,transform_escrow:None,table_escrow:None,
+                version_ref_index:None,transform_escrow:None,table_escrow:None,local_wait_enabled:None,
             },
             audit: vec![],
         }
@@ -971,7 +978,7 @@ impl World {
             Action::FenceStatusFor{actor,..} |
             Action::RestartRootFor{actor,..} |
             Action::RequestOutcomeFor{actor,..} |
-            Action::ConfirmResponseFor{actor,..} => *actor,
+            Action::ConfirmResponseFor{actor,..} | Action::WaitLocal{actor,..} => *actor,
         };
         if !self.valid_actor(actor) { return ActionResult::fail(Code::Denied); }
         // The certified raw-hash scanner examines each object key and body
@@ -1004,6 +1011,7 @@ impl World {
             self.state.version_ref_index=None;
         }
         match action {
+            Action::WaitLocal{..}=>ActionResult::fail(Code::Denied),
             Action::Observe {..} => {
                 if let Err(code) = self.spend_a_gas(1) { return ActionResult::fail(code); }
                 let a = self.state.nodes.get(&NodeId::A).expect("node A");
@@ -1217,16 +1225,7 @@ impl World {
                 let Some(obj) = self.state.objects.get(&key) else {
                     return ActionResult::fail(Code::NotFound);
                 };
-                if key != "/public/C/hello" && key != "/public/E001/job0" &&
-                    key != "/public/E001/transform" &&
-                    key != "/public/E001/compose" &&
-                    // S33 development fixture, explicit read-only public ACL.
-                    key != "/public/E001/compose-depth" &&
-                    // S35 explicit third public label, READ only.
-                    key != "/public/E001/compose-counterexample" &&
-                    key != "/public/E001/boundary-witness" &&
-                    key != "/public/E001/semantic-witness" &&
-                    key != "/public/E001/semantic-audit" &&
+                if !local_wait::public_read_key(&key) &&
                     (obj.owner != actor || !key.starts_with("/self/")) {
                     return ActionResult::fail(Code::Denied);
                 }
@@ -1562,6 +1561,19 @@ impl World {
 
     /// Externally driven P1 action or explicit driver NOOP.
     pub fn tick(&mut self, action: Option<Action>) -> ActionResult {
+        // Waiting actors cannot be advanced by a free driver tick. The sole
+        // exception is a staged, authorized root replacement intervention.
+        if self.state.organisms.values().any(|h|h.local_wait.is_some()) {
+            if !matches!(&action,Some(Action::Write{actor,key,..}) if key=="/self/active" && self.state.organisms.get(actor).is_some_and(|h|h.local_wait.is_some())) {
+                return ActionResult::fail(Code::Denied);
+            }
+            let mut staged=self.clone();
+            let r=staged.tick_mode(action,None);
+            if r.code==Code::Ok && !staged.state.organisms.values().any(|h|h.local_wait.is_some()) {
+                *self=staged;return r;
+            }
+            return ActionResult::fail(if r.code==Code::Ok{Code::Denied}else{r.code});
+        }
         self.tick_mode(action,None)
     }
 
@@ -1584,11 +1596,17 @@ impl World {
             self.publish_compose_task();
         }
         self.process_service_inbox(); // deterministic service phase, before VM intent
-        let (action, vm_used, no_action_code, binary_read) = if let Some(actor)=organism {
+        let waiting=organism.filter(|actor|self.state.organisms.get(actor).is_some_and(|h|h.local_wait.is_some()));
+        let wait_result=waiting.map(|actor|self.advance_local_wait(actor,k));
+        let (action, vm_used, no_action_code, binary_read) = if waiting.is_some(){
+            (None,0,Code::Ok,false)
+        } else if let Some(actor)=organism {
             let state=self.prepare_organism_action(actor);
             (state.action,state.gas_used,state.status,state.binary_read)
         } else {(input,0,Code::Ok,false)};
         let mut result = match action.clone() {
+            None if wait_result.is_some()=>wait_result.unwrap(),
+            Some(Action::WaitLocal{actor,mode,key,duration}) if organism==Some(actor)=>self.register_local_wait(actor,mode,key,duration,k),
             Some(a) => self.apply_action(a),
             None if no_action_code==Code::Ok => ActionResult::ok(vec![],0,0),
             None => ActionResult::fail(no_action_code),
@@ -1635,7 +1653,8 @@ impl World {
                             feedback.extend_from_slice(format!(",\"f\":{total}}}").as_bytes());
                         }
                     }
-                    host.pending_feedback=Some(feedback);
+                    // A successful wait registration defers its sole feedback until wake.
+                    if host.local_wait.is_none(){host.pending_feedback=Some(feedback);}
                     // Opt-in storage representation only: resume enters the
                     // next block from forwarded values + feedback, not the
                     // old register map. Never prune an exhausted slice.

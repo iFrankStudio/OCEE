@@ -1,0 +1,23 @@
+name: S29 B21a Bounded Local Wait Contract
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/world-kernel/src/local_wait.rs'
+      - '.github/workflows/s29-local-wait.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ocee-b21a-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_local_wait_contract_native -- --show-output
+      - run: cargo test -p ocee-world-kernel table_escrow::tests -- --show-output
+      - run: cargo check --workspace --tests

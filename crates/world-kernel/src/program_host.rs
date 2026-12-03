@@ -64,6 +64,7 @@ pub(crate) fn after_write(state:&mut WorldState, actor:u64, active:Option<String
             organism.vm_continuation=None;
             organism.pending_feedback=None;
             organism.last_return=None;
+            organism.local_wait=None;
         }
     }
 }
@@ -167,6 +168,9 @@ fn into_action(actor:u64,call:WorldCall,args:&[Value])->Result<Action,Code> {
         WorldCall::Observe if args.is_empty() => Action::Observe{actor},
         WorldCall::Read|WorldCall::ReadBinary if args.len()==1 => Action::Read{
             actor,key:utf8(&args[0])?
+        },
+        WorldCall::WaitLocal if args.len()==3 => Action::WaitLocal{
+            actor,mode:as_num(&args[0])?,key:utf8(&args[1])?,duration:as_num(&args[2])?
         },
         WorldCall::Write if args.len()==3 => {
             let version=as_num(&args[2])?;

@@ -32,7 +32,7 @@ pub struct TableEscrow{
 pub(crate) struct IdleRent{
     pub rate:u64,pub remainder:u64,pub paid_a:u64,
 }
-const RENT_DENOMINATOR:u64=1024*128;
+pub(super) const RENT_DENOMINATOR:u64=1024*128;
 fn key(d:&TableDemand)->String{
     format!("/self/artifact-result/{}",d.nonce.iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join(""))
 }
@@ -117,17 +117,9 @@ impl World{
         }
     }
     pub(super) fn charge_table_idle_residency(&mut self)->ActionResult{
-        use ocee_organism_vm::Value;
         let Some(rent)=self.state.table_escrow.as_ref().and_then(|e|e.idle_rent) else{return ActionResult::fail(Code::BadRequest);};
         if !matches!(rent.rate,64|128)||rent.remainder>=RENT_DENOMINATOR{return ActionResult::fail(Code::BadRequest);}
-        let h=&self.state.organisms[&ORGANISM_ID];
-        let size=|v:&Value|->u64{match v{Value::Bool(_)=>1,Value::U32(_)=>4,Value::Bytes(b)=>b.len() as u64}};
-        let mut payload=h.pending_feedback.as_ref().map_or(0,|b|b.len() as u64);
-        if let Some(c)=&h.vm_continuation{
-            payload+=c.registers.values().map(&size).sum::<u64>();
-            if let Some(a)=&c.awaiting{payload+=a.forwarded.iter().map(&size).sum::<u64>();}
-        }
-        if let Some(v)=&h.last_return{payload+=size(v);}
+        let payload=super::local_wait::logical_payload(&self.state.organisms[&ORGANISM_ID]);
         let Some(units)=payload.checked_mul(rent.rate).and_then(|v|v.checked_add(rent.remainder)) else{return ActionResult::fail(Code::Quota);};
         let fee=units/RENT_DENOMINATOR;
         let Some(paid)=rent.paid_a.checked_add(fee) else{return ActionResult::fail(Code::Quota);};
