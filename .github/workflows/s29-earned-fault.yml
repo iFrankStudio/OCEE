@@ -1,0 +1,17 @@
+name: S29 B32d Paid Tool Revision Fault Challenge
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-earned-fault.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_earned_revision_fault_native -- --show-output
