@@ -1617,3 +1617,8 @@
 ### 2026-12-04 — B33a 非生成式验证验收与 B33b 付费承诺观察
 - [B33a CI #47148171115](https://github.com/iFrankStudio/OCEE/actions/runs/47148171115) @2f62579，原生1/1 (0.05s)，4精确复演；[证据](./experiments/E001/evidence/B33a-commitment-boundary-native.txt)。正确工具两tag均正确、29A；错误固定首行工具13A，tag0碰巧正确/tag7失败。Bool验证器25A，独立买方正确才付300A，错误零支付。承诺由宿主传入，非自主控制。
 - [B33b协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：新增显式启用的有限FIFO表买方付费观察 `/sys/table-commitment`，只返回当前未结算任务nonce16+source version8+offer index8+收据摘要32；费用1..128A，测试8A。核对公开对象、版本、账本、期限与未结算状态；无产物字节、未来报价、候选查询、赠资或结算规则改变，旧模式默认不启用。两版本真实读取/结算、重复读、结束收费NotFound、旧模式不收费及精确复演测试。尚属宿主驱动契约验收，未实现自主控制器，公开源直接求解仍是必要对照。[CI #47148860622](https://github.com/iFrankStudio/OCEE/actions/runs/47148860622) @f312d09 运行中。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33b 付费承诺验收与 B33c 自主生产控制器
+- [B33b CI #47148860622](https://github.com/iFrankStudio/OCEE/actions/runs/47148860622) @f312d09 原生1/1 (0.01s)，B33a回归1/1 (0.06s)；[证据](./experiments/E001/evidence/B33b-table-commitment-native.txt)。真实两版本7/8承诺读取各8A，独立正确收据各100A，旧模式未启用不收费、重复读、终止收费NotFound及精确复演/账本均通过。
+- [B33c协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：两代16行源、6任务、首1000A后300A，四模式直接查找/正确工具/错误工具停机/错误后直接查找。VM真实读取offer、承诺、版本、源，核对nonce/index/version，检查候选收据哈希后普通写入及正额反馈，安装后无宿主动作注入；118tick启动，128后仅依靠收入，保留Gas截尾、完整成本与复演。直接查找为预设对照及预设恢复路径，不是学习或工具必要性证明。[CI #47150703392](https://github.com/iFrankStudio/OCEE/actions/runs/47150703392) @593b572 运行中，含B33b回归。G0 GO/G1,G2 NO-GO。
