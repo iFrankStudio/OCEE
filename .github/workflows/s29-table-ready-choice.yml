@@ -1,0 +1,20 @@
+name: S29 B30a Ready Task Choice Contract
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-table-ready-choice.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_table_ready_choice_contract_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_timed_table_contract_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_table_carry_contract_native -- --show-output
+      - run: cargo check --workspace --tests

@@ -24,6 +24,10 @@ pub struct TableEscrow{
     /// Private buyer arrival schedule, never exposed as a VM observation.
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub(crate) release_steps:Option<Vec<u64>>,
+    /// Opt-in two currently due, same-source-version offers. Legacy
+    /// FIFO state/serialization remains unchanged when absent.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    ready_choice:Option<bool>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 // A narrow diagnostic tariff on externally unscheduled ticks only.
@@ -48,6 +52,20 @@ fn valid_source(s:&TableSource)->bool{
     let mut seen=BTreeSet::new();
     s.bytes.chunks_exact(32).all(|r|r[1]==0&&r[2]==29&&(r[0] as usize)<n&&seen.insert(r[0]))
 }
+// Only the earliest unresolved version can be served. Bound the menu
+// to two due unsettled offers, in original order. No price-dependent
+// sorting, future release, or later-generation bypass by the host.
+fn ready_indices(e:&TableEscrow,step:u64)->Vec<usize>{
+    if step>=512{return vec![];}
+    let Some(times)=&e.release_steps else{return vec![];};
+    let unpaid=|d:&TableDemand|!e.receipts.iter().any(|r|r.key==key(d));
+    let Some(first)=e.demands.iter().position(unpaid) else{return vec![];};
+    let version=e.demands[first].version;
+    e.demands.iter().enumerate().skip(first)
+        .take_while(|(_,d)|d.version==version)
+        .filter(|(i,d)|unpaid(d)&&times.get(*i).is_some_and(|&due|step>=due))
+        .take(2).map(|(i,_)|i).collect()
+}
 impl World{
     /// Explicit buyer precommitment; one epoch only, no new grants or
     /// earned-balance persistence guaranteed across epochs by this contract.
@@ -65,7 +83,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,ready_choice:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -104,9 +122,62 @@ impl World{
         w.state.objects.remove(OFFER);w.state.objects.remove(SOURCE);
         w.state.version_ref_index=None;Ok(w)
     }
+    /// Development-only choice contract. Same finite timed buyer and
+    /// rent, no new resource grant or reward. Choice is expressed by an
+    /// ordinary validated output write, not a free host selection.
+    pub fn with_choice_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,
+        endowment:u64,release_steps:Vec<u64>)->Result<Self,Code>{
+        let mut w=Self::with_local_wait_table_escrow(config,sources,demands,endowment,release_steps)?;
+        w.state.table_escrow.as_mut().unwrap().ready_choice=Some(true);Ok(w)
+    }
+    /// Paid current menu, not a reservation: [version u64 LE, count u8,
+    /// (nonce[16],tag u8,price u16 LE)*count]. Fee 2A even on empty/stale
+    /// read, no information on unreleased offers.
+    pub(super) fn read_table_ready_menu(&mut self,actor:u64)->ActionResult{
+        if self.state.table_escrow.as_ref().and_then(|e|e.ready_choice)!=Some(true){
+            return ActionResult::fail(Code::NotFound);
+        }
+        if actor!=ORGANISM_ID{return ActionResult::fail(Code::Denied);}
+        if let Err(code)=self.spend_a_gas(2){return ActionResult::fail(code);}
+        let payload=(||{
+            let e=self.state.table_escrow.as_ref()?;
+            let indices=ready_indices(e,self.state.step);
+            let first=*indices.first()?;
+            let d=e.demands.get(first)?;
+            let o=self.state.objects.get(OFFER)?;
+            let s=self.state.objects.get(SOURCE)?;
+            let bound=e.sources.iter().find(|x|x.version==d.version)?;
+            if o.owner!=0||o.version!=first as u64||o.bytes!=offer(d)||
+                s.owner!=0||s.version!=d.version||s.bytes!=bound.bytes{return None;}
+            let spent=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price))?;
+            if e.initial_a.checked_sub(spent)!=Some(e.remaining_a){return None;}
+            let mut bytes=d.version.to_le_bytes().to_vec();
+            bytes.push(indices.len() as u8);
+            for j in indices{
+                let d=e.demands.get(j)?;
+                if d.price==0||d.price>e.remaining_a{return None;}
+                bytes.extend_from_slice(&offer(d));
+                bytes.extend_from_slice(&u16::try_from(d.price).ok()?.to_le_bytes());
+            }
+            Some(bytes)
+        })();
+        match payload{
+            Some(bytes)=>ActionResult::ok(bytes,2,0),
+            None=>ActionResult{gas_charged:2,..ActionResult::fail(Code::NotFound)}
+        }
+    }
     pub(super) fn publish_due_table_demand(&mut self,step:u64){
         let Some(e)=self.state.table_escrow.as_ref() else{return;};
         let Some(times)=&e.release_steps else{return;};
+        if e.ready_choice==Some(true){
+            let next=ready_indices(e,step).first().copied();
+            if let Some(index)=next{
+                if !self.state.objects.get(OFFER).is_some_and(|o|o.owner==0&&o.version==index as u64){
+                    self.publish_table_demand(index);
+                }
+            }else if self.state.objects.remove(OFFER).is_some(){self.state.version_ref_index=None;}
+            return;
+        }
         let index=e.receipts.len();
         if step>=512||index>=e.demands.len(){
             if self.state.objects.remove(OFFER).is_some(){self.state.version_ref_index=None;}
@@ -139,7 +210,14 @@ impl World{
         let Some(e)=self.state.table_escrow.as_ref() else{return 0;};
         let horizon=if e.earned_a.is_some(){4}else{1};
         if step>=self.state.config.epoch_length*horizon{return 0;}
-        let index=e.receipts.len();let Some(d)=e.demands.get(index) else{return 0;};
+        let (index,head)=if e.ready_choice==Some(true){
+            let indices=ready_indices(e,step);
+            let Some(head)=indices.first().copied() else{return 0;};
+            let Some(index)=indices.into_iter().find(|&j|key(&e.demands[j])==k) else{return 0;};
+            (index,head)
+        }else{(e.receipts.len(),e.receipts.len())};
+        let Some(d)=e.demands.get(index) else{return 0;};
+        let Some(head_demand)=e.demands.get(head) else{return 0;};
         if e.release_steps.as_ref().is_some_and(|times|!times.get(index).is_some_and(|&due|step>=due)){return 0;}
         if d.price==0||k!=key(d)||e.receipts.iter().any(|r|r.key==k){return 0;}
         let Some(spent)=e.receipts.iter().try_fold(0u64,|sum,r|sum.checked_add(r.price)) else{return 0;};
@@ -149,7 +227,7 @@ impl World{
         let Some(source)=self.state.objects.get(SOURCE) else{return 0;};
         let Some(bound)=e.sources.iter().find(|s|s.version==d.version) else{return 0;};
         let Some(out)=self.state.objects.get(k) else{return 0;};
-        if o.owner!=0||o.version!=index as u64||o.bytes!=offer(d)||
+        if o.owner!=0||o.version!=head as u64||o.bytes!=offer(head_demand)||
             source.owner!=0||source.version!=d.version||source.bytes!=bound.bytes||
             out.owner!=actor||out.version!=0||expected(d,&source.bytes).as_ref()!=Some(&out.bytes){return 0;}
         let price=d.price;let version=d.version;
@@ -187,6 +265,80 @@ mod tests{
         Action::Write{actor:ORGANISM_ID,key:k,bytes,expected_version}
     }
 
+
+    #[test]
+    fn s29_table_ready_choice_contract_native(){
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:150,..Config::default()};
+        let sources=vec![source(7,0),source(8,13)];
+        let demands=vec![
+            TableDemand{nonce:[1;16],tag:3,version:7,price:80},
+            TableDemand{nonce:[2;16],tag:4,version:7,price:240},
+            TableDemand{nonce:[3;16],tag:5,version:7,price:160},
+            TableDemand{nonce:[4;16],tag:6,version:8,price:240},
+            TableDemand{nonce:[5;16],tag:7,version:8,price:80}];
+        let make=|gas|World::with_choice_table_escrow(
+            Config{a_gas_per_epoch:gas,..cfg.clone()},sources.clone(),demands.clone(),800,vec![4,4,4,4,500]).unwrap();
+        let menu=||Action::Read{actor:ORGANISM_ID,key:"/sys/table-ready-menu".into()};
+        let result=|j:usize|write(key(&demands[j]),expected(&demands[j],&sources[usize::from(j>=3)].bytes).unwrap(),None);
+        let payload=|indices:&[usize]|{
+            let mut b=demands[indices[0]].version.to_le_bytes().to_vec();b.push(indices.len() as u8);
+            for &j in indices{b.extend_from_slice(&offer(&demands[j]));b.extend_from_slice(&(demands[j].price as u16).to_le_bytes());}
+            b
+        };
+        let mut w=make(150);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let mut quota=150u64;let mut earned=0u64;let mut expired=0u64;let mut credit=0u64;let mut fees=0u64;
+        for step in 0..=512{
+            assert_eq!(w.state.step,step);
+            let action=match step{
+                1|4|6|8|10|12|127|128|499|500|512=>Some(menu()),
+                5=>Some(result(1)),7=>Some(result(2)),9=>Some(result(0)),11=>Some(result(3)),
+                _=>None
+            };
+            let r=w.tick(action.clone());assert_eq!(r,replay.tick(action));
+            if step==128{expired=quota;quota=0;}
+            let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+            let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+            let e=w.state.table_escrow.as_ref().unwrap();
+            assert_eq!(e.remaining_a,800-credit);assert_eq!(e.earned_a,Some(earned));
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+            assert_eq!(150+credit,fees+expired+quota+earned);
+            match step{
+                1|12|127|128|499|512=>{assert_eq!(r.code,Code::NotFound);assert_eq!(r.gas_charged,2);},
+                4|6|8|10|500=>{
+                    let ix:&[usize]=match step{4=>&[0,1],6=>&[0,2],8=>&[0],10=>&[3],_=>&[4]};
+                    assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,payload(ix));assert_eq!(r.gas_charged,2);
+                    assert_eq!(w.state.objects[OFFER].version,ix[0] as u64);
+                },
+                5|7|9|11=>{
+                    let j=match step{5=>1,7=>2,9=>0,_=>3};
+                    assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,demands[j].price);
+                    assert!(!w.state.objects.contains_key(OFFER));
+                },
+                _=>assert_eq!(r.a_credited,0)
+            }
+        }
+        assert_eq!(credit,720);assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,80);
+        let late=w.tick(Some(result(4)));assert_eq!(late,replay.tick(Some(result(4))));assert_eq!(late.a_credited,0);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        // No payment for a third candidate outside the bounded menu, a
+        // later version, a premature release, or an already settled nonce.
+        for j in [2usize,3,4]{
+            let mut w=make(150);while w.state.step<4{w.tick(None);}
+            let r=w.tick(Some(result(j)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,800);
+        }
+        let mut dup=make(150);while dup.state.step<4{dup.tick(None);}
+        assert_eq!(dup.tick(Some(result(1))).a_credited,240);
+        let r=dup.tick(Some(result(1)));assert_eq!(r.code,Code::Conflict);assert_eq!(r.a_credited,0);
+        let mut poor=make(1);while poor.state.step<4{poor.tick(None);}
+        let before=poor.state.nodes[&NodeId::A].gas_available;
+        let r=poor.tick(Some(menu()));assert_eq!(r.code,Code::Gas);assert_eq!(r.gas_charged,0);
+        assert_eq!(poor.state.nodes[&NodeId::A].gas_available,before);
+        let mut legacy=World::with_local_wait_table_escrow(cfg,sources,demands,800,vec![4,4,4,4,500]).unwrap();
+        while legacy.state.step<4{legacy.tick(None);}
+        let r=legacy.tick(Some(menu()));assert_eq!(r.code,Code::NotFound);assert_eq!(r.gas_charged,0);
+        println!("B30a table ready choice: credit={credit} fees={fees} expired={expired} earned={earned} non-FIFO=1,2,0,3 replay=true");
+    }
 
     #[test]
     fn s29_timed_table_contract_native(){

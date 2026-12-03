@@ -1021,6 +1021,9 @@ impl World {
                 ActionResult::ok(view, 1, 0)
             }
             Action::Read {key,..} => {
+                if key=="/sys/table-ready-menu"{
+                    return self.read_table_ready_menu(actor);
+                }
                 if let Some(suffix)=key.strip_prefix("/sys/transform-summary/") {
                     return self.read_transform_summary(actor,suffix);
                 }
