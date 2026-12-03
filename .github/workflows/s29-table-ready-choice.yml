@@ -1,9 +1,5 @@
 name: S29 B30a Ready Task Choice Contract
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-table-ready-choice.yml'
   workflow_dispatch:
 permissions:
   contents: read

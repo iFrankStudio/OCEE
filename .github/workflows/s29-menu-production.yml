@@ -1,0 +1,27 @@
+name: S29 B30b Paid Ready Choice Production
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-menu-production.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frozen 48 matched task selection trajectories
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p ocee-world-kernel s29_ready_choice_production_native -- --show-output 2>&1 | tee "$RUNNER_TEMP/b30b.log"
+      - name: Publish native report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b30b-native-log
+          path: ${{ runner.temp }}/b30b.log
