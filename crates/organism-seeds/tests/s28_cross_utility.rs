@@ -107,6 +107,7 @@ fn verify_remote(w:&World,family:Family){
                 Some(Action::IndexVersionRefs{..})=>"INDEX VERSION REFS".into(),
                 Some(Action::ReclaimIndexedVersion{program_hash,..})=>format!("RECLAIM INDEXED {program_hash}"),
                 Some(Action::ReclaimVersion{program_hash,..})=>format!("RECLAIM {program_hash}"),
+                Some(Action::WaitLocal{mode,key,duration,..})=>format!("WAIT LOCAL mode={mode} key={key} duration={duration}"),
                 None=>"VM-only".into(),
             };
             format!("step={} {action} code={:?} vm_gas={}",

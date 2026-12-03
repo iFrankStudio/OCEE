@@ -1580,6 +1580,10 @@ impl World {
     /// P2: execute the active organism program; it may yield at most one action
     /// and only the world kernel actually commits that action.
     pub fn tick_autonomous(&mut self, actor:u64) -> ActionResult {
+        // An invalid/other actor cannot advance a registered wait without its debit.
+        if self.state.organisms.values().any(|h|h.local_wait.is_some() && h.id!=actor){
+            return ActionResult::fail(Code::Denied);
+        }
         self.tick_mode(None,Some(actor))
     }
 

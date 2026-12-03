@@ -18,6 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_local_wait_contract_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_local_wait_ -- --show-output
       - run: cargo test -p ocee-world-kernel table_escrow::tests -- --show-output
       - run: cargo check --workspace --tests
+      - run: cargo test -p ocee-world-kernel s29_timed_polling_native -- --show-output

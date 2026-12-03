@@ -139,6 +139,7 @@ mod tests{
             let h=&w.state.organisms[&ORGANISM_ID];
             assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());
             let before=w.snapshot_json();assert_eq!(w.tick(None).code,Code::Denied);assert_eq!(before,w.snapshot_json());
+            assert_eq!(w.tick_autonomous(ORGANISM_ID+1).code,Code::Denied);assert_eq!(before,w.snapshot_json());
             let mut fees=setup+registered.vm_gas_charged+2;
             let mut remainder=0;
             while w.state.step<=wake{
@@ -200,5 +201,59 @@ mod tests{
         assert_eq!(w.snapshot_json(),replay.snapshot_json());
         let h=&w.state.organisms[&ORGANISM_ID];assert!(h.local_wait.is_none()&&h.vm_continuation.is_none()&&h.pending_feedback.is_none());
         println!("B21a active wait: ready/timeout/expiry priority, registration and wait refusal, shared ACL, isolated/driver denial, cancellation and exact replay");
+    }
+
+    #[test]
+    fn s29_local_wait_stale_ready_native(){
+        // An actual first settlement funds the later request after startup
+        // expiry. The second offer becomes ready at 511 and expires at 512
+        // before the resumed VM can read it. No injected balance or object.
+        let source=TableSource{version:7,bytes:(0..16u8).flat_map(|tag|{
+            let mut v=vec![tag,0,29];v.extend(0..29u8);v
+        }).collect()};
+        let demands=vec![
+            TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+            TableDemand{nonce:[2;16],tag:4,version:7,price:100}];
+        let mut w=World::with_local_wait_table_escrow(
+            Config{epoch_length:128,a_gas_per_epoch:1500,..Config::default()},
+            vec![source],demands,200,vec![0,511]).unwrap();
+        let mut p=program(1,OFFER,1);
+        let blocks=&mut p.functions[0].blocks;
+        blocks[1].instructions=vec![Instruction{id:5,op:Op::ConstBytes{
+            hex:OFFER.as_bytes().iter().map(|b|format!("{b:02x}")).collect::<Vec<_>>().join("")}}];
+        blocks[1].terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![5],
+            next:"read_done".into(),next_args:vec![]};
+        blocks.push(Block{id:"read_done".into(),params:vec![Param{id:6,ty:Type::Bytes}],
+            instructions:vec![],terminator:Terminator::Return{value:6}});
+        install(&mut w,&p);
+        let mut bytes=vec![1;16];bytes.extend(0..29u8);
+        let r=w.tick(Some(Action::Write{actor:ORGANISM_ID,
+            key:format!("/self/artifact-result/{}","01".repeat(16)),
+            expected_version:None,bytes}));
+        assert_eq!(r.a_credited,100);
+        while w.state.step<510{assert_eq!(w.tick(None).code,Code::Ok);}
+        assert_eq!(w.state.nodes[&NodeId::A].gas_available,100);
+        assert!(!w.state.objects.contains_key(OFFER));
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let r=step(&mut w,&mut replay);
+        assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);
+        let r=step(&mut w,&mut replay);
+        assert_eq!(r.payload,vec![1]);assert_eq!(r.vm_gas_charged,0);
+        assert!(w.state.objects.contains_key(OFFER));
+        assert_eq!(w.state.step,512);
+        let r=step(&mut w,&mut replay);
+        assert_eq!(r.code,Code::NotFound);
+        assert!(!w.state.objects.contains_key(OFFER));
+        assert_eq!(r.a_credited,0);
+        assert!(matches!(&w.audit.last().unwrap().action,Some(Action::Read{key,..}) if key==OFFER));
+        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,100);
+        println!("B21a stale readiness: paid earlier settlement, actual Ready at511, ordinary Read NotFound at512, exact replay");
+        // Feature disabled on a legacy timed world: real VM yield is denied.
+        let mut legacy=world(1500,10);
+        legacy.state.local_wait_enabled=None;
+        install(&mut legacy,&p);
+        let r=legacy.tick_autonomous(ORGANISM_ID);
+        assert_eq!(r.code,Code::Denied);assert_eq!(r.gas_charged,0);
+        assert!(legacy.state.organisms[&ORGANISM_ID].local_wait.is_none());
     }
 }
