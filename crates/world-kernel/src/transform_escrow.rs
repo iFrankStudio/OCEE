@@ -5506,6 +5506,198 @@ mod autonomous_pilot{
     }
 
     #[test]
+    fn s29_earned_revision_rollback_native(){
+        // Same old executable in all four arms. Register 6 holds a deliberately
+        // stale digest from the first validation sample, not a learned feature.
+        let size=64usize;
+        let sample=|j:usize| (0..size).map(|k|((k*7+j*3+k/10)%10) as u8).collect::<Vec<_>>();
+        let stale=Sha256::digest(sample(1)).to_vec();
+        assert_ne!(stale,Sha256::digest(sample(2)).to_vec());
+        let mut old=earned_digest_tool(false);
+        old.functions[0].blocks[0].instructions.insert(3,Instruction{id:6,op:literal(&stale)});
+        old.validate().unwrap();
+        for faulty in [false,true]{
+        let replacement=if faulty{Op::Slice(6,3,4)}else{Op::Slice(2,3,4)};
+        let mut new=old.clone();
+        new.functions[0].blocks[0].instructions.iter_mut().find(|i|i.id==5).unwrap().op=replacement.clone();
+        new.validate().unwrap();
+        let old_hash=old.content_hash().unwrap();let new_hash=new.content_hash().unwrap();
+        let old_key=format!("/self/versions/{old_hash}");let new_key=format!("/self/versions/{new_hash}");
+        const REG:&str="/self/tools/production-digest";
+        // Independent isolated execution preflight: the same actual candidate
+        // is correct on sample 1 and either correct or stale on sample 2.
+        let mut pre=World::with_bounded_transform_sequence(Config{seed:129,a_gas_per_epoch:12000,..Config::default()},
+            vec![(TransformTask{task_id:"p".into(),examples:vec![],held_out_input:sample(1)},300),
+                (TransformTask{task_id:"q".into(),examples:vec![],held_out_input:sample(2)},300)],600,Some(24)).unwrap();
+        assert_eq!(pre.tick(Some(Action::Write{actor:ORGANISM_ID,key:new_key.clone(),bytes:new.canonical_bytes(),expected_version:None})).code,Code::Ok);
+        for j in [1usize,2]{
+            let input=sample(j);
+            let res=pre.tick(Some(Action::Exec{actor:ORGANISM_ID,program_hash:new_hash.clone(),input:input.clone()}));
+            assert_eq!(res.code,Code::Ok);
+            let expected=if faulty{stale.clone()}else{Sha256::digest(&input).to_vec()};
+            assert_eq!(serde_json::from_slice::<Value>(&res.payload).unwrap(),Value::Bytes(expected));
+        }
+        for recovery in [false,true]{
+            // Both arms always verify; only the rollback gate differs.
+            let revise=true;let efficient_genesis=false;
+            let (initial,initial_hash,initial_key)=if efficient_genesis{(&new,&new_hash,&new_key)}else{(&old,&old_hash,&old_key)};
+            let mut p=earned_revision_reuse_root(initial_hash,revise);
+            let b=p.functions[0].blocks.iter_mut().find(|b|b.id=="rewrite_tool").unwrap();
+            b.instructions.iter_mut().find(|i|i.id==17).unwrap().op=literal(&serde_json::to_vec(&replacement).unwrap());
+            p.validate().unwrap();
+            // On a real observed mismatch, optionally execute the retained old
+            // immutable tool on the same input, verify, CAS registry1->2, then
+            // emit the repaired task and carry the restored hash into the loop.
+            let i=|id,op|Instruction{id,op};
+            let bs=&mut p.functions[0].blocks;
+            let b=bs.iter_mut().find(|b|b.id=="reuse_verify_digest").unwrap();
+            if let Terminator::Branch{if_false,false_args,..}=&mut b.terminator{
+                *if_false="rollback_gate".into();*false_args=vec![99,81,82];
+            }else{panic!("expected verification branch");}
+            let hp=Param{id:99,ty:Type::Bytes};let tp=Param{id:81,ty:Type::Bytes};
+            let ip=Param{id:82,ty:Type::Bytes};let dp=Param{id:83,ty:Type::Bytes};
+            let fb=Param{id:2,ty:Type::Bytes};
+            let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+            let branch=|yes:&str,args:Vec<u32>|Terminator::Branch{condition:13,if_true:yes.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+            bs.extend([
+                Block{id:"rollback_gate".into(),params:vec![hp.clone(),tp.clone(),ip.clone()],instructions:vec![i(10,Op::ConstBool(recovery))],
+                    terminator:Terminator::Branch{condition:10,if_true:"rollback_exec".into(),true_args:vec![81,82],if_false:"failed".into(),false_args:vec![]}},
+                Block{id:"rollback_exec".into(),params:vec![tp.clone(),ip.clone()],instructions:vec![i(99,literal(old_hash.as_bytes()))],
+                    terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![99,82],next:"rollback_exec_ok".into(),next_args:vec![99,81,82]}},
+                Block{id:"rollback_exec_ok".into(),params:vec![hp.clone(),tp.clone(),ip.clone(),fb.clone()],instructions:ok(),
+                    terminator:branch("rollback_verify",vec![99,81,82,2])},
+                Block{id:"rollback_verify".into(),params:vec![hp.clone(),tp.clone(),ip.clone(),fb.clone()],instructions:vec![
+                    i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),i(83,Op::JsonFieldBytes(11,12)),
+                    i(14,Op::Sha256(82)),i(13,Op::EqBytes(83,14))],
+                    terminator:branch("rollback_cas",vec![99,81,82,83])},
+                Block{id:"rollback_cas".into(),params:vec![hp.clone(),tp.clone(),ip.clone(),dp.clone()],
+                    instructions:vec![i(10,literal(REG.as_bytes())),i(11,Op::ConstU32(1))],
+                    terminator:Terminator::Yield{call:WorldCall::Write,args:vec![10,99,11],next:"rollback_cas_ok".into(),next_args:vec![99,81,82,83]}},
+                Block{id:"rollback_cas_ok".into(),params:vec![hp,tp,ip,dp,fb],instructions:ok(),
+                    terminator:branch("reuse_second_emit",vec![99,81,82,83])}
+            ]);
+            p.validate().expect("paid rollback graph");
+            let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+            let tasks=(0..24usize).map(|j|{
+                let input=if j==0{vec![44,7,2]}else{(0..size).map(|k|((k*7+j*3+k/10)%10) as u8).collect()};
+                (TransformTask{task_id:((b'a'+j as u8) as char).to_string(),examples:vec![],held_out_input:input},
+                    if j==0{1000u64}else{300})
+            }).collect::<Vec<_>>();
+            let endowment=7900u64;assert_eq!(tasks.iter().map(|x|x.1).sum::<u64>(),endowment);
+            let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
+            let mut w=World::with_bounded_transform_sequence(cfg,tasks.clone(),endowment,Some(24)).unwrap();
+            w.state.transform_escrow.as_mut().unwrap().earned_a=Some(0);
+            for (key,bytes) in [(initial_key.clone(),initial.canonical_bytes()),(REG.into(),initial_hash.as_bytes().to_vec()),
+                (format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|a|a.result.gas_charged+a.result.vm_gas_charged).sum::<u64>();
+            w.schedule_event(ScheduledEvent{due_step:16,priority:0,sequence_no:0,
+                kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:256}});
+            w.schedule_event(ScheduledEvent{due_step:32,priority:0,sequence_no:1,
+                kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:0}});
+            while w.state.step<30{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut quota=256u64;let mut earned=0u64;let mut fees=0u64;let mut expired=0u64;let mut credit=0u64;
+            let mut gas_stop=false;let mut paid=0usize;let mut execs=0usize;let mut installed=false;let mut adopted=false;let mut registry_reads=0usize;
+            let mut exec_fees=0u64;let mut edit_fees=0u64;let mut at32=0u64;let mut fail_block=String::from("none");
+            let mut first_mismatch=None;let mut rollback_at=None;let mut fallback_execs=0usize;let mut wrong_writes=0usize;
+            let mut prefix_fees=vec![];let mut prefix_earned=vec![];let mut prefix_steps=vec![];
+            while w.state.step<160{
+                let k=w.state.step;if k==32{expired=quota;quota=0;at32=earned;}
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                let e=w.state.transform_escrow.as_ref().unwrap();
+                assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,endowment-credit);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                assert_eq!(256+credit,fees+expired+quota+earned);
+                if k>=32{assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch,0);assert_eq!(quota,0);}
+                let action=&w.audit.last().unwrap().action;
+                if matches!(action,Some(Action::Read{key,..}) if key==&old_key)||
+                    matches!(action,Some(Action::Write{key,..}) if key==&new_key||key==REG){edit_fees+=fee;}
+                if r.code==Code::Gas{
+                    gas_stop=true;assert_eq!(r.a_credited,0);
+                    if let Some(c)=&w.state.organisms[&ORGANISM_ID].vm_continuation{fail_block=c.block.clone();}
+                    break;
+                }
+                assert_eq!(r.code,Code::Ok);
+                match action{
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==&new_key=>{
+                        assert!(revise&&paid==1&&k>=32&&!installed);assert_eq!(bytes,&new.canonical_bytes());assert_eq!(*expected_version,None);installed=true;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==REG=>{
+                        if !adopted{
+                            assert!(revise&&installed&&execs==1);assert_eq!(bytes,new_hash.as_bytes());assert_eq!(*expected_version,Some(0));adopted=true;
+                        }else{
+                            assert!(faulty&&recovery&&first_mismatch.is_some()&&fallback_execs==1&&paid==2);
+                            assert_eq!(bytes,old_hash.as_bytes());assert_eq!(*expected_version,Some(1));assert!(rollback_at.is_none());rollback_at=Some(k);
+                        }
+                    },
+                    Some(Action::Read{key,..}) if key==REG=>{
+                        assert_eq!(paid,2);assert_eq!(registry_reads,0);assert_eq!(r.payload,if revise||efficient_genesis{new_hash.as_bytes()}else{old_hash.as_bytes()});registry_reads+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..})=>{
+                        assert!(paid>=1&&paid<24&&k>=32);
+                        let fallback=program_hash==&old_hash;
+                        if fallback{
+                            assert!(faulty&&recovery&&first_mismatch.is_some());
+                            if rollback_at.is_none(){assert_eq!(paid,2);assert_eq!(fallback_execs,0);}
+                            fallback_execs+=1;
+                        }else{assert_eq!(program_hash,&new_hash);assert!(rollback_at.is_none());}
+                        if paid>=2{assert_eq!(registry_reads,1);assert_eq!(adopted,revise);}
+                        assert_eq!(input,&tasks[paid].0.held_out_input);
+                        let truth=Sha256::digest(input).to_vec();
+                        let actual=if faulty&&!fallback{stale.clone()}else{truth.clone()};
+                        assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(actual.clone()));
+                        if actual!=truth&&first_mismatch.is_none(){first_mismatch=Some(k);assert_eq!(paid,2);}
+                        execs+=1;exec_fees+=r.gas_charged;
+                    },
+                    Some(Action::Write{key,bytes,..}) if key.starts_with(OUTCOME)=>{
+                        let (task,price)=&tasks[paid];
+                        let mut expected=vec![task.held_out_input.len() as u8];expected.extend(Sha256::digest(&task.held_out_input));expected.extend([0x55;247]);
+                        assert_eq!(key,&format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]));
+                        if bytes!=&expected{wrong_writes+=1;}
+                        assert_eq!(bytes,&expected);assert_eq!(r.a_credited,*price);
+                        if paid==0{assert_eq!(k,31);}
+                        paid+=1;prefix_fees.push(fees);prefix_earned.push(earned);prefix_steps.push(k);
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert!(paid>0);assert_eq!(at32,1000);
+            assert!(installed&&adopted);assert_eq!(registry_reads,1);
+            assert_eq!(wrong_writes,0);
+            if faulty{
+                assert!(first_mismatch.is_some());
+                if !recovery{
+                    assert_eq!(paid,2);assert!(!gas_stop);assert!(rollback_at.is_none());
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(0)));
+                }else{
+                    // Preserve genuine resource censorship if the fallback is unaffordable.
+                    if rollback_at.is_none(){assert!(gas_stop);}
+                    if paid>2{assert!(rollback_at.is_some());}
+                }
+            }else{
+                assert_eq!(paid,24);assert!(first_mismatch.is_none());assert!(rollback_at.is_none());
+                assert!(!gas_stop);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
+            }
+            assert_eq!(w.state.objects[initial_key].bytes,initial.canonical_bytes());
+            assert_eq!(w.state.objects.contains_key(&old_key),!efficient_genesis);
+            assert_eq!(w.state.objects.contains_key(&new_key),installed||efficient_genesis);
+            assert_eq!(w.state.objects[REG].bytes,if rollback_at.is_some(){old_hash.as_bytes()}else{new_hash.as_bytes()});
+            assert_eq!(w.state.objects[REG].version,if rollback_at.is_some(){2}else{1});
+            assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+            println!("S29_EARNED_ROLLBACK size={size} faulty={faulty} recovery={recovery} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+        }
+        }
+    }
+
+    #[test]
     fn s29_timed_polling_native(){timed_wait_matrix(&[0]);}
 
     #[test]
