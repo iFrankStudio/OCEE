@@ -1622,3 +1622,8 @@
 ### 2026-12-04 — B33b 付费承诺验收与 B33c 自主生产控制器
 - [B33b CI #47148860622](https://github.com/iFrankStudio/OCEE/actions/runs/47148860622) @f312d09 原生1/1 (0.01s)，B33a回归1/1 (0.06s)；[证据](./experiments/E001/evidence/B33b-table-commitment-native.txt)。真实两版本7/8承诺读取各8A，独立正确收据各100A，旧模式未启用不收费、重复读、终止收费NotFound及精确复演/账本均通过。
 - [B33c协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：两代16行源、6任务、首1000A后300A，四模式直接查找/正确工具/错误工具停机/错误后直接查找。VM真实读取offer、承诺、版本、源，核对nonce/index/version，检查候选收据哈希后普通写入及正额反馈，安装后无宿主动作注入；118tick启动，128后仅依靠收入，保留Gas截尾、完整成本与复演。直接查找为预设对照及预设恢复路径，不是学习或工具必要性证明。[CI #47150703392](https://github.com/iFrankStudio/OCEE/actions/runs/47150703392) @593b572 运行中，含B33b回归。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33c 自主生产验收与 B33d 版本绑定数据复用
+- [B33c CI #47150703392](https://github.com/iFrankStudio/OCEE/actions/runs/47150703392) @593b572 原生1/1 (2.20s)，4精确复演，B33b回归通过；[证据](./experiments/E001/evidence/B33c-committed-production-native.txt)。直接/正确工具/错误停机/错误回退分别6/6/1/6项，运行1456/1966/596/2068A，终1514/950/804/832A；安装550/550/549/549A，128后无新鲜A。错误停机拒绝错误产物，回退处理4次错误，正确隔离工具多510运行A且无生产优势。
+- [B33d协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定B33c两代源、6项任务、价格及环境，直接查找两臂同状态形状，始终重读vs依据实际版本复用续体中的真实已付费源字节。每项均核对nonce/index/live version及承诺哈希，预期重读6次vs两代各1次；记录实际读取、结算余额、完整成本及复演。续体缓存非跨重启持久化，预设复用规则非自主学习。[CI #47154747933](https://github.com/iFrankStudio/OCEE/actions/runs/47154747933) @8095d32 运行中，含B33c回归。G0 GO/G1,G2 NO-GO。
