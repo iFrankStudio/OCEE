@@ -1,0 +1,17 @@
+name: S29 B32a Earned Executable Revision
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-earned-revision.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_earned_tool_revision_native -- --show-output
