@@ -5586,6 +5586,15 @@ mod autonomous_pilot{
     // a matched productive control, not artificially prohibited.
     #[test]
     fn s29_committed_production_native(){
+        committed_production_matrix(false);
+    }
+
+    #[test]
+    fn s29_committed_source_reuse_native(){
+        committed_production_matrix(true);
+    }
+
+    fn committed_production_matrix(cache_matrix:bool){
         let i=|id,op|Instruction{id,op};
         let p=|id,ty|Param{id,ty};
         let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
@@ -5608,8 +5617,9 @@ mod autonomous_pilot{
             nonce:[(j+1) as u8;16],tag,version:7+(j/3) as u64,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
         let endowment=2500u64;
-        for mode in 0..4u32{
-            let faulty=mode>=2;
+        for mode in if cache_matrix{4..6u32}else{0..4u32}{
+            let reuse=mode==5;
+            let faulty=mode==2||mode==3;
             let producer=program(Type::Bytes,vec![block("entry",vec![b(0)],lookup(faulty),Terminator::Return{value:10})]);
             let ph=producer.content_hash().unwrap();
             let ctx=||vec![u(90),b(81),b(82),b(0)];
@@ -5644,7 +5654,7 @@ mod autonomous_pilot{
                 block("source_reply",vec![u(90),b(81),b(83),b(82),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(513)),i(12,Op::EqU32(10,11))],
                     guard(12,"produce",vec![90,81,83,82,2])),
                 block("produce",vec![u(90),b(81),b(83),b(82),b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(512)),
-                    i(12,Op::Slice(2,10,11)),i(0,Op::Concat(83,12)),i(13,Op::ConstBool(mode==0))],
+                    i(12,Op::Slice(2,10,11)),i(0,Op::Concat(83,12)),i(13,Op::ConstBool(mode==0||cache_matrix))],
                     Terminator::Branch{condition:13,if_true:"direct".into(),true_args:vec![90,81,82,0],if_false:"tool".into(),false_args:vec![90,81,82,0]}),
                 block("tool",ctx(),vec![i(80,literal(ph.as_bytes()))],yield_to(WorldCall::Exec,vec![80,0],"tool_reply",vec![90,81,82,0])),
                 block("tool_reply",vec![u(90),b(81),b(82),b(0),b(2)],vec![i(10,literal(b"code")),
@@ -5663,6 +5673,51 @@ mod autonomous_pilot{
                 block("done",vec![u(90)],vec![],Terminator::Return{value:90}),
                 block("failed",vec![],vec![i(10,Op::ConstU32(0))],Terminator::Return{value:10})
             ];
+            if cache_matrix{
+                // Carry only observed version and source bytes. Both arms
+                // have identical state shape; mode4 always re-reads.
+                // Keep the live version check and commitment for EVERY job.
+                for bl in &mut blocks{
+                    if bl.id=="entry"{
+                        bl.instructions.extend([i(100,literal(b"")),i(101,literal(b""))]);
+                    }else if bl.id!="failed"{
+                        bl.params.insert(0,b(101));bl.params.insert(0,b(100));
+                    }
+                    let forward=|target:&str,args:&mut Vec<u32>|{
+                        if target!="failed"{args.splice(0..0,[100,101]);}
+                    };
+                    match &mut bl.terminator{
+                        Terminator::Jump{target,args}=>forward(target,args),
+                        Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                            forward(if_true,true_args);forward(if_false,false_args);
+                        },
+                        Terminator::Yield{next,next_args,..}=>forward(next,next_args),
+                        Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{
+                            forward(body,body_args);forward(done,done_args);
+                        },
+                        _=>{}
+                    }
+                }
+                let v=blocks.iter_mut().find(|bl|bl.id=="version_reply").unwrap();
+                v.terminator=guard(12,"cache_check",vec![100,101,90,81,83,82,84]);
+                let source=blocks.iter_mut().find(|bl|bl.id=="source").unwrap();
+                source.params.push(b(84));
+                if let Terminator::Yield{next_args,..}=&mut source.terminator{next_args.push(84);}
+                let reply=blocks.iter_mut().find(|bl|bl.id=="source_reply").unwrap();
+                reply.params.insert(reply.params.len()-1,b(84));
+                // Preserve binary feedback including success prefix. Cache
+                // exactly what the normal length-checked path consumed.
+                reply.terminator=guard(12,"produce",vec![84,2,90,81,83,82,2]);
+                blocks.extend([
+                    block("cache_check",vec![b(100),b(101),u(90),b(81),b(83),b(82),b(84)],
+                        vec![i(10,Op::EqBytes(100,84)),i(11,Op::ConstBool(reuse))],
+                        Terminator::Branch{condition:10,if_true:"cache_gate".into(),true_args:vec![100,101,90,81,83,82,84,11],
+                            if_false:"source".into(),false_args:vec![100,101,90,81,83,82,84]}),
+                    block("cache_gate",vec![b(100),b(101),u(90),b(81),b(83),b(82),b(84),p(11,Type::Bool)],vec![],
+                        Terminator::Branch{condition:11,if_true:"produce".into(),true_args:vec![100,101,90,81,83,82,101],
+                            if_false:"source".into(),false_args:vec![100,101,90,81,83,82,84]})
+                ]);
+            }
             // Static false branches are still valid and accounted installation.
             let root=program(Type::U32,std::mem::take(&mut blocks));
             let hash=root.content_hash().expect("committed production graph");
@@ -5678,7 +5733,7 @@ mod autonomous_pilot{
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
             let mut quota=12000-install;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
             let mut paid=0usize;let mut execs=0usize;let mut commits=0usize;let mut mismatches=0usize;
-            let mut first_paid=None;let mut gas_stop=false;
+            let mut first_paid=None;let mut gas_stop=false;let mut source_reads=0usize;let mut source_at=vec![];let mut prefix_earned=vec![];
             while w.state.step<220{
                 let k=w.state.step;if k==128{expired=quota;quota=0;}
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
@@ -5699,6 +5754,10 @@ mod autonomous_pilot{
                         assert_eq!(&r.payload[16..24],&d.version.to_le_bytes());assert_eq!(&r.payload[24..32],&(paid as u64).to_le_bytes());
                         assert_eq!(&r.payload[32..],Sha256::digest(&receipt).as_slice());commits+=1;
                     },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                        let d=&demands[paid];assert_eq!(r.payload,sources[(d.version-7) as usize].bytes);
+                        source_reads+=1;source_at.push(paid);
+                    },
                     Some(Action::Exec{program_hash,input,..})=>{
                         assert_eq!(program_hash,&ph);assert_eq!(input[0],demands[paid].tag);
                         let source=&sources[(demands[paid].version-7) as usize].bytes;
@@ -5712,7 +5771,7 @@ mod autonomous_pilot{
                         let row=source.chunks_exact(32).find(|r|r[0]==d.tag).unwrap();
                         let mut receipt=d.nonce.to_vec();receipt.extend(&row[3..]);
                         assert_eq!(bytes,&receipt);assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
-                        assert_eq!(r.a_credited,d.price);if paid==0{first_paid=Some(k);}paid+=1;
+                        assert_eq!(r.a_credited,d.price);if paid==0{first_paid=Some(k);}paid+=1;prefix_earned.push(earned);
                     },
                     _=>assert_eq!(r.a_credited,0)
                 }
@@ -5721,9 +5780,10 @@ mod autonomous_pilot{
             assert!(first_paid.is_some_and(|k|k<128));
             if mode==2{assert_eq!(paid,1);assert_eq!(mismatches,1);assert_eq!(execs,2);assert!(!gas_stop);}
             else if !gas_stop{assert_eq!(paid,6);assert_eq!(commits,6);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(6)));}
-            if mode==0{assert_eq!(execs,0);}
+            if mode==0||cache_matrix{assert_eq!(execs,0);}
+            if cache_matrix&&!gas_stop{assert_eq!(source_at,if reuse{vec![0,3]}else{vec![0,1,2,3,4,5]});}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("S29_COMMITTED_PRODUCTION mode={mode} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true");
+            println!("{} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
         }
     }
 
