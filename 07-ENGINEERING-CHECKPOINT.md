@@ -1602,3 +1602,8 @@
 ### 2026-12-03 — B32k 结构修复资金截尾与 B32l 生产优先融资
 - [B32k CI #47134669381](https://github.com/iFrankStudio/OCEE/actions/runs/47134669381) @f543020，原生1/1 (4.98s)，4精确复演，B32j回归1/1 (14.76s)；[证据](./experiments/E001/evidence/B32k-earned-structural-repair-native.txt)。布局2固定修复24项/终470A，布局7固定修复2项/拒绝错误候选/终230A。结构修复两布局均真实构造并验证正确新程序，44tick CAS，下一emit Gas，仅2项/终1A；安装1198A vs1153A。结构泛化仅代码正确性，未达到生产恢复。
 - [B32l协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定B32k环境，两布局×立即结构修复/先真实结算一项再修复/只使用参考输出不修复，共6轨迹。利用现有付费验证已经计算的正确摘要，延期臂要求实际正额结算反馈，再读取下一真实任务和失败代码进行付费修复；循环界限21避免多消费任务。参考输出对照不修复错误注册表且后续仍执行/验证候选，不等同最优直接生产。无oracle、补资、放松买方或新原语，保留真实资金截尾，检验修复是否优于已存在的生产能力。[CI #47140236965](https://github.com/iFrankStudio/OCEE/actions/runs/47140236965) @7f6c659 运行中，含B32k回归。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-03 — B32l 延期修复验收与 B32m 直接生产反证对照
+- [B32l CI #47140236965](https://github.com/iFrankStudio/OCEE/actions/runs/47140236965) @7f6c659 原生1/1 (9.04s)，6精确复演，B32k回归1/1 (3.38s)；[证据](./experiments/E001/evidence/B32l-earned-repair-financing-native.txt)。两布局经济性相同：立即修复2项/终1A；延期真实结算第3项41tick、46tick CAS、47tick恢复结算、24项/终386A/运行7944A/安装1363A；仅参考输出24项/终958A/运行7372A/安装1199A，保留错误注册表。延期修复比参考输出多572运行A及164安装A，验证器本身计算完整产物，尚无修复净生产价值。
+- [B32m协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：两布局、同资源与错误候选、旧工具隔离，延期修复/持续EXEC加参考输出/首次真实错误后直接生产六轨迹。新臂实际正额结算后，以现有付费SHA256直接处理剩余21项，不再调用错误工具、不修复，不改买方与资金，审计2次候选EXEC、完整成本和复演。仍共享前两项与初始改写成本，非最优直接生产起点。若直接生产占优，结束本摘要修复系列的净价值论证，后续采用不生成完整答案的正确性信号，避免能力冗余。[CI #47142054972](https://github.com/iFrankStudio/OCEE/actions/runs/47142054972) @4fe773d 运行中，含B32l回归。G0 GO/G1,G2 NO-GO。
