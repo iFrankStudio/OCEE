@@ -1,9 +1,5 @@
 name: S29 B26 Finite Capital and Price Boundary
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-wait-liquidity.yml'
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,0 +1,20 @@
+name: S29 B27a Generic Strided Search Contract
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-strided-search.yml'
+      - 'crates/organism-vm/src/lib.rs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-organism-vm s29_strided_search_contract_native -- --show-output
+      - run: cargo test -p ocee-organism-vm tlv_ -- --show-output
+      - run: cargo check --workspace --tests

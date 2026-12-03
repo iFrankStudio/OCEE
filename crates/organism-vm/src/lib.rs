@@ -35,6 +35,9 @@ pub enum Op {
     Add(u32,u32), Sub(u32,u32), Xor(u32,u32), And(u32,u32), Mod(u32,u32), Div(u32,u32),
     EqU32(u32,u32), EqBytes(u32,u32),
     Len(u32), ByteAt(u32,u32), Slice(u32,u32,u32), Concat(u32,u32),
+    /// Generic bounded byte search: source, start, stride, count, wanted.
+    /// First matching absolute offset or u32::MAX; all probes charged.
+    FindByteStrided(u32,u32,u32,u32,u32),
     // Generic bounded single-copy concatenation of four byte vectors.
     Concat4(u32,u32,u32,u32),
     Sha256(u32), HexEncode(u32),
@@ -300,6 +303,11 @@ fn check_op(op:&Op,defs:&BTreeMap<u32,Type>) -> Result<Type,VmError> {
             need(defs,*a,Type::Bytes)?;
             Ok(if matches!(op,Op::Len(_)|Op::XorFold(_)){Type::U32}else{Type::Bytes})
         },
+        Op::FindByteStrided(a,start,stride,count,wanted)=>{
+            need(defs,*a,Type::Bytes)?;
+            for reg in [start,stride,count,wanted]{need(defs,*reg,Type::U32)?;}
+            Ok(Type::U32)
+        },
         Op::TlvDecode(a)=>{need(defs,*a,Type::Bytes)?;Ok(Type::Bytes)},
         Op::TlvLookup(a,t)=>{
             need(defs,*a,Type::Bytes)?;need(defs,*t,Type::U32)?;Ok(Type::Bytes)
@@ -447,6 +455,22 @@ fn execute(op:&Op,regs:&BTreeMap<u32,Value>)->Result<Value,VmError>{
         Op::Len(a)=>Value::U32(bytes(regs,*a)?.len() as u32),
         Op::ByteAt(a,i)=>Value::U32(*bytes(regs,*a)?.get(num(regs,*i)? as usize)
             .ok_or(VmError::Range)? as u32),
+        Op::FindByteStrided(a,start,stride,count,wanted)=>{
+            let raw=bytes(regs,*a)?;
+            let start=num(regs,*start)?;
+            let stride=num(regs,*stride)?;
+            let count=num(regs,*count)?;
+            let wanted=num(regs,*wanted)?;
+            if stride==0||!(1..=1024).contains(&count)||wanted>255{return Err(VmError::Range);}
+            let last=(count-1).checked_mul(stride).and_then(|n|start.checked_add(n)).ok_or(VmError::Range)?;
+            if last as usize>=raw.len(){return Err(VmError::Range);}
+            let mut found=u32::MAX;
+            for i in 0..count{
+                let at=start+i*stride;
+                if raw[at as usize]==wanted as u8&&found==u32::MAX{found=at;}
+            }
+            Value::U32(found)
+        },
         Op::Slice(a,start,len)=>{
             let raw=bytes(regs,*a)?;
             let s=num(regs,*start)? as usize;
@@ -738,6 +762,10 @@ fn execute(op:&Op,regs:&BTreeMap<u32,Value>)->Result<Value,VmError>{
     })
 }
 fn gas_cost(op:&Op,regs:&BTreeMap<u32,Value>)->Result<u64,VmError>{
+    // Fixed debit per requested probe, including missing or early hit.
+    if let Op::FindByteStrided(_,_,_,count,_)=op{
+        return Ok(1+u64::from(num(regs,*count)?.min(1024)));
+    }
     let len = match op {
         Op::ConstBytes{hex} => hex.len()/2,
         Op::Concat(a,b) => bytes(regs,*a)?.len().saturating_add(bytes(regs,*b)?.len()),
@@ -1235,6 +1263,42 @@ mod tests {
             Instruction{id:2,op:Op::TlvEncode(1,0)}
         ],Terminator::Return{value:2},Type::Bytes);
         assert_eq!(run_isolated(&bad_tag,input,100),Err(VmError::Range));
+    }
+
+    #[test]
+    fn s29_strided_search_contract_native(){
+        let search=|start,stride,count,wanted|p(vec![
+            Instruction{id:1,op:Op::ConstU32(start)},
+            Instruction{id:2,op:Op::ConstU32(stride)},
+            Instruction{id:3,op:Op::ConstU32(count)},
+            Instruction{id:4,op:Op::ConstU32(wanted)},
+            Instruction{id:5,op:Op::FindByteStrided(0,1,2,3,4)},
+        ],Terminator::Return{value:5},Type::U32);
+        let raw=vec![9,7,9,9,9,9];
+        for (wanted,expected) in [(7,1),(9,3),(8,u32::MAX)]{
+            let p=search(1,2,3,wanted);
+            assert_eq!(run_isolated(&p,raw.clone(),9).unwrap(),(Value::U32(expected),9));
+            assert_eq!(run_isolated(&p,raw.clone(),7),Err(VmError::Gas));
+            let mut c=Continuation::start(&p,raw.clone()).unwrap();
+            assert_eq!(c.resume(&p,None,7).unwrap(),SliceResult::Exhausted{gas_used:4});
+            assert_eq!(c.pc,4);assert!(!c.registers.contains_key(&5));
+            let mut replay:Continuation=serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+            let result=c.resume(&p,None,5).unwrap();
+            assert_eq!(result,SliceResult::Returned{output:Value::U32(expected),gas_used:5});
+            assert_eq!(replay.resume(&p,None,5).unwrap(),result);assert_eq!(replay,c);
+        }
+        for (start,stride,count,wanted) in [(0,0,1,9),(0,1,0,9),(0,1,1025,9),
+            (0,1,1,256),(1,3,3,9),(u32::MAX,2,2,9),(0,u32::MAX,3,9)]{
+            assert_eq!(run_isolated(&search(start,stride,count,wanted),raw.clone(),2000),Err(VmError::Range));
+        }
+        let max=search(0,1,1024,42);
+        let mut data=vec![0;1024];data[1023]=42;
+        assert_eq!(run_isolated(&max,data,1030).unwrap(),(Value::U32(1023),1030));
+        let wrong=p(vec![Instruction{id:1,op:Op::ConstU32(1)},
+            Instruction{id:2,op:Op::FindByteStrided(0,0,1,1,1)}],
+            Terminator::Return{value:2},Type::U32);
+        assert!(wrong.validate().is_err());
+        println!("B27a generic strided search: absolute offset, first/miss, fixed probe debit, bounds/typing and exact resume replay");
     }
 
     #[test]
