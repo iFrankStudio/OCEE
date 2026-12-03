@@ -5507,15 +5507,20 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_rollback_native(){
-        earned_revision_recovery_matrix(false);
+        earned_revision_recovery_matrix(false,false);
     }
 
     #[test]
     fn s29_earned_recovery_verification_native(){
-        earned_revision_recovery_matrix(true);
+        earned_revision_recovery_matrix(true,false);
     }
 
-    fn earned_revision_recovery_matrix(selective_matrix:bool){
+    #[test]
+    fn s29_earned_candidate_repair_native(){
+        earned_revision_recovery_matrix(false,true);
+    }
+
+    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool){
         // Same old executable in all four arms. Register 6 holds a deliberately
         // stale digest from the first validation sample, not a learned feature.
         let size=64usize;
@@ -5530,6 +5535,11 @@ mod autonomous_pilot{
         let mut new=old.clone();
         new.functions[0].blocks[0].instructions.iter_mut().find(|i|i.id==5).unwrap().op=replacement.clone();
         new.validate().unwrap();
+        let mut repaired=old.clone();
+        repaired.functions[0].blocks[0].instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::Slice(2,3,4);
+        repaired.validate().unwrap();
+        let repaired_hash=repaired.content_hash().unwrap();
+        let repaired_key=format!("/self/versions/{repaired_hash}");
         let old_hash=old.content_hash().unwrap();let new_hash=new.content_hash().unwrap();
         let old_key=format!("/self/versions/{old_hash}");let new_key=format!("/self/versions/{new_hash}");
         const REG:&str="/self/tools/production-digest";
@@ -5547,7 +5557,8 @@ mod autonomous_pilot{
             assert_eq!(serde_json::from_slice::<Value>(&res.payload).unwrap(),Value::Bytes(expected));
         }
         for arm in [false,true]{
-            let recovery=selective_matrix||arm;
+            let recovery=selective_matrix||repair_matrix||arm;
+            let repair=repair_matrix&&arm;
             let skip_old_verification=selective_matrix&&arm;
             // B32e: both always verify, toggle rollback. B32f: both recover,
             // toggle redundant verification only for the known immutable old hash.
@@ -5588,6 +5599,34 @@ mod autonomous_pilot{
                 Block{id:"rollback_cas_ok".into(),params:vec![hp,tp,ip,dp,fb],instructions:ok(),
                     terminator:branch("reuse_second_emit",vec![99,81,82,83])}
             ]);
+            if repair_matrix{
+                // Same graph, differing only in the repair/rollback choice.
+                // Re-read the actual failing version and pay for a fresh
+                // single-op rewrite; never inject the expected repaired hash.
+                let gate=bs.iter_mut().find(|b|b.id=="rollback_gate").unwrap();
+                gate.instructions=vec![i(10,Op::ConstBool(repair))];
+                gate.terminator=Terminator::Branch{condition:10,if_true:"repair_read".into(),true_args:vec![99,81,82],
+                    if_false:"rollback_exec".into(),false_args:vec![81,82]};
+                let h=Param{id:99,ty:Type::Bytes};let t=Param{id:81,ty:Type::Bytes};
+                let inp=Param{id:82,ty:Type::Bytes};let feedback=Param{id:2,ty:Type::Bytes};
+                bs.extend([
+                    Block{id:"repair_read".into(),params:vec![h.clone(),t.clone(),inp.clone()],
+                        instructions:vec![i(10,literal(b"/self/versions/")),i(11,Op::Concat(10,99))],
+                        terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![11],next:"repair_rewrite".into(),next_args:vec![81,82]}},
+                    Block{id:"repair_rewrite".into(),params:vec![t.clone(),inp.clone(),feedback.clone()],instructions:vec![
+                        i(10,Op::ConstU32(1)),i(11,Op::Len(2)),i(12,Op::Sub(11,10)),i(14,Op::Slice(2,10,12)),
+                        i(15,literal(b"entry")),i(16,Op::ConstU32(5)),
+                        i(17,literal(&serde_json::to_vec(&Op::Slice(2,3,4)).unwrap())),
+                        i(18,Op::RewriteOp(14,15,16,17)),i(19,literal(b"OCEE-PROGRAM-V1\0")),
+                        i(20,Op::Concat(19,18)),i(21,Op::Sha256(20)),i(99,Op::HexEncode(21)),
+                        i(22,literal(b"/self/versions/")),i(23,Op::Concat(22,99)),i(24,Op::ConstU32(u32::MAX))],
+                        terminator:Terminator::Yield{call:WorldCall::Write,args:vec![23,18,24],next:"repair_written".into(),next_args:vec![99,81,82]}},
+                    Block{id:"repair_written".into(),params:vec![h.clone(),t.clone(),inp.clone(),feedback],instructions:ok(),
+                        terminator:branch("repair_exec",vec![99,81,82])},
+                    Block{id:"repair_exec".into(),params:vec![h,t,inp],instructions:vec![],
+                        terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![99,82],next:"rollback_exec_ok".into(),next_args:vec![99,81,82]}}
+                ]);
+            }
             if selective_matrix{
                 // The original first candidate verification and rollback_verify
                 // are untouched. Only subsequent reuse of the known old tool
@@ -5639,6 +5678,7 @@ mod autonomous_pilot{
             let mut gas_stop=false;let mut paid=0usize;let mut execs=0usize;let mut installed=false;let mut adopted=false;let mut registry_reads=0usize;
             let mut exec_fees=0u64;let mut edit_fees=0u64;let mut at32=0u64;let mut fail_block=String::from("none");
             let mut first_mismatch=None;let mut rollback_at=None;let mut fallback_execs=0usize;let mut wrong_writes=0usize;
+            let mut repair_reads=0usize;let mut repair_written=false;
             let mut prefix_fees=vec![];let mut prefix_earned=vec![];let mut prefix_steps=vec![];
             while w.state.step<160{
                 let k=w.state.step;if k==32{expired=quota;quota=0;at32=earned;}
@@ -5660,6 +5700,14 @@ mod autonomous_pilot{
                 }
                 assert_eq!(r.code,Code::Ok);
                 match action{
+                    Some(Action::Read{key,..}) if repair&&faulty&&key==&new_key=>{
+                        assert_eq!(paid,2);assert!(first_mismatch.is_some());assert_eq!(repair_reads,0);
+                        assert_eq!(r.payload,new.canonical_bytes());repair_reads+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if repair&&faulty&&key==&repaired_key=>{
+                        assert_eq!(paid,2);assert_eq!(repair_reads,1);assert!(!repair_written);
+                        assert_eq!(bytes,&repaired.canonical_bytes());assert_eq!(*expected_version,None);repair_written=true;
+                    },
                     Some(Action::Write{key,bytes,expected_version,..}) if key==&new_key=>{
                         assert!(revise&&paid==1&&k>=32&&!installed);assert_eq!(bytes,&new.canonical_bytes());assert_eq!(*expected_version,None);installed=true;
                     },
@@ -5668,7 +5716,9 @@ mod autonomous_pilot{
                             assert!(revise&&installed&&execs==1);assert_eq!(bytes,new_hash.as_bytes());assert_eq!(*expected_version,Some(0));adopted=true;
                         }else{
                             assert!(faulty&&recovery&&first_mismatch.is_some()&&fallback_execs==1&&paid==2);
-                            assert_eq!(bytes,old_hash.as_bytes());assert_eq!(*expected_version,Some(1));assert!(rollback_at.is_none());rollback_at=Some(k);
+                            assert_eq!(bytes,if repair{repaired_hash.as_bytes()}else{old_hash.as_bytes()});
+                            if repair{assert!(repair_written);}
+                            assert_eq!(*expected_version,Some(1));assert!(rollback_at.is_none());rollback_at=Some(k);
                         }
                     },
                     Some(Action::Read{key,..}) if key==REG=>{
@@ -5676,7 +5726,8 @@ mod autonomous_pilot{
                     },
                     Some(Action::Exec{program_hash,input,..})=>{
                         assert!(paid>=1&&paid<24&&k>=32);
-                        let fallback=program_hash==&old_hash;
+                        let fallback=program_hash==&old_hash||(repair&&faulty&&program_hash==&repaired_hash);
+                        if repair&&fallback{assert_eq!(program_hash,&repaired_hash);assert!(repair_written);}
                         if fallback{
                             assert!(faulty&&recovery&&first_mismatch.is_some());
                             if rollback_at.is_none(){assert_eq!(paid,2);assert_eq!(fallback_execs,0);}
@@ -5723,13 +5774,17 @@ mod autonomous_pilot{
             assert_eq!(w.state.objects[initial_key].bytes,initial.canonical_bytes());
             assert_eq!(w.state.objects.contains_key(&old_key),!efficient_genesis);
             assert_eq!(w.state.objects.contains_key(&new_key),installed||efficient_genesis);
-            assert_eq!(w.state.objects[REG].bytes,if rollback_at.is_some(){old_hash.as_bytes()}else{new_hash.as_bytes()});
+            assert_eq!(w.state.objects[REG].bytes,if rollback_at.is_some(){if repair{repaired_hash.as_bytes()}else{old_hash.as_bytes()}}else{new_hash.as_bytes()});
             assert_eq!(w.state.objects[REG].version,if rollback_at.is_some(){2}else{1});
+            if repair&&faulty{
+                assert_eq!(w.state.objects.contains_key(&repaired_key),repair_written);
+                if repair_written{assert_eq!(w.state.objects[&repaired_key].bytes,repaired.canonical_bytes());}
+            }
             assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("{} size={size} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
-                if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+            println!("{} size={size} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
         }
         }
     }
