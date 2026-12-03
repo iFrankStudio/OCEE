@@ -1,0 +1,17 @@
+name: S29 B33a Commitment Verifier Boundary
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-commitment-boundary.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_commitment_verifier_boundary_native -- --show-output
