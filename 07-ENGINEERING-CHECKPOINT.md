@@ -1582,3 +1582,8 @@
 ### 2026-12-03 — B32g 修复可行但资金不足与 B32h 储备决策
 - [B32g CI #47074058229](https://github.com/iFrankStudio/OCEE/actions/runs/47074058229) @1aac42e 原生1/1 (8.64s)，4唯一轨迹复演，B32f/e回归通过；[证据](./experiments/E001/evidence/B32g-earned-candidate-repair-native.txt)。正确两臂24项/终781A/安装1147A。错误回退24项/终384A；二次改写真读写与EXEC、44tick真实CAS v1→2，但下一正确产物emit Gas，仅2项/终10A，保留已修复版本。修复代码成功不等于生产恢复。
 - [B32h协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定任务、逐次验证及后续零grant，首收入1000/1280A（买方7900/8180A），正确/错误候选×固定回退/固定修复/储备门，共12轨迹。真实错误后各臂付费读取资源状态并比较，储备门700A以下回退、否则修复；门槛是研究者指定的诊断假设，非已知最小成本或自主学习。不改买方，不注入hash，审计实际选择、费用、结算、版本和复演；对照固定策略，不事后调门槛。[CI #47087924642](https://github.com/iFrankStudio/OCEE/actions/runs/47087924642) @41f6a7e 运行中，含B32g回归。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-03 — B32h 资源感知决策验收与 B32i 旧版本可用性干预
+- [B32h CI #47087924642](https://github.com/iFrankStudio/OCEE/actions/runs/47087924642) @41f6a7e，原生1/1 (33.31s)，12唯一轨迹复演，B32g回归通过；[证据](./experiments/E001/evidence/B32h-earned-recovery-reserve-native.txt)。错误候选低/高储备449/729A，固定回退24/24项、终321/601A；固定修复2/24项、终11/576A；储备门24/24项、终319/575A。高储备修复实际恢复生产，但完整成本仍高于回退，门槛无净优势；停止固定门槛调参。
+- [B32i协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定64B、错误候选、首收入1280A、后续300A、零补给及逐次验证，回退/修复×旧工具可用/隔离四轨迹。第二次成功结算后移走旧版本至隔离键，保留所有字节、所有权、空间占用、余额与注册表，复演同步干预。记录旧hash EXEC实际NotFound或二次改写恢复、账本和复演；选择固定，非自治失效切换；非物理删除。[CI #47095210339](https://github.com/iFrankStudio/OCEE/actions/runs/47095210339) @1c164fc 运行中，含B32h回归。G0 GO/G1,G2 NO-GO。
