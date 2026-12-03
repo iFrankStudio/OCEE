@@ -1,9 +1,5 @@
 name: S29 B25 Actual Offer Reuse
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-fused-offer-matrix.yml'
   workflow_dispatch:
 permissions:
   contents: read

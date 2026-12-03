@@ -4725,14 +4725,27 @@ mod autonomous_pilot{
         wait_matrix(arms,&["STABLE","EVERY6"],&["BURST","SPARSE"]);
     }
 
+    // B26 changes only exogenous finite capital and payment price.
+    // Fixed B25 ordered root, no knowledge of the price grid or grants.
+    #[test]
+    fn s29_wait_liquidity_boundary_native(){
+        wait_matrix_grid(&[5],&["STABLE","IRREGULAR"],&["JITTER","CLUSTER"],
+            &[80,120,160,200],&[true],&[1500,3000]);
+    }
+
     fn wait_matrix(arms:&[u32],tapes:&[&str],arrivals:&[&str]){
+        wait_matrix_grid(arms,tapes,arrivals,&[80,200],&[false,true],&[1500]);
+    }
+
+    fn wait_matrix_grid(arms:&[u32],tapes:&[&str],arrivals:&[&str],prices:&[u64],representations:&[bool],grants:&[u64]){
         for rows in [16u32,64]{
         for &tape in tapes{
         for &arrival in arrivals{
-        for price in [80u64,200]{
-        for ordered in [false,true]{
+        for &price in prices{
+        for &ordered in representations{
         for &arm in arms{
-            let grant=1500u64;let rate=64u64;
+        for &grant in grants{
+            let rate=64u64;
             let value=|tag:u8,g:u64|(0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31)).wrapping_add((g as u8).wrapping_mul(13))).collect::<Vec<_>>();
             let table=|g:u64,ordered:bool|(0..rows).flat_map(|j|{
                 let tag=if ordered{j as u8}else{((j*5+3+g as u32)%rows) as u8};
@@ -4775,6 +4788,10 @@ mod autonomous_pilot{
             let mut invocation_start=0usize;let mut read=false;
             let mut offer_reads=0u64;let mut offer_read_fees=0u64;let mut source_fees=0u64;let mut version_fees=0u64;let mut output_fees=0u64;
             let mut failure_block=String::from("none");let mut failure_pc=0usize;
+            let mut failure_before=0u64;let mut failure_after=0u64;
+            let mut failure_epoch=0usize;let mut failure_action=String::from("none");
+            let mut epoch_start=[0u64;4];epoch_start[0]=grant;
+            let mut epoch_min=[u64::MAX;4];epoch_min[0]=grant-setup;
             let mut wait:Option<(u64,u64,usize,bool)>=None;
             let mut cold_next=false;let mut cold_regs=0u64;let mut short_timeouts=0u64;
             let mut registrations=0u64;let mut register_fees=0u64;let mut wait_ticks=0u64;
@@ -4786,6 +4803,8 @@ mod autonomous_pilot{
             while w.state.step<512{
                 let k=w.state.step;let epoch=(k/128) as usize;
                 if k==128{expired=quota;quota=0;}
+                let balance_before=quota+earned;
+                if k%128==0{epoch_start[epoch]=balance_before;}
                 let already_complete=slot==24;
                 let waiting=wait.is_some();
                 let pre_host=&w.state.organisms[&ORGANISM_ID];
@@ -4842,8 +4861,20 @@ mod autonomous_pilot{
                 assert_eq!(rent.paid_a,rent_paid);assert_eq!(rent.remainder,rent_remainder);
                 assert_eq!(grant+credit,fees+expired+quota+earned);
                 epoch_end[epoch]=earned;
+                epoch_min[epoch]=epoch_min[epoch].min(balance_before).min(quota+earned);
                 if r.code==Code::Gas{assert_eq!(r.a_credited,0);gas_stop=true;failed_fee=fee;
                     failed_kind=if waiting{"wait"}else if matches!(&w.audit.last().unwrap().action,Some(Action::WaitLocal{..})){"register"}else{"production_or_poll"};
+                    failure_before=balance_before;failure_after=quota+earned;failure_epoch=epoch;
+                    failure_action=match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..}) if key==OFFER=>"offer",
+                        Some(Action::Read{key,..}) if key==TABLE_VERSION=>"version",
+                        Some(Action::Read{key,..}) if key=="/public/E001/compose"=>"source",
+                        Some(Action::Write{..})=>"write",
+                        Some(Action::WaitLocal{..})=>"register",
+                        None if waiting=>"wait",
+                        None=>"vm",
+                        _=>"other"
+                    }.into();
                     if let Some(c)=&w.state.organisms[&ORGANISM_ID].vm_continuation{
                         failure_block=c.block.clone();failure_pc=c.pc;
                     }
@@ -4971,13 +5002,15 @@ mod autonomous_pilot{
             }
             let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             let completed_csv=epoch_completed.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            if arms.len()>1{
-                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failure_block={failure_block} failure_pc={failure_pc} failed_fee_A={failed_fee} offer_reads={offer_reads} offer_read_fees_A={offer_read_fees} version_fees_A={version_fees} source_fees_A={source_fees} output_fees_A={output_fees} other_fees_A={other_fees} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} cold_regs={cold_regs} short_timeouts={short_timeouts} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
-                    w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
+            if arms.len()>1||arms==[5]{
+                println!("S29_BOUNDED_WAIT arm={arm} grant={grant} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failure_block={failure_block} failure_pc={failure_pc} failure_epoch={failure_epoch} failure_action={failure_action} failure_before_A={failure_before} failure_after_A={failure_after} failed_fee_A={failed_fee} offer_reads={offer_reads} offer_read_fees_A={offer_read_fees} version_fees_A={version_fees} source_fees_A={source_fees} output_fees_A={output_fees} other_fees_A={other_fees} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} cold_regs={cold_regs} short_timeouts={short_timeouts} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_start_A={} epoch_min_A={} epoch_completed={completed_csv} replay=true",
+                    w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end),csv(epoch_start),
+                    epoch_min.iter().map(|x|if *x==u64::MAX{"NA".into()}else{x.to_string()}).collect::<Vec<String>>().join(","));
             }else{
             println!("S29_TIMED_POLL rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} completed={slot} step={} gas_stop={gas_stop} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
                 w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
             }
+        }
         }
         }
         }
