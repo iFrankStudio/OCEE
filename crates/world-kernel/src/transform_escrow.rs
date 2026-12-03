@@ -5507,30 +5507,35 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_rollback_native(){
-        earned_revision_recovery_matrix(false,false,false,false);
+        earned_revision_recovery_matrix(false,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_verification_native(){
-        earned_revision_recovery_matrix(true,false,false,false);
+        earned_revision_recovery_matrix(true,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_candidate_repair_native(){
-        earned_revision_recovery_matrix(false,true,false,false);
+        earned_revision_recovery_matrix(false,true,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_reserve_native(){
-        earned_revision_recovery_matrix(false,true,true,false);
+        earned_revision_recovery_matrix(false,true,true,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_version_loss_native(){
-        earned_revision_recovery_matrix(false,true,false,true);
+        earned_revision_recovery_matrix(false,true,false,true,false);
     }
 
-    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool,reserve_matrix:bool,loss_matrix:bool){
+    #[test]
+    fn s29_earned_recovery_failover_native(){
+        earned_revision_recovery_matrix(false,true,false,true,true);
+    }
+
+    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool,reserve_matrix:bool,loss_matrix:bool,failover_matrix:bool){
         const REPAIR_GATE:u32=700;
         // Same old executable in all four arms. Register 6 holds a deliberately
         // stale digest from the first validation sample, not a learned feature.
@@ -5569,7 +5574,7 @@ mod autonomous_pilot{
         }
         for &first in if loss_matrix{&[1280u64][..]}else if reserve_matrix{&[1000u64,1280][..]}else{&[1000u64][..]}{
         for &isolate_old in if loss_matrix{&[false,true][..]}else{&[false][..]}{
-        for mode in 0..if reserve_matrix{3}else{2}{
+        for mode in 0..if reserve_matrix||failover_matrix{3}else{2}{
             let arm=mode==1;
             let recovery=selective_matrix||repair_matrix||arm;
             let mut repair=repair_matrix&&arm;
@@ -5639,6 +5644,29 @@ mod autonomous_pilot{
                         terminator:branch("repair_exec",vec![99,81,82])},
                     Block{id:"repair_exec".into(),params:vec![h,t,inp],instructions:vec![],
                         terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![99,82],next:"rollback_exec_ok".into(),next_args:vec![99,81,82]}}
+                ]);
+            }
+            if failover_matrix&&mode==2{
+                // The decision is made inside the controller from actual EXEC
+                // feedback. Preserve the failing candidate hash across the probe.
+                let gate=bs.iter_mut().find(|b|b.id=="rollback_gate").unwrap();
+                gate.instructions.clear();
+                gate.terminator=Terminator::Jump{target:"failover_probe".into(),args:vec![99,81,82]};
+                let candidate=Param{id:99,ty:Type::Bytes};let previous=Param{id:98,ty:Type::Bytes};
+                let target=Param{id:81,ty:Type::Bytes};let input=Param{id:82,ty:Type::Bytes};
+                let reply=Param{id:2,ty:Type::Bytes};
+                bs.extend([
+                    Block{id:"failover_probe".into(),params:vec![candidate.clone(),target.clone(),input.clone()],
+                        instructions:vec![i(98,literal(old_hash.as_bytes()))],
+                        terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![98,82],next:"failover_reply".into(),
+                            next_args:vec![99,98,81,82]}},
+                    Block{id:"failover_reply".into(),params:vec![candidate.clone(),previous,target.clone(),input.clone(),reply.clone()],
+                        instructions:ok(),
+                        terminator:Terminator::Branch{condition:13,if_true:"rollback_verify".into(),true_args:vec![98,81,82,2],
+                            if_false:"failover_missing".into(),false_args:vec![99,81,82,2]}},
+                    Block{id:"failover_missing".into(),params:vec![candidate,target,input,reply],instructions:vec![
+                        i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"NotFound")),i(13,Op::EqBytes(11,12))],
+                        terminator:branch("repair_read",vec![99,81,82])}
                 ]);
             }
             if reserve_matrix{
@@ -5767,6 +5795,7 @@ mod autonomous_pilot{
                     assert!(isolate_old&&!repair&&first_mismatch.is_some());
                     assert!(matches!(action,Some(Action::Exec{program_hash,..}) if program_hash==&old_hash));
                     assert_eq!(r.a_credited,0);assert!(unavailable_at.is_none());unavailable_at=Some(k);
+                    if failover_matrix&&mode==2{repair=true;}
                     continue;
                 }
                 assert_eq!(r.code,Code::Ok);
@@ -5857,6 +5886,8 @@ mod autonomous_pilot{
                 if !repair{
                     assert!(unavailable_at.is_some());assert_eq!(paid,2);assert!(rollback_at.is_none());
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(0)));
+                }else if failover_matrix&&mode==2{
+                    assert!(unavailable_at.is_some());assert!(repair_reads<=1);
                 }else{assert!(unavailable_at.is_none());}
             }else{
                 assert_eq!(w.state.objects[initial_key].bytes,initial.canonical_bytes());
@@ -5874,7 +5905,7 @@ mod autonomous_pilot{
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             println!("{} size={size} first={first} mode={mode} isolate_old={isolate_old} moved_at={moved_at:?} unavailable_at={unavailable_at:?} gate_balance={gate_balance:?} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
-                if loss_matrix{"S29_EARNED_RECOVERY_VERSION_LOSS"}else if reserve_matrix{"S29_EARNED_RECOVERY_RESERVE"}else if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+                if failover_matrix{"S29_EARNED_RECOVERY_FAILOVER"}else if loss_matrix{"S29_EARNED_RECOVERY_VERSION_LOSS"}else if reserve_matrix{"S29_EARNED_RECOVERY_RESERVE"}else if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
         }
         }
         }
