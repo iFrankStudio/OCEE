@@ -1592,3 +1592,8 @@
 ### 2026-12-03 — B32i 版本可用性因果验收与 B32j 反馈驱动切换
 - [B32i CI #47095210339](https://github.com/iFrankStudio/OCEE/actions/runs/47095210339) @1c164fc，原生1/1 (8.99s)，4唯一轨迹复演，B32h回归1/1 (33.06s)；[证据](./experiments/E001/evidence/B32i-earned-recovery-version-loss-native.txt)。旧版本可用时回退/改写均24项、终664/639A；隔离38tick后回退EXEC 41tick NotFound，仅2项/终712A；改写仍24项/终639A/运行7691A，44tick CAS、45tick恢复结算，与可用臂完全相同。原对象仍隔离保留；证明特定可用性损失下改写有独立价值，非一般修复能力。
 - [B32j协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定B32i错误候选、资源和干预，两可用性条件×固定回退/固定改写/反馈切换六轨迹。新臂首先实际执行旧工具，Ok则验证回退，NotFound则用续体保留的失败候选hash执行付费改写；其他错误停止。无宿主选择、补资或oracle，记录真实失败、改写、结算、完整费用和复演。策略与修复规则研究者指定，非自主发现；[CI #47130546230](https://github.com/iFrankStudio/OCEE/actions/runs/47130546230) @b38a783 运行中，含B32i回归。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-03 — B32j 反馈切换验收与 B32k 结构派生修复
+- [B32j CI #47130546230](https://github.com/iFrankStudio/OCEE/actions/runs/47130546230) @b38a783，原生1/1 (17.39s)，6轨迹精确复演，B32i回归1/1 (10.48s)；[证据](./experiments/E001/evidence/B32j-earned-recovery-failover-native.txt)。旧版本可用/隔离：固定回退24/2项、终664/712A，固定改写24/24项、终639/639A，反馈切换24/24项、终665/608A。同反馈根，实际NotFound41后真实改写CAS45、46恢复结算；可用时CAS42。安装比固定多77A，隔离时比直接修复多31运行A。无错误写或新增grant，规则预设。
+- [B32k协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：旧工具隔离、高资本、错误候选，真实摘要寄存器2/7×固定源2/结构派生源，共4轨迹。结构臂付费读取实际代码，通过现有JSON原语提取首条指令id并构造Slice操作数，不注入预期hash；固定源在布局7为语法有效但语义错误。继续执行真实改写、校验、CAS、结算及复演，保留资金截尾和错误修复拒绝。只覆盖首条指令为摘要生产者且单数字id、固定目标/切片形状，未自主定位任意错误或发明算法。[CI #47134669381](https://github.com/iFrankStudio/OCEE/actions/runs/47134669381) @f543020 运行中，含B32j回归。G0 GO/G1,G2 NO-GO。
