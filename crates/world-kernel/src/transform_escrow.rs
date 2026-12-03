@@ -5507,20 +5507,26 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_rollback_native(){
-        earned_revision_recovery_matrix(false,false);
+        earned_revision_recovery_matrix(false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_verification_native(){
-        earned_revision_recovery_matrix(true,false);
+        earned_revision_recovery_matrix(true,false,false);
     }
 
     #[test]
     fn s29_earned_candidate_repair_native(){
-        earned_revision_recovery_matrix(false,true);
+        earned_revision_recovery_matrix(false,true,false);
     }
 
-    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool){
+    #[test]
+    fn s29_earned_recovery_reserve_native(){
+        earned_revision_recovery_matrix(false,true,true);
+    }
+
+    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool,reserve_matrix:bool){
+        const REPAIR_GATE:u32=700;
         // Same old executable in all four arms. Register 6 holds a deliberately
         // stale digest from the first validation sample, not a learned feature.
         let size=64usize;
@@ -5556,9 +5562,11 @@ mod autonomous_pilot{
             let expected=if faulty{stale.clone()}else{Sha256::digest(&input).to_vec()};
             assert_eq!(serde_json::from_slice::<Value>(&res.payload).unwrap(),Value::Bytes(expected));
         }
-        for arm in [false,true]{
+        for &first in if reserve_matrix{&[1000u64,1280][..]}else{&[1000u64][..]}{
+        for mode in 0..if reserve_matrix{3}else{2}{
+            let arm=mode==1;
             let recovery=selective_matrix||repair_matrix||arm;
-            let repair=repair_matrix&&arm;
+            let mut repair=repair_matrix&&arm;
             let skip_old_verification=selective_matrix&&arm;
             // B32e: both always verify, toggle rollback. B32f: both recover,
             // toggle redundant verification only for the known immutable old hash.
@@ -5627,6 +5635,37 @@ mod autonomous_pilot{
                         terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![99,82],next:"rollback_exec_ok".into(),next_args:vec![99,81,82]}}
                 ]);
             }
+            if reserve_matrix{
+                // All three policies pay for the identical status observation.
+                // Mode0 always rollback; mode1 always repair; mode2 uses
+                // a frozen conservative reserve threshold, not future income.
+                let gate=bs.iter_mut().find(|b|b.id=="rollback_gate").unwrap();
+                gate.instructions=vec![i(10,literal(b"/sys/resource-status"))];
+                gate.terminator=Terminator::Yield{call:WorldCall::Read,args:vec![10],
+                    next:"recovery_reserve_reply".into(),next_args:vec![99,81,82]};
+                let ctx=vec![Param{id:99,ty:Type::Bytes},Param{id:81,ty:Type::Bytes},Param{id:82,ty:Type::Bytes}];
+                let mut reply=ctx.clone();reply.push(Param{id:2,ty:Type::Bytes});
+                bs.extend([
+                    Block{id:"recovery_reserve_reply".into(),params:reply.clone(),instructions:ok(),
+                        terminator:branch("recovery_reserve_decide",vec![99,81,82,2])},
+                    Block{id:"recovery_reserve_decide".into(),params:reply,instructions:vec![
+                        i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
+                        i(12,literal(b"a_available")),i(13,Op::JsonFieldU32(11,12)),
+                        i(14,Op::ConstU32(REPAIR_GATE)),i(15,Op::Div(13,14)),
+                        i(16,Op::ConstU32(0)),i(17,Op::EqU32(15,16)),i(18,Op::ConstU32(mode)),
+                        i(19,Op::EqU32(18,16)),i(20,Op::ConstU32(1)),i(21,Op::EqU32(18,20))],
+                        terminator:Terminator::Branch{condition:19,if_true:"rollback_exec".into(),true_args:vec![81,82],
+                            if_false:"recovery_reserve_policy".into(),false_args:vec![99,81,82,17,21]}},
+                    Block{id:"recovery_reserve_policy".into(),params:vec![ctx[0].clone(),ctx[1].clone(),ctx[2].clone(),
+                        Param{id:17,ty:Type::Bool},Param{id:21,ty:Type::Bool}],instructions:vec![],
+                        terminator:Terminator::Branch{condition:21,if_true:"repair_read".into(),true_args:vec![99,81,82],
+                            if_false:"recovery_reserve_threshold".into(),false_args:vec![99,81,82,17]}},
+                    Block{id:"recovery_reserve_threshold".into(),params:vec![ctx[0].clone(),ctx[1].clone(),ctx[2].clone(),
+                        Param{id:17,ty:Type::Bool}],instructions:vec![],
+                        terminator:Terminator::Branch{condition:17,if_true:"rollback_exec".into(),true_args:vec![81,82],
+                            if_false:"repair_read".into(),false_args:vec![99,81,82]}}
+                ]);
+            }
             if selective_matrix{
                 // The original first candidate verification and rollback_verify
                 // are untouched. Only subsequent reuse of the known old tool
@@ -5657,9 +5696,9 @@ mod autonomous_pilot{
             let tasks=(0..24usize).map(|j|{
                 let input=if j==0{vec![44,7,2]}else{(0..size).map(|k|((k*7+j*3+k/10)%10) as u8).collect()};
                 (TransformTask{task_id:((b'a'+j as u8) as char).to_string(),examples:vec![],held_out_input:input},
-                    if j==0{1000u64}else{300})
+                    if j==0{first}else{300})
             }).collect::<Vec<_>>();
-            let endowment=7900u64;assert_eq!(tasks.iter().map(|x|x.1).sum::<u64>(),endowment);
+            let endowment=first+6900;assert_eq!(tasks.iter().map(|x|x.1).sum::<u64>(),endowment);
             let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
             let mut w=World::with_bounded_transform_sequence(cfg,tasks.clone(),endowment,Some(24)).unwrap();
             w.state.transform_escrow.as_mut().unwrap().earned_a=Some(0);
@@ -5678,7 +5717,7 @@ mod autonomous_pilot{
             let mut gas_stop=false;let mut paid=0usize;let mut execs=0usize;let mut installed=false;let mut adopted=false;let mut registry_reads=0usize;
             let mut exec_fees=0u64;let mut edit_fees=0u64;let mut at32=0u64;let mut fail_block=String::from("none");
             let mut first_mismatch=None;let mut rollback_at=None;let mut fallback_execs=0usize;let mut wrong_writes=0usize;
-            let mut repair_reads=0usize;let mut repair_written=false;
+            let mut repair_reads=0usize;let mut repair_written=false;let mut gate_balance=None;
             let mut prefix_fees=vec![];let mut prefix_earned=vec![];let mut prefix_steps=vec![];
             while w.state.step<160{
                 let k=w.state.step;if k==32{expired=quota;quota=0;at32=earned;}
@@ -5700,6 +5739,14 @@ mod autonomous_pilot{
                 }
                 assert_eq!(r.code,Code::Ok);
                 match action{
+                    Some(Action::Read{key,..}) if reserve_matrix&&key=="/sys/resource-status"=>{
+                        assert!(faulty&&paid==2&&first_mismatch.is_some());assert!(gate_balance.is_none());
+                        let payload:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        let observed=payload["a_available"].as_u64().unwrap();
+                        assert_eq!(observed,earned);assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
+                        gate_balance=Some(observed);
+                        repair=mode==1||(mode==2&&observed>=u64::from(REPAIR_GATE));
+                    },
                     Some(Action::Read{key,..}) if repair&&faulty&&key==&new_key=>{
                         assert_eq!(paid,2);assert!(first_mismatch.is_some());assert_eq!(repair_reads,0);
                         assert_eq!(r.payload,new.canonical_bytes());repair_reads+=1;
@@ -5754,9 +5801,10 @@ mod autonomous_pilot{
                 }
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
-            assert!(paid>0);assert_eq!(at32,1000);
+            assert!(paid>0);assert_eq!(at32,first);
             assert!(installed&&adopted);assert_eq!(registry_reads,1);
             assert_eq!(wrong_writes,0);
+            if reserve_matrix{assert_eq!(gate_balance.is_some(),faulty);}
             if faulty{
                 assert!(first_mismatch.is_some());
                 if !recovery{
@@ -5783,8 +5831,9 @@ mod autonomous_pilot{
             assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("{} size={size} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
-                if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+            println!("{} size={size} first={first} mode={mode} gate_balance={gate_balance:?} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                if reserve_matrix{"S29_EARNED_RECOVERY_RESERVE"}else if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+        }
         }
         }
     }
