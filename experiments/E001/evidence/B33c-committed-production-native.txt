@@ -1,0 +1,10 @@
+source_sha=593b572f832d28a7ef1b371c29cfa70e55ccd8af
+run_id=47150703392
+job_id=144411036346
+native_job_result=success
+S29_COMMITTED_PRODUCTION mode=0 paid=6 commits=6 execs=0 mismatches=0 first_paid=Some(122) install_A=550 runtime_A=1456 credit_A=2500 expired_A=10980 earned_A=1514 gas_stop=false root_hash=8eca63c75528f4ee22fc810d8daa6d89956dda5ec1beb18b945c52be3e249e5f replay=true
+S29_COMMITTED_PRODUCTION mode=1 paid=6 commits=6 execs=6 mismatches=0 first_paid=Some(123) install_A=550 runtime_A=1966 credit_A=2500 expired_A=11034 earned_A=950 gas_stop=false root_hash=7ff99abc77f6bbcf47457e30429ddb978ed48abb89a4a9610f5dda4a286e0691 replay=true
+S29_COMMITTED_PRODUCTION mode=2 paid=1 commits=2 execs=2 mismatches=1 first_paid=Some(123) install_A=549 runtime_A=596 credit_A=1000 expired_A=11051 earned_A=804 gas_stop=false root_hash=8322542baeff2242c3710dba3ad0d47d8e0e7ff8044bb2d0de0a50d8e714baa5 replay=true
+S29_COMMITTED_PRODUCTION mode=3 paid=6 commits=6 execs=6 mismatches=4 first_paid=Some(123) install_A=549 runtime_A=2068 credit_A=2500 expired_A=11051 earned_A=832 gas_stop=false root_hash=30d853aa09094c05a7f92ec3561cd447a74b3f6f4e55af90d9844cd02f2bc8da replay=true
+S29_TABLE_COMMITMENT index=0 version=7 fee_A=8 receipt_credit_A=100 digest=0e8acfc94b3bf5611748a5f9d5ff49f72014988a08f038fefca55884891c59a1 replay=true
+S29_TABLE_COMMITMENT index=1 version=8 fee_A=8 receipt_credit_A=100 digest=85933583c129bd486ad09592bae9407a048459b0cd8aacfacae9e15387eebd95 replay=true
