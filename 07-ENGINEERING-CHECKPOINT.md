@@ -1466,3 +1466,8 @@
 
 ### B21a 第一轮原生与兼容修正
 - [CI #47009263749](https://github.com/iFrankStudio/OCEE/actions/runs/47009263749) @5310ac5：等待契约1/1（0.07s）、旧支付/携带/时序3/3（0.42s）通过；workspace编译在S28诊断的穷尽Action匹配E0004失败，保留红结果。补诊断分支，不改S28行为；防错误actor调度绕过等待费，补真实先前结算供资、511唤醒/512普通读失效、禁用时拒绝，重跑关键契约、workspace编译与B20原生基线。待验收，不运行B21b。
+
+
+### B21a 原生验收与B21b生产矩阵
+- [CI #47013742323](https://github.com/iFrankStudio/OCEE/actions/runs/47013742323) @e85fcef 全绿：等待2/2、旧表契约3/3、workspace编译、B20原生1/1（74.88s）32轨迹，完整两格仍6042A费用/4800A收入/258A终储备；511 Ready/512读失效确认。
+- [B21b](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md) 冻结96轨迹实现：原B20忙轮询、仅缺失分支8tick定时/64tick条件等待，后真实Return及重入。仅传递仍存活的计数4B，实际租费含52B描述符及key，观察者独立计量；保留账本、付款、失败类型、延迟及复演。CI待验收，未称新突破，G0 GO/G1,G2 NO-GO。

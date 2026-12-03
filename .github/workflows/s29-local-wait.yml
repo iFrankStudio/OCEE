@@ -1,10 +1,5 @@
 name: S29 B21a Bounded Local Wait Contract
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'crates/world-kernel/src/local_wait.rs'
-      - '.github/workflows/s29-local-wait.yml'
   workflow_dispatch:
 permissions:
   contents: read

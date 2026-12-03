@@ -4595,13 +4595,44 @@ mod autonomous_pilot{
         p.validate().expect("paid readiness polling");p
     }
 
+
+    // B21b: the absent branch only. Both wait arms share identical graph
+    // structure; only the three literal arguments differ. The old end
+    // returns the count and discards binding/table, so only count is live.
+    fn bounded_wait_table_root(rows:u32,ordered:bool,arm:u32)->Program{
+        assert!(matches!(arm,1|2));
+        let mut p=timed_poll_table_root(rows,ordered);
+        let f=&mut p.functions[0];
+        let b=f.blocks.iter_mut().find(|b|b.id=="poll_status").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut b.terminator{
+            *if_false="poll_wait".into();*false_args=vec![90];
+        }else{panic!("poll status");}
+        let (mode,key,duration)=if arm==1{(0,b"".as_slice(),8)}else{(1,OFFER.as_bytes(),64)};
+        f.blocks.extend([
+            Block{id:"poll_wait".into(),params:vec![Param{id:90,ty:Type::U32}],
+                instructions:vec![Instruction{id:10,op:Op::ConstU32(mode)},
+                    Instruction{id:11,op:literal(key)},Instruction{id:12,op:Op::ConstU32(duration)}],
+                terminator:Terminator::Yield{call:WorldCall::WaitLocal,args:vec![10,11,12],
+                    next:"poll_wait_return".into(),next_args:vec![90]}},
+            Block{id:"poll_wait_return".into(),params:vec![Param{id:90,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
+                instructions:vec![],terminator:Terminator::Return{value:90}}
+        ]);
+        p.validate().expect("bounded wait absent branch");p
+    }
+
     #[test]
-    fn s29_timed_polling_native(){
+    fn s29_timed_polling_native(){timed_wait_matrix(&[0]);}
+
+    #[test]
+    fn s29_bounded_wait_matrix_native(){timed_wait_matrix(&[0,1,2]);}
+
+    fn timed_wait_matrix(arms:&[u32]){
         for rows in [16u32,64]{
         for tape in ["STABLE","EVERY6"]{
         for arrival in ["BURST","SPARSE"]{
         for price in [80u64,200]{
         for ordered in [false,true]{
+        for &arm in arms{
             let grant=1500u64;let rate=64u64;
             let value=|tag:u8,g:u64|(0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31)).wrapping_add((g as u8).wrapping_mul(13))).collect::<Vec<_>>();
             let table=|g:u64,ordered:bool|(0..rows).flat_map(|j|{
@@ -4613,10 +4644,11 @@ mod autonomous_pilot{
             let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
             let demands=(0..24u32).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:((j*7+11)%rows) as u8,version:7+generation(j as usize),price}).collect();
             let endowment=24*price;
-            let p=timed_poll_table_root(rows,ordered);let hash=p.content_hash().unwrap();
-            let raw=p.canonical_bytes();
+            let p=if arm==0{timed_poll_table_root(rows,ordered)}else{bounded_wait_table_root(rows,ordered,arm)};let hash=p.content_hash().unwrap();
+            let raw=p.canonical_bytes();let root_bytes=raw.len();
             let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:grant,..Config::default()};
-            let mut w=World::with_timed_table_escrow(cfg,sources,demands,endowment,rate,releases.clone()).unwrap();
+            let mut w=if arm==0{World::with_timed_table_escrow(cfg,sources,demands,endowment,rate,releases.clone())}
+                else{World::with_local_wait_table_escrow(cfg,sources,demands,endowment,releases.clone())}.unwrap();
             assert_eq!(w.tick(None).code,Code::Ok);
             for (key,bytes) in [(format!("/self/versions/{hash}"),raw),("/self/active".into(),hash.as_bytes().to_vec())]{
                 assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
@@ -4629,12 +4661,30 @@ mod autonomous_pilot{
             let mut absent_fees=0u64;let mut return_fees=0u64;let mut returns=0u64;
             let mut post_complete=0u64;let mut first=None;let mut last=None;let mut latency=0u64;
             let mut invocation_start=0usize;let mut read=false;
+            let mut wait:Option<(u64,u64,usize)>=None;
+            let mut registrations=0u64;let mut register_fees=0u64;let mut wait_ticks=0u64;
+            let mut wake_ready=0u64;let mut wake_timeout=0u64;let mut wait_fees=0u64;
+            let mut rent_paid=0u64;let mut rent_remainder=0u64;let mut residency=0u64;
+            let mut failed_kind="none";
             let mut epoch_credit=[0u64;4];let mut epoch_fees=[0u64;4];let mut epoch_end=[0u64;4];let mut epoch_completed=[0usize;4];
             epoch_fees[0]=setup;
             while w.state.step<512{
                 let k=w.state.step;let epoch=(k/128) as usize;
                 if k==128{expired=quota;quota=0;}
                 let already_complete=slot==24;
+                let waiting=wait.is_some();
+                let pre_host=&w.state.organisms[&ORGANISM_ID];
+                assert_eq!(pre_host.local_wait.is_some(),waiting);
+                // Independent footprint: only the still-live query count is
+                // forwarded through the wait; no dead table or binding copies.
+                let footprint=if let Some((_,_,key_len))=wait{
+                    let c=pre_host.vm_continuation.as_ref().unwrap();
+                    assert!(c.registers.is_empty());assert!(pre_host.pending_feedback.is_none());
+                    let forwarded=&c.awaiting.as_ref().unwrap().forwarded;
+                    assert_eq!(forwarded,&vec![Value::U32((slot-invocation_start) as u32)]);
+                    assert!(pre_host.last_return.is_none());
+                    4+52+key_len as u64
+                }else{0};
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                 let fee=r.gas_charged+r.vm_gas_charged;
                 fees+=fee;credit+=r.a_credited;epoch_fees[epoch]+=fee;epoch_credit[epoch]+=r.a_credited;
@@ -4643,10 +4693,19 @@ mod autonomous_pilot{
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
                 let e=w.state.table_escrow.as_ref().unwrap();
                 assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,endowment-credit);
-                assert_eq!(e.idle_rent.unwrap().paid_a,0);
+                let rent=e.idle_rent.unwrap();
+                if waiting && r.code==Code::Ok{
+                    let units=footprint*rate+rent_remainder;
+                    let debit=units/(1024*128);rent_remainder=units%(1024*128);rent_paid+=debit;
+                    assert_eq!(r.gas_charged,1+debit);assert_eq!(r.vm_gas_charged,0);
+                    residency+=footprint;wait_ticks+=1;wait_fees+=fee;
+                }
+                assert_eq!(rent.paid_a,rent_paid);assert_eq!(rent.remainder,rent_remainder);
                 assert_eq!(grant+credit,fees+expired+quota+earned);
                 epoch_end[epoch]=earned;
-                if r.code==Code::Gas{assert_eq!(r.a_credited,0);gas_stop=true;failed_fee=fee;epoch_completed[epoch]=slot;break;}
+                if r.code==Code::Gas{assert_eq!(r.a_credited,0);gas_stop=true;failed_fee=fee;
+                    failed_kind=if waiting{"wait"}else if matches!(&w.audit.last().unwrap().action,Some(Action::WaitLocal{..})){"register"}else{"production_or_poll"};
+                    epoch_completed[epoch]=slot;break;}
                 let h=&w.state.organisms[&ORGANISM_ID];
                 let action=&w.audit.last().unwrap().action;
                 match action{
@@ -4691,6 +4750,29 @@ mod autonomous_pilot{
                         latency+=k-releases[slot];if first.is_none(){first=Some(k);}last=Some(k);
                         slot+=1;read=false;
                     },
+                    Some(Action::WaitLocal{mode,key,duration,..})=>{
+                        assert!(arm>0&&!waiting&&!read);assert_eq!(r.code,Code::Ok);
+                        assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
+                        assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());
+                        // An offer may arrive between the missing poll and the request.
+                        assert_eq!((*mode,key.as_str(),*duration),if arm==1{(0,"",8)}else{(1,OFFER,64)});
+                        wait=Some((k,k+u64::from(*duration),key.len()));registrations+=1;register_fees+=fee;
+                    },
+                    None if waiting=>{
+                        assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert!(!read);
+                        let (requested,expires,_)=wait.unwrap();assert!(k>requested);
+                        let actual_ready=slot<24&&k>=releases[slot];
+                        assert_eq!(w.state.objects.contains_key(OFFER),actual_ready);
+                        let reason=if arm==2&&actual_ready{1}else if k>=expires{0}else{2};
+                        assert_eq!(r.payload,vec![reason]);
+                        if reason==2{assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());}
+                        else{
+                            assert!(h.local_wait.is_none());
+                            let fb:ActionResult=serde_json::from_slice(h.pending_feedback.as_ref().unwrap()).unwrap();
+                            assert_eq!(fb.payload,vec![reason]);assert_eq!(fb.gas_charged,2);
+                            wait=None;if reason==1{wake_ready+=1;}else{wake_timeout+=1;}
+                        }
+                    },
                     None=>{
                         assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);assert!(!read);
                         assert!(h.vm_continuation.is_none());assert!(h.pending_feedback.is_none());
@@ -4702,6 +4784,9 @@ mod autonomous_pilot{
                 epoch_completed[epoch]=slot;
             }
             assert_eq!(credit,price*slot as u64);assert!(ready>=slot as u64);
+            assert_eq!(registrations,wake_ready+wake_timeout+u64::from(wait.is_some()));
+            assert_eq!(wait_fees,wait_ticks+rent_paid);
+            assert!(absent_fees+return_fees+register_fees+wait_fees<=fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             assert!(!w.state.objects.keys().any(|k|k.starts_with("/self/table-artifact/")));
             for j in 0..24usize{
@@ -4712,8 +4797,14 @@ mod autonomous_pilot{
             }
             let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
             let completed_csv=epoch_completed.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+            if arms.len()>1{
+                println!("S29_BOUNDED_WAIT arm={arm} rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} root_B={root_bytes} completed={slot} step={} gas_stop={gas_stop} failed_kind={failed_kind} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} registrations={registrations} register_fees_A={register_fees} wait_ticks={wait_ticks} wake_ready={wake_ready} wake_timeout={wake_timeout} wait_fees_A={wait_fees} rent_paid_A={rent_paid} residency_Bticks={residency} rent_remainder={rent_remainder} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
+                    w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
+            }else{
             println!("S29_TIMED_POLL rows={rows} tape={tape} arrival={arrival} price={price} ordered={ordered} root_hash={hash} completed={slot} step={} gas_stop={gas_stop} failed_fee_A={failed_fee} first={first:?} last={last:?} latency_ticks={latency} absent={absent} absent_fees_A={absent_fees} ready={ready} returns={returns} return_fees_A={return_fees} source_reads={source_reads} version_reads={version_reads} post_complete_A={post_complete} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={completed_csv} replay=true",
                 w.state.step,csv(epoch_fees),csv(epoch_credit),csv(epoch_end));
+            }
+        }
         }
         }
         }
