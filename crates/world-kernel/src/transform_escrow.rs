@@ -5164,6 +5164,153 @@ mod autonomous_pilot{
         }
     }
 
+    // B32b: after the B32a path, read the actual registry again and
+    // execute its selected immutable tool for a further 22 distinct jobs.
+    fn earned_revision_reuse_root(old_hash:&str,revise:bool)->Program{
+        let mut p=earned_revision_root(old_hash,revise);
+        let f=&mut p.functions[0];let i=|id,op|Instruction{id,op};
+        let mut blocks=vec![];
+        // Reuse the existing paid offer/EXEC/validation/output path.
+        // Bypass only the one-time adoption gate on subsequent invocations.
+        let names=["read_second","second_input","exec_checked","verify_digest","second_emit","second_written"];
+        let rename=|s:&str|if names.contains(&s){format!("reuse_{s}")}else{s.to_string()};
+        for name in names{
+            let mut b=f.blocks.iter().find(|b|b.id==name).unwrap().clone();
+            b.id=rename(&b.id);
+            b.params.insert(0,Param{id:99,ty:Type::Bytes});
+            let forward=|target:&mut String,args:&mut Vec<u32>|{
+                if target=="adopt_gate"{*target="reuse_emit_bridge".into();}
+                else if target=="second_done"{*target="reuse_header".into();}
+                else{*target=rename(target);}
+                if target!="failed"{args.insert(0,99);}
+            };
+            match &mut b.terminator{
+                Terminator::Jump{target,args}=>forward(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    forward(if_true,true_args);forward(if_false,false_args);},
+                Terminator::Yield{next,next_args,..}=>forward(next,next_args),
+                _=>panic!("unexpected reuse block")
+            }
+            blocks.push(b);
+        }
+        let b=f.blocks.iter_mut().find(|b|b.id=="second_done").unwrap();
+        b.instructions=vec![i(10,literal(b"/self/tools/production-digest"))];
+        b.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"reuse_registry".into(),next_args:vec![]};
+        blocks.extend([
+            Block{id:"reuse_registry".into(),params:vec![Param{id:2,ty:Type::Bytes}],instructions:vec![
+                i(10,Op::Len(2)),i(11,Op::ConstU32(65)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"reuse_registry_hash".into(),true_args:vec![2],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"reuse_registry_hash".into(),params:vec![Param{id:2,ty:Type::Bytes}],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::ConstU32(64)),i(99,Op::Slice(2,10,11))],
+                terminator:Terminator::Jump{target:"reuse_header".into(),args:vec![99]}},
+            Block{id:"reuse_header".into(),params:vec![Param{id:99,ty:Type::Bytes}],instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:22,body:"reuse_read_second".into(),body_args:vec![99,99],
+                    done:"reuse_done".into(),done_args:vec![]}},
+            Block{id:"reuse_emit_bridge".into(),params:vec![Param{id:99,ty:Type::Bytes},Param{id:80,ty:Type::Bytes},
+                Param{id:81,ty:Type::Bytes},Param{id:82,ty:Type::Bytes},Param{id:83,ty:Type::Bytes}],instructions:vec![],
+                terminator:Terminator::Jump{target:"reuse_second_emit".into(),args:vec![99,81,82,83]}},
+            Block{id:"reuse_done".into(),params:vec![],instructions:vec![i(10,Op::ConstU32(24))],
+                terminator:Terminator::Return{value:10}}
+        ]);
+        f.blocks.extend(blocks);p.validate().expect("bounded paid registry reuse");p
+    }
+
+    #[test]
+    fn s29_earned_revision_amortization_native(){
+        let old=earned_digest_tool(false);let new=earned_digest_tool(true);
+        let old_hash=old.content_hash().unwrap();let new_hash=new.content_hash().unwrap();
+        let old_key=format!("/self/versions/{old_hash}");let new_key=format!("/self/versions/{new_hash}");
+        const REG:&str="/self/tools/production-digest";
+        for size in [64usize,128]{
+        for revise in [false,true]{
+            let p=earned_revision_reuse_root(&old_hash,revise);let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+            let tasks=(0..24usize).map(|j|{
+                let input=if j==0{vec![44,7,2]}else{(0..size).map(|k|((k*7+j*3+k/10)%10) as u8).collect()};
+                (TransformTask{task_id:((b'a'+j as u8) as char).to_string(),examples:vec![],held_out_input:input},
+                    if j==0{1000u64}else{300})
+            }).collect::<Vec<_>>();
+            let endowment=7900u64;assert_eq!(tasks.iter().map(|x|x.1).sum::<u64>(),endowment);
+            let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
+            let mut w=World::with_bounded_transform_sequence(cfg,tasks.clone(),endowment,Some(24)).unwrap();
+            w.state.transform_escrow.as_mut().unwrap().earned_a=Some(0);
+            for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(REG.into(),old_hash.as_bytes().to_vec()),
+                (format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|a|a.result.gas_charged+a.result.vm_gas_charged).sum::<u64>();
+            w.schedule_event(ScheduledEvent{due_step:16,priority:0,sequence_no:0,
+                kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:256}});
+            w.schedule_event(ScheduledEvent{due_step:32,priority:0,sequence_no:1,
+                kind:EventKind::ResourceChange{node:NodeId::A,gas_per_epoch:0}});
+            while w.state.step<30{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut quota=256u64;let mut earned=0u64;let mut fees=0u64;let mut expired=0u64;let mut credit=0u64;
+            let mut gas_stop=false;let mut paid=0usize;let mut execs=0usize;let mut installed=false;let mut adopted=false;let mut registry_reads=0usize;
+            let mut exec_fees=0u64;let mut edit_fees=0u64;let mut at32=0u64;let mut fail_block=String::from("none");
+            let mut prefix_fees=vec![];let mut prefix_earned=vec![];let mut prefix_steps=vec![];
+            while w.state.step<160{
+                let k=w.state.step;if k==32{expired=quota;quota=0;at32=earned;}
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                let e=w.state.transform_escrow.as_ref().unwrap();
+                assert_eq!(e.earned_a,Some(earned));assert_eq!(e.remaining_a,endowment-credit);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                assert_eq!(256+credit,fees+expired+quota+earned);
+                if k>=32{assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch,0);assert_eq!(quota,0);}
+                let action=&w.audit.last().unwrap().action;
+                if matches!(action,Some(Action::Read{key,..}) if key==&old_key)||
+                    matches!(action,Some(Action::Write{key,..}) if key==&new_key||key==REG){edit_fees+=fee;}
+                if r.code==Code::Gas{
+                    gas_stop=true;assert_eq!(r.a_credited,0);
+                    if let Some(c)=&w.state.organisms[&ORGANISM_ID].vm_continuation{fail_block=c.block.clone();}
+                    break;
+                }
+                assert_eq!(r.code,Code::Ok);
+                match action{
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==&new_key=>{
+                        assert!(revise&&paid==1&&k>=32&&!installed);assert_eq!(bytes,&new.canonical_bytes());assert_eq!(*expected_version,None);installed=true;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==REG=>{
+                        assert!(revise&&installed&&execs==1&&!adopted);assert_eq!(bytes,new_hash.as_bytes());assert_eq!(*expected_version,Some(0));adopted=true;
+                    },
+                    Some(Action::Read{key,..}) if key==REG=>{
+                        assert_eq!(paid,2);assert_eq!(registry_reads,0);assert_eq!(r.payload,if revise{new_hash.as_bytes()}else{old_hash.as_bytes()});registry_reads+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..})=>{
+                        assert!(paid>=1&&paid<24&&k>=32);assert_eq!(execs,paid-1);
+                        assert_eq!(program_hash,if revise{&new_hash}else{&old_hash});
+                        if paid>=2{assert_eq!(registry_reads,1);assert_eq!(adopted,revise);}
+                        assert_eq!(input,&tasks[paid].0.held_out_input);
+                        assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(Sha256::digest(input).to_vec()));
+                        execs+=1;exec_fees+=r.gas_charged;
+                    },
+                    Some(Action::Write{key,bytes,..}) if key.starts_with(OUTCOME)=>{
+                        let (task,price)=&tasks[paid];
+                        let mut expected=vec![task.held_out_input.len() as u8];expected.extend(Sha256::digest(&task.held_out_input));expected.extend([0x55;247]);
+                        assert_eq!(key,&format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]));assert_eq!(bytes,&expected);
+                        assert_eq!(r.a_credited,*price);if paid==0{assert_eq!(k,31);}else{assert_eq!(execs,paid);}
+                        paid+=1;prefix_fees.push(fees);prefix_earned.push(earned);prefix_steps.push(k);
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert!(paid>0);assert_eq!(at32,1000);
+            assert_eq!(w.state.objects[&old_key].bytes,old.canonical_bytes());
+            assert_eq!(w.state.objects.contains_key(&new_key),installed);
+            assert_eq!(w.state.objects[REG].bytes,if adopted{new_hash.as_bytes()}else{old_hash.as_bytes()});
+            assert_eq!(w.state.objects[REG].version,u64::from(adopted));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+            println!("S29_EARNED_AMORTIZE size={size} revise={revise} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+        }
+        }
+    }
+
     #[test]
     fn s29_timed_polling_native(){timed_wait_matrix(&[0]);}
 

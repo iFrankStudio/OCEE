@@ -1,9 +1,5 @@
 name: S29 B32a Earned Executable Revision
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-earned-revision.yml'
   workflow_dispatch:
 permissions:
   contents: read
