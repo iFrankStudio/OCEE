@@ -5507,6 +5507,15 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_rollback_native(){
+        earned_revision_recovery_matrix(false);
+    }
+
+    #[test]
+    fn s29_earned_recovery_verification_native(){
+        earned_revision_recovery_matrix(true);
+    }
+
+    fn earned_revision_recovery_matrix(selective_matrix:bool){
         // Same old executable in all four arms. Register 6 holds a deliberately
         // stale digest from the first validation sample, not a learned feature.
         let size=64usize;
@@ -5537,8 +5546,11 @@ mod autonomous_pilot{
             let expected=if faulty{stale.clone()}else{Sha256::digest(&input).to_vec()};
             assert_eq!(serde_json::from_slice::<Value>(&res.payload).unwrap(),Value::Bytes(expected));
         }
-        for recovery in [false,true]{
-            // Both arms always verify; only the rollback gate differs.
+        for arm in [false,true]{
+            let recovery=selective_matrix||arm;
+            let skip_old_verification=selective_matrix&&arm;
+            // B32e: both always verify, toggle rollback. B32f: both recover,
+            // toggle redundant verification only for the known immutable old hash.
             let revise=true;let efficient_genesis=false;
             let (initial,initial_hash,initial_key)=if efficient_genesis{(&new,&new_hash,&new_key)}else{(&old,&old_hash,&old_key)};
             let mut p=earned_revision_reuse_root(initial_hash,revise);
@@ -5576,6 +5588,31 @@ mod autonomous_pilot{
                 Block{id:"rollback_cas_ok".into(),params:vec![hp,tp,ip,dp,fb],instructions:ok(),
                     terminator:branch("reuse_second_emit",vec![99,81,82,83])}
             ]);
+            if selective_matrix{
+                // The original first candidate verification and rollback_verify
+                // are untouched. Only subsequent reuse of the known old tool
+                // may bypass the duplicate reference. Both arms pay the same
+                // hash-comparison and branching overhead.
+                let b=bs.iter_mut().find(|b|b.id=="reuse_verify_digest").unwrap();
+                let mut check=b.clone();check.id="reuse_reference_check".into();
+                check.params=vec![Param{id:99,ty:Type::Bytes},Param{id:81,ty:Type::Bytes},
+                    Param{id:82,ty:Type::Bytes},Param{id:83,ty:Type::Bytes}];
+                check.instructions.retain(|i|matches!(i.id,14|13));
+                // Existing verification success forwards both copies of the
+                // program hash; preserve that bridge interface.
+                check.terminator=Terminator::Branch{condition:13,if_true:"reuse_second_emit".into(),
+                    true_args:vec![99,81,82,83],if_false:"rollback_gate".into(),false_args:vec![99,81,82]};
+                b.instructions.retain(|i|!matches!(i.id,14|13));
+                b.instructions.extend([i(20,literal(old_hash.as_bytes())),i(21,Op::EqBytes(99,20)),
+                    i(22,Op::ConstBool(skip_old_verification))]);
+                b.terminator=Terminator::Branch{condition:21,if_true:"reuse_known_old_gate".into(),true_args:vec![99,81,82,83,22],
+                    if_false:"reuse_reference_check".into(),false_args:vec![99,81,82,83]};
+                bs.extend([check,Block{id:"reuse_known_old_gate".into(),params:vec![
+                    Param{id:99,ty:Type::Bytes},Param{id:81,ty:Type::Bytes},Param{id:82,ty:Type::Bytes},
+                    Param{id:83,ty:Type::Bytes},Param{id:22,ty:Type::Bool}],instructions:vec![],
+                    terminator:Terminator::Branch{condition:22,if_true:"reuse_second_emit".into(),true_args:vec![99,81,82,83],
+                        if_false:"reuse_reference_check".into(),false_args:vec![99,81,82,83]}}]);
+            }
             p.validate().expect("paid rollback graph");
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             let tasks=(0..24usize).map(|j|{
@@ -5691,8 +5728,8 @@ mod autonomous_pilot{
             assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("S29_EARNED_ROLLBACK size={size} faulty={faulty} recovery={recovery} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
-                raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+            println!("{} size={size} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
         }
         }
     }
