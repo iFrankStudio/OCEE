@@ -4696,6 +4696,25 @@ mod autonomous_pilot{
         p.validate().expect("actual readiness response forwarded through version validation");p
     }
 
+
+    // B27b: no reorder or fixture permutation inference. The contract
+    // supplies fixed 32-byte rows, 29-byte values and unique tags. A
+    // missing search returns MAX; slicing the whole row at that offset
+    // fails deterministically rather than wrapping an offset into a hit.
+    fn strided_offer_wait_root(rows:u32)->Program{
+        let mut p=fused_offer_wait_root(rows,false);
+        let b=p.functions[0].blocks.iter_mut().find(|b|b.id=="hash").unwrap();
+        let i=|id,op|Instruction{id,op};
+        b.instructions=vec![
+            i(10,Op::ConstU32(0)),i(11,Op::ByteAt(41,10)),
+            i(12,Op::ConstU32(32)),i(13,Op::ConstU32(rows)),
+            i(14,Op::FindByteStrided(91,10,12,13,11)),
+            i(15,Op::Slice(91,14,12)),i(16,Op::ConstU32(3)),i(17,Op::ConstU32(29)),
+            i(42,Op::Slice(15,16,17))
+        ];
+        p.validate().expect("bounded fixed-width byte search");p
+    }
+
     #[test]
     fn s29_timed_polling_native(){timed_wait_matrix(&[0]);}
 
@@ -4733,6 +4752,12 @@ mod autonomous_pilot{
             &[80,120,160,200],&[true],&[1500,3000]);
     }
 
+    #[test]
+    fn s29_strided_production_matrix_native(){
+        wait_matrix_grid(&[5,6],&["STABLE","IRREGULAR"],&["JITTER","CLUSTER"],
+            &[80,120,160,200],&[false,true],&[1500]);
+    }
+
     fn wait_matrix(arms:&[u32],tapes:&[&str],arrivals:&[&str]){
         wait_matrix_grid(arms,tapes,arrivals,&[80,200],&[false,true],&[1500]);
     }
@@ -4745,6 +4770,7 @@ mod autonomous_pilot{
         for &ordered in representations{
         for &arm in arms{
         for &grant in grants{
+            if arm==6&&ordered{continue;}
             let rate=64u64;
             let value=|tag:u8,g:u64|(0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31)).wrapping_add((g as u8).wrapping_mul(13))).collect::<Vec<_>>();
             let table=|g:u64,ordered:bool|(0..rows).flat_map(|j|{
@@ -4769,7 +4795,7 @@ mod autonomous_pilot{
             let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
             let demands=(0..24u32).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:((j*7+11)%rows) as u8,version:7+generation(j as usize),price}).collect();
             let endowment=24*price;
-            let p=if arm==0{timed_poll_table_root(rows,ordered)}else if arm==5{fused_offer_wait_root(rows,ordered)}else{bounded_wait_table_root(rows,ordered,arm)};let hash=p.content_hash().unwrap();
+            let p=if arm==0{timed_poll_table_root(rows,ordered)}else if arm==5{fused_offer_wait_root(rows,ordered)}else if arm==6{strided_offer_wait_root(rows)}else{bounded_wait_table_root(rows,ordered,arm)};let hash=p.content_hash().unwrap();
             let raw=p.canonical_bytes();let root_bytes=raw.len();
             let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:grant,..Config::default()};
             let mut w=if arm==0{World::with_timed_table_escrow(cfg,sources,demands,endowment,rate,releases.clone())}
@@ -4895,7 +4921,7 @@ mod autonomous_pilot{
                             assert_eq!(r.payload,offer);
                             if next=="poll_status"{
                                 ready+=1;assert!(!read);
-                                if arm==5{
+                                if matches!(arm,5|6){
                                     // First actual read is the only request
                                     // read. Its full binary feedback is then
                                     // forwarded, never observer-injected.
@@ -4904,7 +4930,7 @@ mod autonomous_pilot{
                                 }
                             }
                             else{
-                                assert_ne!(arm,5);
+                                assert!(!matches!(arm,5|6));
                                 assert_eq!(next,"status");assert!(!read);
                                 let mut binding=vec![0];binding.extend_from_slice(&(7+generation(slot)).to_le_bytes());
                                 let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
@@ -4917,7 +4943,7 @@ mod autonomous_pilot{
                     Some(Action::Read{key,..}) if key==TABLE_VERSION=>{
                         assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
                         assert_eq!(r.payload,(7+generation(slot)).to_le_bytes());assert_eq!(r.a_credited,0);version_reads+=1;
-                        if arm==5{
+                        if matches!(arm,5|6){
                             assert!(read);
                             let mut offer=vec![0];offer.extend(w.state.objects[OFFER].bytes.clone());
                             let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
@@ -4927,7 +4953,7 @@ mod autonomous_pilot{
                     Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
                         assert!(slot<24&&k>=releases[slot]);assert_eq!(r.code,Code::Ok);
                         assert_eq!(r.payload,table(generation(slot),false));assert_eq!(r.a_credited,0);source_reads+=1;
-                        if arm==5{
+                        if matches!(arm,5|6){
                             assert!(read);
                             let mut offer=vec![0];offer.extend(w.state.objects[OFFER].bytes.clone());
                             let forwarded=&h.vm_continuation.as_ref().unwrap().awaiting.as_ref().unwrap().forwarded;
@@ -4950,7 +4976,7 @@ mod autonomous_pilot{
                         assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
                         assert!(h.local_wait.is_some()&&h.pending_feedback.is_none());
                         // An offer may arrive between the missing poll and the request.
-                        let retain=matches!(arm,3|5)||(arm==4&&!cold_next);
+                        let retain=matches!(arm,3|5|6)||(arm==4&&!cold_next);
                         let expected=if arm==1{(0,"",8)}else if arm==4&&!cold_next{(1,OFFER,16)}else{(1,OFFER,64)};
                         assert_eq!((*mode,key.as_str(),*duration),expected);
                         if arm==4&&cold_next{cold_regs+=1;cold_next=false;}
@@ -4986,8 +5012,8 @@ mod autonomous_pilot{
             assert_eq!(credit,price*slot as u64);assert!(ready>=slot as u64);
             assert_eq!(registrations,wake_ready+wake_timeout+u64::from(wait.is_some()));
             assert_eq!(wait_fees,wait_ticks+rent_paid);
-            if matches!(arm,3|5){assert_eq!(returns,0,"retry bound must not truncate this horizon");}
-            if arm==5{assert!(offer_reads<=absent+ready+1);}
+            if matches!(arm,3|5|6){assert_eq!(returns,0,"retry bound must not truncate this horizon");}
+            if matches!(arm,5|6){assert!(offer_reads<=absent+ready+1);}
             let attributed=offer_read_fees+source_fees+version_fees+output_fees;
             assert!(attributed<=fees);let other_fees=fees-attributed;
             if arm==4{assert_eq!(short_timeouts,cold_regs+u64::from(cold_next));assert!(returns<=cold_regs);}

@@ -1,0 +1,27 @@
+name: S29 B27b Strided Search Production Matrix
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-strided-production.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frozen 96 matched production trajectories
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test -p ocee-world-kernel s29_strided_production_matrix_native -- --show-output 2>&1 | tee "$RUNNER_TEMP/b27b.log"
+      - name: Publish native report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: b27b-native-log
+          path: ${{ runner.temp }}/b27b.log

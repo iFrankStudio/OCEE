@@ -1,10 +1,5 @@
 name: S29 B27a Generic Strided Search Contract
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-strided-search.yml'
-      - 'crates/organism-vm/src/lib.rs'
   workflow_dispatch:
 permissions:
   contents: read

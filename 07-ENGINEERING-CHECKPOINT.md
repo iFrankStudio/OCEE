@@ -1501,3 +1501,8 @@
 ### B26验收与B27a通用等步长搜索契约
 - [CI #47038814138](https://github.com/iFrankStudio/OCEE/actions/runs/47038814138) @472f139：64唯一复演145.57s；1500额度80/120/160/200完整0/6/6/6，3000为1/6/7/8（各8）；全后3epoch严格增长两额度均0/0/3/6。64不规则200高额度24/24但JITTER储备1400/1319/1252/621，CLUSTER1800/1997/1735/1355；初始资本与经营成本皆制约，非普遍维持。停止额度/价格调参。
 - B27a [契约](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：B5索引构建昂贵、B25/B26原表扫描及大表重排首拒。新增纯VM通用FindByteStrided（显式start/stride/count/wanted，绝对首匹配或MAX，1..1024、溢出/边界检查，每探测1A加1固定，全部探测），非buyer/TLV专用，旧语义/费用不变。原生任意字节、拒绝、复演、TLV回归及workspace门禁后才做B27b实际产出；研究者扩展非个体自主发明。待原生，G0 GO/G1,G2 NO-GO。
+
+
+### B27a验收与B27b等步长生产对照
+- [CI #47040162082](https://github.com/iFrankStudio/OCEE/actions/runs/47040162082) @295c93b：新增契约1/1、TLV回归3/3、workspace编译通过；真实逐探测费用、边界/类型、首命中/缺失及恢复复演验证。尚非生产收益证据。
+- B27b [协议](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：32环境×B25原表扫描/重排/新原表等步长（96），1500启动、80/120/160/200，实际请求tag与源bytes，固定记录形状来自契约、缺失MAX切片故障，未推断fixture排列；仅hash块改动，逐探测付费、保留原状态租费、实际结算和复演。按完整配对费用/完成数/后三周期严格净增长区分收益，非自我发明。待原生，G0 GO/G1,G2 NO-GO。
