@@ -1612,3 +1612,8 @@
 ### 2026-12-04 — B32m 摘要修复系列收束与 B33a 非生成式验证边界
 - [B32m CI #47142054972](https://github.com/iFrankStudio/OCEE/actions/runs/47142054972) @4fe773d 原生1/1 (12.60s)，6精确复演，B32l回归1/1 (10.26s)；[证据](./experiments/E001/evidence/B32m-earned-direct-fallback-native.txt)。两布局一致：延期修复/重复参考/直接生产均24项，终386/958/3006A，运行7944/7372/5324A，安装1363/1199/1376A。直接路径仅2次候选EXEC、余21项每项成本199A、收入300A；相对修复节2620运行A及2607含安装A。验证器已能生成完整产物，当前修复没有净生产价值。结束B32摘要修复系列，不调参；保留机制证据及负结果。
 - [B33a协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：复用现有表买方、人工确定性16行数据、正确查找/固定首行错误工具×tag0/7四个宿主驱动预检。独立不可变验证器只对候选收据与预承诺摘要执行SHA256及相等判断，返回Bool而非产物；独立买方对真实写入结算，包括故意错误写入的零信用对照，复演精确。承诺目前由宿主传入，非自主控制器或真实付费观察；公开源仍可直接查找，不主张难以求解或工具必要。后续通过绑定offer/version的真实承诺读取和直接生产对照检验工具净价值，未新增世界规则或VM指令。[CI #47148171115](https://github.com/iFrankStudio/OCEE/actions/runs/47148171115) @2f62579 运行中。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33a 非生成式验证验收与 B33b 付费承诺观察
+- [B33a CI #47148171115](https://github.com/iFrankStudio/OCEE/actions/runs/47148171115) @2f62579，原生1/1 (0.05s)，4精确复演；[证据](./experiments/E001/evidence/B33a-commitment-boundary-native.txt)。正确工具两tag均正确、29A；错误固定首行工具13A，tag0碰巧正确/tag7失败。Bool验证器25A，独立买方正确才付300A，错误零支付。承诺由宿主传入，非自主控制。
+- [B33b协议与实现](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：新增显式启用的有限FIFO表买方付费观察 `/sys/table-commitment`，只返回当前未结算任务nonce16+source version8+offer index8+收据摘要32；费用1..128A，测试8A。核对公开对象、版本、账本、期限与未结算状态；无产物字节、未来报价、候选查询、赠资或结算规则改变，旧模式默认不启用。两版本真实读取/结算、重复读、结束收费NotFound、旧模式不收费及精确复演测试。尚属宿主驱动契约验收，未实现自主控制器，公开源直接求解仍是必要对照。[CI #47148860622](https://github.com/iFrankStudio/OCEE/actions/runs/47148860622) @f312d09 运行中。G0 GO/G1,G2 NO-GO。
