@@ -5218,13 +5218,37 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_amortization_native(){
+        earned_revision_verification_matrix(&[0,1],&[true]);
+    }
+
+    #[test]
+    fn s29_earned_revision_verification_native(){
+        earned_revision_verification_matrix(&[0,1,2],&[true,false]);
+    }
+
+    fn earned_revision_verification_matrix(modes:&[u32],verification:&[bool]){
         let old=earned_digest_tool(false);let new=earned_digest_tool(true);
         let old_hash=old.content_hash().unwrap();let new_hash=new.content_hash().unwrap();
         let old_key=format!("/self/versions/{old_hash}");let new_key=format!("/self/versions/{new_hash}");
         const REG:&str="/self/tools/production-digest";
         for size in [64usize,128]{
-        for revise in [false,true]{
-            let p=earned_revision_reuse_root(&old_hash,revise);let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
+        for &mode in modes{
+        for &verify_each in verification{
+            assert!(mode<=2);
+            let revise=mode==1;let efficient_genesis=mode==2;
+            let (initial,initial_hash,initial_key)=if efficient_genesis{(&new,&new_hash,&new_key)}else{(&old,&old_hash,&old_key)};
+            let mut p=earned_revision_reuse_root(initial_hash,revise);
+            if !verify_each{
+                // Keep first candidate verification unchanged. For later
+                // jobs retain EXEC success checks and actual digest parsing;
+                // the independent buyer still verifies every result.
+                let b=p.functions[0].blocks.iter_mut().find(|b|b.id=="reuse_verify_digest").unwrap();
+                assert!(matches!(b.instructions.iter().find(|i|i.id==14).unwrap().op,Op::Sha256(82)));
+                b.instructions.retain(|i|i.id!=14);
+                b.instructions.iter_mut().find(|i|i.id==13).unwrap().op=Op::ConstBool(true);
+                p.validate().expect("one-time validation ablation");
+            }
+            let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();
             let tasks=(0..24usize).map(|j|{
                 let input=if j==0{vec![44,7,2]}else{(0..size).map(|k|((k*7+j*3+k/10)%10) as u8).collect()};
                 (TransformTask{task_id:((b'a'+j as u8) as char).to_string(),examples:vec![],held_out_input:input},
@@ -5234,7 +5258,7 @@ mod autonomous_pilot{
             let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
             let mut w=World::with_bounded_transform_sequence(cfg,tasks.clone(),endowment,Some(24)).unwrap();
             w.state.transform_escrow.as_mut().unwrap().earned_a=Some(0);
-            for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(REG.into(),old_hash.as_bytes().to_vec()),
+            for (key,bytes) in [(initial_key.clone(),initial.canonical_bytes()),(REG.into(),initial_hash.as_bytes().to_vec()),
                 (format!("/self/versions/{hash}"),raw.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
                 assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
             }
@@ -5276,11 +5300,11 @@ mod autonomous_pilot{
                         assert!(revise&&installed&&execs==1&&!adopted);assert_eq!(bytes,new_hash.as_bytes());assert_eq!(*expected_version,Some(0));adopted=true;
                     },
                     Some(Action::Read{key,..}) if key==REG=>{
-                        assert_eq!(paid,2);assert_eq!(registry_reads,0);assert_eq!(r.payload,if revise{new_hash.as_bytes()}else{old_hash.as_bytes()});registry_reads+=1;
+                        assert_eq!(paid,2);assert_eq!(registry_reads,0);assert_eq!(r.payload,if revise||efficient_genesis{new_hash.as_bytes()}else{old_hash.as_bytes()});registry_reads+=1;
                     },
                     Some(Action::Exec{program_hash,input,..})=>{
                         assert!(paid>=1&&paid<24&&k>=32);assert_eq!(execs,paid-1);
-                        assert_eq!(program_hash,if revise{&new_hash}else{&old_hash});
+                        assert_eq!(program_hash,if revise||efficient_genesis{&new_hash}else{&old_hash});
                         if paid>=2{assert_eq!(registry_reads,1);assert_eq!(adopted,revise);}
                         assert_eq!(input,&tasks[paid].0.held_out_input);
                         assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(Sha256::digest(input).to_vec()));
@@ -5298,15 +5322,17 @@ mod autonomous_pilot{
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
             assert!(paid>0);assert_eq!(at32,1000);
-            assert_eq!(w.state.objects[&old_key].bytes,old.canonical_bytes());
-            assert_eq!(w.state.objects.contains_key(&new_key),installed);
-            assert_eq!(w.state.objects[REG].bytes,if adopted{new_hash.as_bytes()}else{old_hash.as_bytes()});
+            assert_eq!(w.state.objects[initial_key].bytes,initial.canonical_bytes());
+            assert_eq!(w.state.objects.contains_key(&old_key),!efficient_genesis);
+            assert_eq!(w.state.objects.contains_key(&new_key),installed||efficient_genesis);
+            assert_eq!(w.state.objects[REG].bytes,if adopted||efficient_genesis{new_hash.as_bytes()}else{old_hash.as_bytes()});
             assert_eq!(w.state.objects[REG].version,u64::from(adopted));
             assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("S29_EARNED_AMORTIZE size={size} revise={revise} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+            println!("S29_EARNED_AMORTIZE size={size} mode={mode} verify_each={verify_each} revise={revise} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
                 raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+        }
         }
         }
     }
