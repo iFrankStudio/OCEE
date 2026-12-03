@@ -1,9 +1,5 @@
 name: S29 B27b Strided Search Production Matrix
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-strided-production.yml'
   workflow_dispatch:
 permissions:
   contents: read
