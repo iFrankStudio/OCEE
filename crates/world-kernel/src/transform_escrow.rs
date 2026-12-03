@@ -4822,11 +4822,25 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_ready_choice_production_native(){
+        ready_choice_matrix(&["JITTER","CLUSTER"],&[160,200],&[1500],&["ALTERNATING"]);
+    }
+
+    // B31 mechanism challenge: only the first simultaneous pair differs.
+    // Extreme payment contrast and lower startup are explicit external
+    // counterfactuals; no new root, fee, grant renewal or parameter sweep.
+    #[test]
+    fn s29_ready_choice_liquidity_cliff_native(){
+        ready_choice_matrix(&["CLUSTER"],&[200],&[1200,1500],&["FIRST_LOW","FIRST_HIGH"]);
+    }
+
+    fn ready_choice_matrix(arrivals:&[&str],means:&[u64],grants:&[u64],price_orders:&[&str]){
         const MENU:&str="/sys/table-ready-menu";
         for rows in [16u32,64]{
         for tape in ["STABLE","IRREGULAR"]{
-        for arrival in ["JITTER","CLUSTER"]{
-        for mean in [160u64,200]{
+        for &arrival in arrivals{
+        for &mean in means{
+        for &grant in grants{
+        for &price_order in price_orders{
         for mode in 0..3u32{
             let generation=|j:usize|if tape=="STABLE"{0}else{[3usize,8,14,19,22].iter().filter(|&&cut|j>=cut).count() as u64};
             let value=|tag:u8,g:u64|(0..29u8).map(|j|tag.wrapping_mul(17).wrapping_add(j.wrapping_mul(31)).wrapping_add((g as u8).wrapping_mul(13))).collect::<Vec<_>>();
@@ -4836,7 +4850,12 @@ mod autonomous_pilot{
             }).collect::<Vec<_>>();
             let releases=if arrival=="JITTER"{vec![7,15,48,53,80,99,111,146,151,174,208,219,236,270,273,310,328,341,374,392,407,436,455,487]}
                 else{vec![11,11,11,31,31,75,75,75,75,149,149,149,170,170,238,238,238,307,307,307,360,430,430,480]};
-            let payment=(0..24usize).map(|j|if j%2==0{mean-80}else{mean+80}).collect::<Vec<_>>();
+            let payment=(0..24usize).map(|j|match price_order{
+                "ALTERNATING"=>if j%2==0{mean-80}else{mean+80},
+                "FIRST_LOW"=>match j{0=>1,1=>2*mean-1,_=>mean},
+                "FIRST_HIGH"=>match j{0=>2*mean-1,1=>1,_=>mean},
+                _=>panic!("unfrozen payment order")
+            }).collect::<Vec<_>>();
             let tag=|j:usize|((j as u32*7+11)%rows) as u8;
             let offer=|j:usize|{let mut b=vec![(j+1) as u8;16];b.push(tag(j));b};
             let key_for=|j:usize|format!("/self/artifact-result/{}",format!("{:02x}",j+1).repeat(16));
@@ -4844,7 +4863,7 @@ mod autonomous_pilot{
             let sources=(0..=generation(23)).map(|g|TableSource{version:7+g,bytes:table(g,false)}).collect();
             let demands=(0..24usize).map(|j|TableDemand{nonce:[(j+1) as u8;16],tag:tag(j),version:7+generation(j),price:payment[j]}).collect();
             let endowment=24*mean;assert_eq!(payment.iter().sum::<u64>(),endowment);
-            let grant=1500u64;let p=if mode==0{fused_offer_wait_root(rows,true)}else{menu_choice_wait_root(rows,mode)};
+            let p=if mode==0{fused_offer_wait_root(rows,true)}else{menu_choice_wait_root(rows,mode)};
             let hash=p.content_hash().unwrap();let raw=p.canonical_bytes();let root_b=raw.len();
             let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:grant,..Config::default()};
             let mut w=World::with_choice_table_escrow(cfg,sources,demands,endowment,releases.clone()).unwrap();
@@ -4856,6 +4875,9 @@ mod autonomous_pilot{
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
             let mut fees=setup;let mut quota=grant-setup;let mut earned=0u64;let mut expired=0u64;let mut credit=0u64;
             let mut paid=vec![false;24];let mut sequence=vec![];let mut selected:Option<usize>=None;let mut cached_generation=None;
+            let mut first_pair_trace=vec![];let mut first_pair_min=quota+earned;
+            let mut settle_before=vec![];let mut settle_after=vec![];let mut settlement_steps=vec![];
+            let mut epoch_min=[u64::MAX;4];epoch_min[0]=quota+earned;
             let mut gas_stop=false;let mut fail_block=String::from("none");let mut fail_pc=0;let mut fail_before=0;
             let mut menu_reads=0u64;let mut menu_fees=0u64;let mut two=0u64;let mut opportunities=0u64;let mut selections=0u64;let mut second_paid=0u64;
             let mut source_reads=0u64;let mut version_reads=0u64;let mut latency=0u64;let mut absent=0u64;
@@ -4889,6 +4911,8 @@ mod autonomous_pilot{
                 }
                 assert_eq!(e.idle_rent.unwrap().paid_a,rent_paid);assert_eq!(e.idle_rent.unwrap().remainder,remainder);
                 epoch_earned[ep]=earned;
+                epoch_min[ep]=epoch_min[ep].min(before).min(quota+earned);
+                if sequence.len()<2{first_pair_min=first_pair_min.min(before).min(quota+earned);}
                 let h=&w.state.organisms[&ORGANISM_ID];
                 let action=&w.audit.last().unwrap().action;
                 if matches!(action,Some(Action::Read{key,..}) if key==MENU){menu_reads+=1;menu_fees+=fee;}
@@ -4930,6 +4954,8 @@ mod autonomous_pilot{
                         assert_eq!(key,&key_for(j));assert_eq!(bytes,&output(j));assert_eq!(*expected_version,None);
                         assert_eq!(w.state.objects[key].bytes,*bytes);assert_eq!(r.a_credited,payment[j]);
                         assert!(!w.state.objects.contains_key(OFFER));if j!=eligible[0]{second_paid+=1;}
+                        if sequence.len()<2{first_pair_trace.push(format!("{j}:{k}:{before}:{}:{}",payment[j],quota+earned));}
+                        settle_before.push(before);settle_after.push(quota+earned);settlement_steps.push(k);
                         cached_generation=Some(generation(j));paid[j]=true;sequence.push(j);latency+=k-releases[j];
                     },
                     Some(Action::WaitLocal{mode,key,duration,..})=>{
@@ -4955,8 +4981,14 @@ mod autonomous_pilot{
             for j in 0..24{if paid[j]{assert_eq!(w.state.objects[&key_for(j)].bytes,output(j));}
                 else{assert!(!w.state.objects.contains_key(&key_for(j)));}}
             let csv=|a:[u64;4]|a.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("S29_READY_CHOICE mode={mode} rows={rows} tape={tape} arrival={arrival} mean={mean} root_hash={hash} root_B={root_b} completed={} step={} gas_stop={gas_stop} fail_block={fail_block} fail_pc={fail_pc} fail_before_A={fail_before} sequence={} menu_reads={menu_reads} menu_fees_A={menu_fees} two={two} opportunities={opportunities} selections={selections} second_paid={second_paid} source_reads={source_reads} version_reads={version_reads} absent={absent} registrations={registrations} wait_ticks={wait_ticks} residency_Bticks={residency} rent_A={rent_paid} latency_ticks={latency} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} payer_A={} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={} replay=true",
-                sequence.len(),w.state.step,sequence.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","),endowment-credit,csv(epoch_fees),csv(epoch_credit),csv(epoch_earned),epoch_count.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","));
+            println!("S29_READY_CHOICE mode={mode} grant={grant} price_order={price_order} rows={rows} tape={tape} arrival={arrival} mean={mean} root_hash={hash} root_B={root_b} completed={} step={} gas_stop={gas_stop} fail_block={fail_block} fail_pc={fail_pc} fail_before_A={fail_before} sequence={} menu_reads={menu_reads} menu_fees_A={menu_fees} two={two} opportunities={opportunities} selections={selections} second_paid={second_paid} source_reads={source_reads} version_reads={version_reads} absent={absent} registrations={registrations} wait_ticks={wait_ticks} residency_Bticks={residency} rent_A={rent_paid} latency_ticks={latency} setup_A={setup} lifecycle_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} quota_A={quota} payer_A={} epoch_fees_A={} epoch_credit_A={} epoch_earned_A={} epoch_completed={} epoch_min_A={} first_pair_min_A={first_pair_min} first_pair_trace={} settle_before_A={} settle_after_A={} settlement_steps={} replay=true",
+                sequence.len(),w.state.step,sequence.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","),endowment-credit,csv(epoch_fees),csv(epoch_credit),csv(epoch_earned),epoch_count.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","),
+                epoch_min.iter().map(|x|if *x==u64::MAX{"NA".into()}else{x.to_string()}).collect::<Vec<_>>().join(","),
+                first_pair_trace.join(","),settle_before.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","),
+                settle_after.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","),
+                settlement_steps.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(","));
+        }
+        }
         }
         }
         }

@@ -1,9 +1,5 @@
 name: S29 B30b Paid Ready Choice Production
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-menu-production.yml'
   workflow_dispatch:
 permissions:
   contents: read
