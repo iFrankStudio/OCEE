@@ -1,0 +1,108 @@
+source_sha=83ceedfdbfa8d604d0730887bed4e353b190ece4
+run_id=47062932441
+job_id=144102635848
+native_job_result=success
+S29_EARNED_AMORTIZE size=64 mode=0 verify_each=true revise=false root_hash=577e563c4cfed795154b833d781654c580a828487ac67dbd5abda4a924b7a704 install_A=869 root_B=13300 paid=24 step=103 execs=23 registry_reads=1 installed=false adopted=false gas_stop=false fail_block=none at32_A=1000 exec_A=713 edit_action_slice_A=0 fees_A=7158 credit_A=7900 expired_A=106 earned_A=892 prefix_fees_A=150,460,781,1085,1388,1688,1991,2294,2598,2901,3202,3505,3808,4112,4415,4715,5018,5321,5625,5928,6229,6532,6835,7140 prefix_earned_A=1000,990,969,965,962,962,959,956,952,949,948,945,942,938,935,935,932,929,925,922,921,918,915,910 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101 replay=true
+S29_EARNED_AMORTIZE size=64 mode=0 verify_each=false revise=false root_hash=a87083ecce2e0f502403522fa68e938315cdeaab7aa57f3df706552d27d3fe29 install_A=867 root_B=13270 paid=24 step=103 execs=23 registry_reads=1 installed=false adopted=false gas_stop=false fail_block=none at32_A=1000 exec_A=713 edit_action_slice_A=0 fees_A=6850 credit_A=7900 expired_A=106 earned_A=1200 prefix_fees_A=150,460,767,1057,1346,1632,1921,2210,2500,2789,3076,3365,3654,3944,4233,4519,4808,5097,5387,5676,5963,6252,6541,6832 prefix_earned_A=1000,990,983,993,1004,1018,1029,1040,1050,1061,1074,1085,1096,1106,1117,1131,1142,1153,1163,1174,1187,1198,1209,1218 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101 replay=true
+S29_EARNED_AMORTIZE size=64 mode=1 verify_each=true revise=true root_hash=d5c8255f0bde5ef0a75f29d2b20532aa51a8ce3085a639dbbfd4ec8e4bc8a657 install_A=869 root_B=13298 paid=24 step=106 execs=23 registry_reads=1 installed=true adopted=true gas_stop=false fail_block=none at32_A=1000 exec_A=460 edit_action_slice_A=345 fees_A=7154 credit_A=7900 expired_A=106 earned_A=896 prefix_fees_A=150,698,1008,1301,1593,1882,2174,2466,2759,3051,3341,3633,3925,4218,4510,4799,5091,5383,5676,5968,6258,6550,6842,7136 prefix_earned_A=1000,752,742,749,757,768,776,784,791,799,809,817,825,832,840,851,859,867,874,882,892,900,908,914 prefix_steps=31,37,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101,104 replay=true
+S29_EARNED_AMORTIZE size=64 mode=1 verify_each=false revise=true root_hash=4b3a28bacc69ee6fcbc95b9112cfdc54adb3dfa770294f33dea89558f314335a install_A=867 root_B=13268 paid=24 step=106 execs=23 registry_reads=1 installed=true adopted=true gas_stop=false fail_block=none at32_A=1000 exec_A=460 edit_action_slice_A=345 fees_A=6846 credit_A=7900 expired_A=106 earned_A=1204 prefix_fees_A=150,698,994,1273,1551,1826,2104,2382,2661,2939,3215,3493,3771,4050,4328,4603,4881,5159,5438,5716,5992,6270,6548,6828 prefix_earned_A=1000,752,756,777,799,824,846,868,889,911,935,957,979,1000,1022,1047,1069,1091,1112,1134,1158,1180,1202,1222 prefix_steps=31,37,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101,104 replay=true
+S29_EARNED_AMORTIZE size=64 mode=2 verify_each=true revise=false root_hash=fdc5e26327b5a4c136d0f65e66a61a6258a216ab1532b316d779b4e96b302457 install_A=870 root_B=13300 paid=24 step=103 execs=23 registry_reads=1 installed=false adopted=false gas_stop=false fail_block=none at32_A=1000 exec_A=460 edit_action_slice_A=0 fees_A=6905 credit_A=7900 expired_A=106 earned_A=1145 prefix_fees_A=150,449,759,1052,1344,1633,1925,2217,2510,2802,3092,3384,3676,3969,4261,4550,4842,5134,5427,5719,6009,6301,6593,6887 prefix_earned_A=1000,1001,991,998,1006,1017,1025,1033,1040,1048,1058,1066,1074,1081,1089,1100,1108,1116,1123,1131,1141,1149,1157,1163 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101 replay=true
+S29_EARNED_AMORTIZE size=64 mode=2 verify_each=false revise=false root_hash=c4c68426b3ccb37ddf6772ab23617837f23367ec35b3aeeb841be334b8c6dc2b install_A=868 root_B=13270 paid=24 step=103 execs=23 registry_reads=1 installed=false adopted=false gas_stop=false fail_block=none at32_A=1000 exec_A=460 edit_action_slice_A=0 fees_A=6597 credit_A=7900 expired_A=106 earned_A=1453 prefix_fees_A=150,449,745,1024,1302,1577,1855,2133,2412,2690,2966,3244,3522,3801,4079,4354,4632,4910,5189,5467,5743,6021,6299,6579 prefix_earned_A=1000,1001,1005,1026,1048,1073,1095,1117,1138,1160,1184,1206,1228,1249,1271,1296,1318,1340,1361,1383,1407,1429,1451,1471 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101 replay=true
+S29_EARNED_AMORTIZE size=128 mode=0 verify_each=true revise=false root_hash=577e563c4cfed795154b833d781654c580a828487ac67dbd5abda4a924b7a704 install_A=869 root_B=13300 paid=13 step=72 execs=13 registry_reads=1 installed=false adopted=false gas_stop=true fail_block=reuse_second_emit at32_A=1000 exec_A=507 edit_action_slice_A=0 fees_A=4749 credit_A=4600 expired_A=106 earned_A=1 prefix_fees_A=150,509,884,1242,1599,1956,2314,2671,3028,3383,3740,4092,4449 prefix_earned_A=1000,941,866,808,751,694,636,579,522,467,410,358,301 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68 replay=true
+S29_EARNED_AMORTIZE size=128 mode=0 verify_each=false revise=false root_hash=a87083ecce2e0f502403522fa68e938315cdeaab7aa57f3df706552d27d3fe29 install_A=867 root_B=13270 paid=18 step=87 execs=18 registry_reads=1 installed=false adopted=false gas_stop=true fail_block=reuse_second_emit at32_A=1000 exec_A=702 edit_action_slice_A=0 fees_A=6246 credit_A=6100 expired_A=106 earned_A=4 prefix_fees_A=150,509,866,1206,1545,1884,2224,2563,2902,3239,3578,3912,4251,4591,4930,5269,5609,5948 prefix_earned_A=1000,941,884,844,805,766,726,687,648,611,572,538,499,459,420,381,341,302 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83 replay=true
+S29_EARNED_AMORTIZE size=128 mode=1 verify_each=true revise=true root_hash=d5c8255f0bde5ef0a75f29d2b20532aa51a8ce3085a639dbbfd4ec8e4bc8a657 install_A=869 root_B=13298 paid=11 step=69 execs=11 registry_reads=1 installed=true adopted=true gas_stop=true fail_block=reuse_second_emit at32_A=1000 exec_A=264 edit_action_slice_A=344 fees_A=4135 credit_A=4000 expired_A=106 earned_A=15 prefix_fees_A=150,743,1103,1446,1788,2130,2473,2815,3157,3497,3839 prefix_earned_A=1000,707,647,604,562,520,477,435,393,353,311 prefix_steps=31,37,41,44,47,50,53,56,59,62,65 replay=true
+S29_EARNED_AMORTIZE size=128 mode=1 verify_each=false revise=true root_hash=4b3a28bacc69ee6fcbc95b9112cfdc54adb3dfa770294f33dea89558f314335a install_A=867 root_B=13268 paid=18 step=90 execs=18 registry_reads=1 installed=true adopted=true gas_stop=true fail_block=reuse_second_emit at32_A=1000 exec_A=432 edit_action_slice_A=344 fees_A=6246 credit_A=6100 expired_A=106 earned_A=4 prefix_fees_A=150,743,1085,1410,1734,2058,2383,2707,3031,3353,3677,3996,4320,4645,4969,5293,5618,5942 prefix_earned_A=1000,707,665,640,616,592,567,543,519,497,473,454,430,405,381,357,332,308 prefix_steps=31,37,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86 replay=true
+S29_EARNED_AMORTIZE size=128 mode=2 verify_each=true revise=false root_hash=fdc5e26327b5a4c136d0f65e66a61a6258a216ab1532b316d779b4e96b302457 install_A=870 root_B=13300 paid=17 step=84 execs=17 registry_reads=1 installed=false adopted=false gas_stop=true fail_block=reuse_second_emit at32_A=1000 exec_A=408 edit_action_slice_A=0 fees_A=5940 credit_A=5800 expired_A=106 earned_A=10 prefix_fees_A=150,494,854,1197,1539,1881,2224,2566,2908,3248,3590,3927,4269,4612,4954,5296,5639 prefix_earned_A=1000,956,896,853,811,769,726,684,642,602,560,523,481,438,396,354,311 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80 replay=true
+S29_EARNED_AMORTIZE size=128 mode=2 verify_each=false revise=false root_hash=c4c68426b3ccb37ddf6772ab23617837f23367ec35b3aeeb841be334b8c6dc2b install_A=868 root_B=13270 paid=24 step=103 execs=23 registry_reads=1 installed=false adopted=false gas_stop=false fail_block=none at32_A=1000 exec_A=552 edit_action_slice_A=0 fees_A=7649 credit_A=7900 expired_A=106 earned_A=401 prefix_fees_A=150,494,836,1161,1485,1809,2134,2458,2782,3104,3428,3747,4071,4396,4720,5044,5369,5693,6017,6339,6663,6982,7306,7631 prefix_earned_A=1000,956,914,889,865,841,816,792,768,746,722,703,679,654,630,606,581,557,533,511,487,468,444,419 prefix_steps=31,34,38,41,44,47,50,53,56,59,62,65,68,71,74,77,80,83,86,89,92,95,98,101 replay=true
+
+Independent matched-prefix audit (install included; first_post_edit_break_even=0 means none):
+[
+  {
+    "size": "64",
+    "verify": "true",
+    "common": 24,
+    "revision_minus_keep_last": -4,
+    "first_post_edit_break_even": 24,
+    "paid": [
+      "24",
+      "24",
+      "24"
+    ],
+    "earned": [
+      "892",
+      "896",
+      "1145"
+    ],
+    "fees_including_install": [
+      8027,
+      8023,
+      7775
+    ]
+  },
+  {
+    "size": "64",
+    "verify": "false",
+    "common": 24,
+    "revision_minus_keep_last": -4,
+    "first_post_edit_break_even": 24,
+    "paid": [
+      "24",
+      "24",
+      "24"
+    ],
+    "earned": [
+      "1200",
+      "1204",
+      "1453"
+    ],
+    "fees_including_install": [
+      7717,
+      7713,
+      7465
+    ]
+  },
+  {
+    "size": "128",
+    "verify": "true",
+    "common": 11,
+    "revision_minus_keep_last": 99,
+    "first_post_edit_break_even": 0,
+    "paid": [
+      "13",
+      "11",
+      "17"
+    ],
+    "earned": [
+      "1",
+      "15",
+      "10"
+    ],
+    "fees_including_install": [
+      5618,
+      5004,
+      6810
+    ]
+  },
+  {
+    "size": "128",
+    "verify": "false",
+    "common": 18,
+    "revision_minus_keep_last": -6,
+    "first_post_edit_break_even": 18,
+    "paid": [
+      "18",
+      "18",
+      "24"
+    ],
+    "earned": [
+      "4",
+      "4",
+      "401"
+    ],
+    "fees_including_install": [
+      7113,
+      7113,
+      8517
+    ]
+  }
+]
