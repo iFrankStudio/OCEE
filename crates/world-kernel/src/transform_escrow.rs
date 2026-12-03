@@ -5507,45 +5507,50 @@ mod autonomous_pilot{
 
     #[test]
     fn s29_earned_revision_rollback_native(){
-        earned_revision_recovery_matrix(false,false,false,false,false,false,false);
+        earned_revision_recovery_matrix(false,false,false,false,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_verification_native(){
-        earned_revision_recovery_matrix(true,false,false,false,false,false,false);
+        earned_revision_recovery_matrix(true,false,false,false,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_candidate_repair_native(){
-        earned_revision_recovery_matrix(false,true,false,false,false,false,false);
+        earned_revision_recovery_matrix(false,true,false,false,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_reserve_native(){
-        earned_revision_recovery_matrix(false,true,true,false,false,false,false);
+        earned_revision_recovery_matrix(false,true,true,false,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_version_loss_native(){
-        earned_revision_recovery_matrix(false,true,false,true,false,false,false);
+        earned_revision_recovery_matrix(false,true,false,true,false,false,false,false);
     }
 
     #[test]
     fn s29_earned_recovery_failover_native(){
-        earned_revision_recovery_matrix(false,true,false,true,true,false,false);
+        earned_revision_recovery_matrix(false,true,false,true,true,false,false,false);
     }
 
     #[test]
     fn s29_earned_structural_repair_native(){
-        earned_revision_recovery_matrix(false,true,false,true,false,true,false);
+        earned_revision_recovery_matrix(false,true,false,true,false,true,false,false);
     }
 
     #[test]
     fn s29_earned_repair_financing_native(){
-        earned_revision_recovery_matrix(false,true,false,true,false,true,true);
+        earned_revision_recovery_matrix(false,true,false,true,false,true,true,false);
     }
 
-    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool,reserve_matrix:bool,loss_matrix:bool,failover_matrix:bool,structural_matrix:bool,finance_matrix:bool){
+    #[test]
+    fn s29_earned_direct_fallback_native(){
+        earned_revision_recovery_matrix(false,true,false,true,false,true,true,true);
+    }
+
+    fn earned_revision_recovery_matrix(selective_matrix:bool,repair_matrix:bool,reserve_matrix:bool,loss_matrix:bool,failover_matrix:bool,structural_matrix:bool,finance_matrix:bool,direct_matrix:bool){
         const REPAIR_GATE:u32=700;
         // Same old executable in all four arms. Register 6 holds a deliberately
         // stale digest from the first validation sample, not a learned feature.
@@ -5585,9 +5590,10 @@ mod autonomous_pilot{
         }
         for &first in if loss_matrix{&[1280u64][..]}else if reserve_matrix{&[1000u64,1280][..]}else{&[1000u64][..]}{
         for &isolate_old in if structural_matrix{&[true][..]}else if loss_matrix{&[false,true][..]}else{&[false][..]}{
-        for mode in (if finance_matrix{2}else if structural_matrix{1}else{0})..if finance_matrix{5}else if reserve_matrix||failover_matrix||structural_matrix{3}else{2}{
+        for mode in (if direct_matrix{3}else if finance_matrix{2}else if structural_matrix{1}else{0})..if direct_matrix{6}else if finance_matrix{5}else if reserve_matrix||failover_matrix||structural_matrix{3}else{2}{
+            let direct=direct_matrix&&mode==5;
             let deferred=finance_matrix&&mode==3;
-            let reference_only=finance_matrix&&mode==4;
+            let reference_only=finance_matrix&&(mode==4||direct);
             let repair_slot=if deferred{3}else{2};
             let arm=mode==1;
             let structural=structural_matrix&&mode>=2;
@@ -5698,9 +5704,35 @@ mod autonomous_pilot{
                 if deferred||reference_only{
                     let v=bs.iter_mut().find(|b|b.id=="reuse_verify_digest").unwrap();
                     if let Terminator::Branch{if_false,false_args,..}=&mut v.terminator{
-                        *if_false=if deferred{"finance_emit".into()}else{"reuse_second_emit".into()};
+                        *if_false=if deferred{"finance_emit".into()}else if direct{"direct_emit".into()}else{"reuse_second_emit".into()};
                         *false_args=vec![99,81,82,14];
                     }else{panic!("expected mismatch branch");}
+                }
+                if direct{
+                    // A verified mismatch triggers a bounded direct-output
+                    // path. No future use of the defective tool, no repair.
+                    let mut emit=bs.iter().find(|b|b.id=="reuse_second_emit").unwrap().clone();
+                    emit.id="direct_emit".into();
+                    if let Terminator::Yield{next,..}=&mut emit.terminator{*next="direct_written".into();}else{panic!("emit");}
+                    let mut read=bs.iter().find(|b|b.id=="reuse_read_second").unwrap().clone();
+                    read.id="direct_read".into();
+                    if let Terminator::Yield{next,..}=&mut read.terminator{*next="direct_input".into();}else{panic!("read");}
+                    let mut input=bs.iter().find(|b|b.id=="reuse_second_input").unwrap().clone();
+                    input.id="direct_input".into();
+                    input.instructions.push(i(83,Op::Sha256(82)));
+                    input.terminator=Terminator::Jump{target:"direct_emit".into(),args:vec![99,81,82,83]};
+                    bs.extend([emit,read,input,
+                        Block{id:"direct_written".into(),params:vec![Param{id:99,ty:Type::Bytes},Param{id:2,ty:Type::Bytes}],
+                            instructions:ok(),terminator:branch("direct_credit",vec![99,2])},
+                        Block{id:"direct_credit".into(),params:vec![Param{id:99,ty:Type::Bytes},Param{id:2,ty:Type::Bytes}],
+                            instructions:vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),
+                                i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                            terminator:Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+                                if_false:"direct_header".into(),false_args:vec![99]}},
+                        Block{id:"direct_header".into(),params:vec![Param{id:99,ty:Type::Bytes}],instructions:vec![],
+                            terminator:Terminator::RepeatBounded{limit:21,body:"direct_read".into(),body_args:vec![99,99],
+                                done:"reuse_done".into(),done_args:vec![]}}
+                    ]);
                 }
                 if deferred{
                     let mut emit=bs.iter().find(|b|b.id=="reuse_second_emit").unwrap().clone();
@@ -5988,6 +6020,10 @@ mod autonomous_pilot{
                 else if reference_only{assert_eq!(pre_repair_paid,paid-2);}
                 else{assert_eq!(pre_repair_paid,0);}
             }
+            if direct{
+                assert_eq!(execs,2);assert_eq!(fallback_execs,0);assert_eq!(repair_reads,0);
+                if !gas_stop{assert_eq!(paid,24);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));}
+            }
             if repair&&faulty{
                 assert_eq!(w.state.objects.contains_key(&repaired_key),repair_written);
                 if repair_written{assert_eq!(w.state.objects[&repaired_key].bytes,repaired.canonical_bytes());}
@@ -5995,8 +6031,8 @@ mod autonomous_pilot{
             assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&hash));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("{} size={size} first={first} mode={mode} structural={structural} deferred={deferred} reference_only={reference_only} pre_repair_paid={pre_repair_paid} digest_reg={digest_reg} repair_valid={repair_valid} isolate_old={isolate_old} moved_at={moved_at:?} unavailable_at={unavailable_at:?} gate_balance={gate_balance:?} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
-                if finance_matrix{"S29_EARNED_REPAIR_FINANCING"}else if structural_matrix{"S29_EARNED_STRUCTURAL_REPAIR"}else if failover_matrix{"S29_EARNED_RECOVERY_FAILOVER"}else if loss_matrix{"S29_EARNED_RECOVERY_VERSION_LOSS"}else if reserve_matrix{"S29_EARNED_RECOVERY_RESERVE"}else if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
+            println!("{} size={size} first={first} mode={mode} structural={structural} direct={direct} deferred={deferred} reference_only={reference_only} pre_repair_paid={pre_repair_paid} digest_reg={digest_reg} repair_valid={repair_valid} isolate_old={isolate_old} moved_at={moved_at:?} unavailable_at={unavailable_at:?} gate_balance={gate_balance:?} faulty={faulty} recovery={recovery} skip_old_verification={skip_old_verification} repair={repair} repair_reads={repair_reads} repair_written={repair_written} mismatch={first_mismatch:?} wrong_writes={wrong_writes} rollback_at={rollback_at:?} fallback_execs={fallback_execs} root_hash={hash} install_A={install} root_B={} paid={paid} step={} execs={execs} registry_reads={registry_reads} installed={installed} adopted={adopted} gas_stop={gas_stop} fail_block={fail_block} at32_A={at32} exec_A={exec_fees} edit_action_slice_A={edit_fees} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} prefix_fees_A={} prefix_earned_A={} prefix_steps={} replay=true",
+                if direct_matrix{"S29_EARNED_DIRECT_FALLBACK"}else if finance_matrix{"S29_EARNED_REPAIR_FINANCING"}else if structural_matrix{"S29_EARNED_STRUCTURAL_REPAIR"}else if failover_matrix{"S29_EARNED_RECOVERY_FAILOVER"}else if loss_matrix{"S29_EARNED_RECOVERY_VERSION_LOSS"}else if reserve_matrix{"S29_EARNED_RECOVERY_RESERVE"}else if repair_matrix{"S29_EARNED_CANDIDATE_REPAIR"}else if selective_matrix{"S29_EARNED_RECOVERY_VERIFY"}else{"S29_EARNED_ROLLBACK"},raw.len(),w.state.step,csv(&prefix_fees),csv(&prefix_earned),csv(&prefix_steps));
         }
         }
         }
