@@ -5586,15 +5586,20 @@ mod autonomous_pilot{
     // a matched productive control, not artificially prohibited.
     #[test]
     fn s29_committed_production_native(){
-        committed_production_matrix(false);
+        committed_production_matrix(false,false);
     }
 
     #[test]
     fn s29_committed_source_reuse_native(){
-        committed_production_matrix(true);
+        committed_production_matrix(true,false);
     }
 
-    fn committed_production_matrix(cache_matrix:bool){
+    #[test]
+    fn s29_committed_reuse_amortization_native(){
+        committed_production_matrix(false,true);
+    }
+
+    fn committed_production_matrix(cache_matrix:bool,amortization:bool){
         let i=|id,op|Instruction{id,op};
         let p=|id,ty|Param{id,ty};
         let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
@@ -5613,11 +5618,18 @@ mod autonomous_pilot{
             let tag=(j*5)%16;let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,generation,tag,91])[..29]);row
         }).collect()};
         let sources=vec![make_source(0),make_source(1)];
-        let demands=[0u8,7,3,9,0,14].iter().enumerate().map(|(j,&tag)|TableDemand{
-            nonce:[(j+1) as u8;16],tag,version:7+(j/3) as u64,price:if j==0{1000}else{300}
+        // Nested deterministic prefixes per generation. The six-offer
+        // fixture is exactly B33c/d; longer tapes extend each generation.
+        let tags=[[0u8,7,3,11,5,15,2,8,6,10,12,4],
+                  [9u8,0,14,1,12,6,8,4,10,5,3,15]];
+        for &per_version in if amortization{&[3usize,6,12][..]}else{&[3usize][..]}{
+        let demands=(0..2*per_version).map(|j|TableDemand{
+            nonce:[(j+1) as u8;16],tag:tags[j/per_version][j%per_version],
+            version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
-        let endowment=2500u64;
-        for mode in if cache_matrix{4..6u32}else{0..4u32}{
+        let n=demands.len();let endowment=demands.iter().map(|d|d.price).sum::<u64>();
+        for &mode in if amortization{&[0u32,4,5][..]}else if cache_matrix{&[4u32,5][..]}else{&[0u32,1,2,3][..]}{
+            let cache_matrix=mode>=4;
             let reuse=mode==5;
             let faulty=mode==2||mode==3;
             let producer=program(Type::Bytes,vec![block("entry",vec![b(0)],lookup(faulty),Terminator::Return{value:10})]);
@@ -5627,7 +5639,7 @@ mod autonomous_pilot{
             direct_ops.push(i(83,Op::Concat(81,10)));
             let mut blocks=vec![
                 block("entry",vec![b(0)],vec![i(90,Op::ConstU32(0))],jump("header",vec![90])),
-                block("header",vec![u(90)],vec![],Terminator::RepeatBounded{limit:6,body:"offer".into(),body_args:vec![90],
+                block("header",vec![u(90)],vec![],Terminator::RepeatBounded{limit:n as u32,body:"offer".into(),body_args:vec![90],
                     done:"done".into(),done_args:vec![90]}),
                 block("offer",vec![u(90)],vec![i(10,literal(OFFER.as_bytes()))],
                     yield_to(WorldCall::ReadBinary,vec![10],"offer_reply",vec![90])),
@@ -5734,7 +5746,7 @@ mod autonomous_pilot{
             let mut quota=12000-install;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
             let mut paid=0usize;let mut execs=0usize;let mut commits=0usize;let mut mismatches=0usize;
             let mut first_paid=None;let mut gas_stop=false;let mut source_reads=0usize;let mut source_at=vec![];let mut prefix_earned=vec![];
-            while w.state.step<220{
+            while w.state.step<if amortization{400}else{220}{
                 let k=w.state.step;if k==128{expired=quota;quota=0;}
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                 let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
@@ -5779,11 +5791,12 @@ mod autonomous_pilot{
             }
             assert!(first_paid.is_some_and(|k|k<128));
             if mode==2{assert_eq!(paid,1);assert_eq!(mismatches,1);assert_eq!(execs,2);assert!(!gas_stop);}
-            else if !gas_stop{assert_eq!(paid,6);assert_eq!(commits,6);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(6)));}
+            else if !gas_stop{assert_eq!(paid,n);assert_eq!(commits,n);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(n as u32)));}
             if mode==0||cache_matrix{assert_eq!(execs,0);}
-            if cache_matrix&&!gas_stop{assert_eq!(source_at,if reuse{vec![0,3]}else{vec![0,1,2,3,4,5]});}
+            if !gas_stop&&mode!=2{assert_eq!(source_at,if reuse{vec![0,per_version]}else{(0..n).collect::<Vec<_>>()});}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("{} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
+            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
+        }
         }
     }
 
