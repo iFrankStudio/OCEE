@@ -6467,6 +6467,9 @@ mod autonomous_pilot{
             block("experience_direct",vec![],vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b"")),i(95,Op::ConstU32(0)),i(90,Op::ConstU32(2))],
                 jump("future_header",vec![18,84,101,95,90]))
         ]);
+        // VM starts at blocks[0], not at a block looked up by its name.
+        let entry=blocks.iter().position(|b|b.id=="entry").expect("consumer entry");
+        let entry=blocks.remove(entry);blocks.insert(0,entry);
         root.validate().expect("experience consumer");root
     }
 

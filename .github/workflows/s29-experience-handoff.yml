@@ -1,4 +1,4 @@
-name: S29 B35a Experience Handoff
+name: S29 B35a Experience Handoff (entry fix)
 on:
   push:
     branches: [main]
