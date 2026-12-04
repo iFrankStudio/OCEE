@@ -6030,6 +6030,8 @@ mod autonomous_pilot{
             nonce:[(j+1) as u8;16],tag,version:7,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
         let endowment=4300u64;
+        let mut prefixes: [Vec<u64>;3]=std::array::from_fn(|_|Vec::new());
+        let mut terminals=[None;3];
         for mode in 0..=2u32{
             let root=measured_observation_root(Some(mode));
             let hash=root.content_hash().expect("transfer graph");
@@ -6071,6 +6073,7 @@ mod autonomous_pilot{
                         assert_eq!(out,&receipt);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
                         assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
                         paid+=1;
+                        prefixes[mode as usize].push(install+fees);
                     },
                     _=>assert_eq!(r.a_credited,0)
                 }
@@ -6097,9 +6100,23 @@ mod autonomous_pilot{
                 else{assert_eq!(source_at,vec![0]);assert_eq!(version_at,std::iter::once(0).chain(0..tags.len()).collect::<Vec<_>>());}
             }
             if !gas_stop{assert_eq!(paid,tags.len());assert_eq!(credit,endowment);}
+            if !gas_stop {terminals[mode as usize]=Some(install+fees);}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             println!("S29_MEASURED_TRANSFER rows={rows} mode={mode} measured={measured:?} paid={paid} source_at={source_at:?} version_at={version_at:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true");
         }
+        // Matched prefixes are observed immediately after the nth real paid
+        // write in the SAME 12-offer tape; exclude later exit overhead here.
+        // Terminal totals below include it. No future count is given to VM.
+        let matched=prefixes.iter().map(Vec::len).min().unwrap();
+        let model_count=if rows==16{10usize}else{3usize}; // prior B34h evidence, observer only
+        let mut first_cache_win=None;let mut first_sample_win=None;
+        for n in 1..=matched{
+            let [sample,direct,cache]=std::array::from_fn(|m|prefixes[m][n-1]);
+            if cache<direct && first_cache_win.is_none(){first_cache_win=Some(n);}
+            if sample<direct.min(cache) && first_sample_win.is_none(){first_sample_win=Some(n);}
+            println!("S29_PAYBACK_PREFIX rows={rows} paid={n} measured_full_A={sample} direct_full_A={direct} cached_full_A={cache} cache_delta_A={} sample_delta_vs_best_A={}",direct as i64-cache as i64,direct.min(cache) as i64-sample as i64);
+        }
+        println!("S29_PAYBACK_PREFIX_SUMMARY rows={rows} matched={matched} prior_marginal_count={model_count} first_fixed_cache_win={first_cache_win:?} first_measured_win={first_sample_win:?} terminal_full_A={terminals:?}");
         }
     }
 

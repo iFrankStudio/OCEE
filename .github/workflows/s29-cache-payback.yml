@@ -1,9 +1,5 @@
 name: S29 B34h Cache Payback
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-cache-payback.yml'
   workflow_dispatch:
 permissions:
   contents: read
