@@ -5898,6 +5898,127 @@ mod autonomous_pilot{
     }
 
     #[test]
+    fn s29_measured_cache_payback_native(){
+        // Preserve B34f's actual matched-path evaluation. Add an observed
+        // pre-acquisition balance and compute the break-even count inside
+        // the VM; there is no input about the future workload.
+        let i=|id,op|Instruction{id,op};
+        let p=|id,ty|Param{id,ty};
+        let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let branch=|condition,yes:&str,ya,no:&str,na|Terminator::Branch{condition,if_true:yes.into(),true_args:ya,if_false:no.into(),false_args:na};
+        let balance=|reg|vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+            i(13,Op::Slice(2,11,12)),i(14,literal(b"a_available")),i(reg,Op::JsonFieldU32(13,14))];
+        let mut root=measured_observation_root(None);
+        let blocks=&mut root.functions[0].blocks;
+        let bind=blocks.iter_mut().find(|b|b.id=="bind").unwrap();
+        bind.instructions.last_mut().unwrap().op=literal(b"/sys/resource-status");
+        bind.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"acquisition_start".into(),next_args:vec![81,85]};
+        blocks.push(block("acquisition_start",vec![b(81),b(85),b(2)],{
+            let mut v=balance(89);v.push(i(20,literal(b"/sys/public-compose-version")));v
+        },Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"bound".into(),next_args:vec![89,81,85]}));
+        // A single carried scalar, not an injected cost or a future hint.
+        for bl in blocks.iter_mut().filter(|b|matches!(b.id.as_str(),"bound"|"cold_read"|"cold_reply"|"cold_large"|"start"|"direct_read"|"direct_candidate"|"cache_version"|"cache_check"|"cache_candidate"|"compare")){
+            bl.params.insert(0,u(89));
+            let forward=|target:&str,args:&mut Vec<u32>|if target!="failed"&&target!="choose"{args.insert(0,89);};
+            match &mut bl.terminator{
+                Terminator::Jump{target,args}=>forward(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{forward(if_true,true_args);forward(if_false,false_args);},
+                Terminator::Yield{next,next_args,..}=>forward(next,next_args),
+                _=>panic!("unexpected sample block")
+            }
+        }
+        let compare=blocks.iter_mut().find(|b|b.id=="compare").unwrap();
+        compare.instructions.push(i(96,Op::Sub(89,90)));
+        compare.terminator=branch(95,"payback",vec![81,83,82,96,93,94],"failed",vec![]);
+        // Strict amortization: C + n*H < n*D. D <= H has no finite
+        // threshold. U32 subtraction sign test is valid in this finite
+        // 12000A envelope. Zero is the no-payback sentinel.
+        blocks.extend([
+            block("payback",vec![b(81),b(83),b(82),u(96),u(93),u(94)],
+                vec![i(10,Op::Sub(93,94)),i(11,Op::ConstU32(0x80000000)),i(12,Op::And(10,11)),
+                    i(13,Op::ConstU32(0)),i(14,Op::EqU32(12,13))],
+                branch(14,"payback_positive",vec![81,83,82,96,93,94,10],"payback_none",vec![81,83,96,93,94])),
+            block("payback_positive",vec![b(81),b(83),b(82),u(96),u(93),u(94),u(97)],
+                vec![i(10,Op::ConstU32(0)),i(11,Op::EqU32(97,10))],
+                branch(11,"payback_none",vec![81,83,96,93,94],"payback_count",vec![81,82,96,93,94,97])),
+            block("payback_count",vec![b(81),b(83),u(96),u(93),u(94),u(97)],
+                vec![i(10,Op::Div(96,97)),i(11,Op::ConstU32(1)),i(98,Op::Add(10,11))],
+                jump("payback_emit",vec![81,83,96,93,94,98])),
+            block("payback_none",vec![b(81),b(83),u(96),u(93),u(94)],vec![i(98,Op::ConstU32(0))],
+                jump("payback_emit",vec![81,83,96,93,94,98])),
+            block("payback_emit",vec![b(81),b(83),u(96),u(93),u(94),u(98)],
+                vec![i(10,Op::HexEncode(81)),i(11,literal(b"/self/artifact-result/")),i(12,Op::Concat(11,10)),
+                    i(13,Op::ConstU32(u32::MAX)),i(14,Op::PackU16Le(96)),i(15,Op::PackU16Le(93)),
+                    i(16,Op::PackU16Le(94)),i(17,Op::PackU16Le(98)),i(18,Op::Concat4(14,15,16,17))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![12,83,13],next:"credited".into(),next_args:vec![18]})
+        ]);
+        blocks.retain(|b|b.id!="choose"&&b.id!="emit");
+        let hash=root.content_hash().expect("payback graph");
+        for &rows in &[16usize,64]{
+        for &tag in &[7u8,11]{
+            let bytes=(0..rows as u8).flat_map(|j|{
+                let t=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+                let mut row=vec![t,0,29];row.extend(&Sha256::digest([129,0,t,91])[..29]);row
+            }).collect::<Vec<u8>>();
+            let demand=TableDemand{nonce:[tag;16],tag,version:7,price:1000};
+            let mut receipt=demand.nonce.to_vec();receipt.extend(&bytes.chunks_exact(32).find(|r|r[0]==tag).unwrap()[3..]);
+            let key=format!("/self/artifact-result/{}",demand.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>());
+            let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                vec![TableSource{version:7,bytes:bytes.clone()}],vec![demand],1000,8).unwrap();
+            w.tick(None);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            while w.state.step<96{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut credit=0u64;let mut statuses=vec![];let mut reads=0usize;let mut versions=0usize;let mut writes=0usize;
+            while w.state.step<128{
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,12000-install-fees+credit);
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        assert_eq!(credit,0);
+                        let v:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        let observed=v["a_available"].as_u64().unwrap();
+                        assert_eq!(observed,w.state.nodes[&NodeId::A].gas_available);
+                        statuses.push((observed,fees));
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.payload,bytes);reads+=1;},
+                    Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{assert_eq!(r.payload,7u64.to_le_bytes());versions+=1;},
+                    Some(Action::Write{key:k,bytes,expected_version,..})=>{
+                        assert_eq!(k,&key);assert_eq!(bytes,&receipt);assert_eq!(*expected_version,None);
+                        assert_eq!(r.a_credited,1000);writes+=1;
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!(statuses.len(),4);assert_eq!((reads,versions,writes,credit),(2,2,1,1000));
+            let costs=(0..3).map(|j|{
+                let delta=statuses[j].0-statuses[j+1].0;
+                assert_eq!(delta,statuses[j+1].1-statuses[j].1);delta
+            }).collect::<Vec<_>>();
+            let (cold,direct,hit)=(costs[0],costs[1],costs[2]);
+            let count=if direct>hit{cold/(direct-hit)+1}else{0};
+            if count>0{
+                assert!(cold+count*hit<count*direct);
+                assert!(cold+(count-1)*hit>=(count-1)*direct);
+            }
+            let mut report=vec![];for x in [cold,direct,hit,count]{assert!(x<65536);report.extend((x as u16).to_le_bytes());}
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(1000));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_CACHE_PAYBACK rows={rows} tag={tag} cold_A={cold} direct_A={direct} hit_A={hit} strict_count={count} install_A={install} runtime_A={fees} credit_A={credit} root_hash={hash} replay=true");
+        }
+        }
+    }
+
+    #[test]
     fn s29_measured_choice_transfer_native(){
         let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
         for &rows in &[16usize,64]{
