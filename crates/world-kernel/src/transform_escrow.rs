@@ -5658,6 +5658,135 @@ mod autonomous_pilot{
     }
 
     #[test]
+    fn s29_measured_observation_choice_native(){
+        // Narrow diagnostic: actual charged alternatives on the SAME
+        // still-unpaid demand, with a cold cache already acquired.
+        // No payment or epoch boundary inside the measurement windows.
+        let i=|id,op|Instruction{id,op};
+        let p=|id,ty|Param{id,ty};
+        let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let read=|key:&[u8]|vec![i(10,literal(key))];
+        let y=|next:&str,args|Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:next.into(),next_args:args};
+        let balance=|reg|vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+            i(13,Op::Slice(2,11,12)),i(14,literal(b"a_available")),i(reg,Op::JsonFieldU32(13,14))];
+        let lookup=|source,out|vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(85,10)),i(12,Op::ConstU32(1)),
+            i(13,Op::ConstU32(32)),i(21,Op::Len(source)),i(22,Op::Sub(21,12)),i(14,Op::Div(22,13)),
+            i(15,Op::FindByteStrided(source,12,13,14,11)),i(16,Op::ConstU32(3)),i(17,Op::Add(15,16)),
+            i(18,Op::ConstU32(29)),i(19,Op::Slice(source,17,18)),i(out,Op::Concat(81,19))];
+        let root=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                block("entry",vec![b(0)],read(OFFER.as_bytes()),y("offer",vec![])),
+                block("offer",vec![b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(18)),i(12,Op::EqU32(10,11))],
+                    guard(12,"bind",vec![2])),
+                block("bind",vec![b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(16)),i(81,Op::Slice(2,10,11)),
+                    i(12,Op::ConstU32(17)),i(85,Op::Slice(2,12,10)),i(20,literal(b"/sys/public-compose-version"))],
+                    Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"bound".into(),next_args:vec![81,85]}),
+                block("bound",vec![b(81),b(85),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(9)),i(12,Op::EqU32(10,11))],
+                    guard(12,"cold_read",vec![81,85,2])),
+                block("cold_read",vec![b(81),b(85),b(84)],read(b"/public/E001/compose"),y("cold_reply",vec![81,85,84])),
+                block("cold_reply",vec![b(81),b(85),b(84),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(513)),i(12,Op::EqU32(10,11))],
+                    Terminator::Branch{condition:12,if_true:"start".into(),true_args:vec![81,85,84,2],
+                        if_false:"cold_large".into(),false_args:vec![81,85,84,2]}),
+                block("cold_large",vec![b(81),b(85),b(84),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(2049)),i(12,Op::EqU32(10,11))],
+                    guard(12,"start",vec![81,85,84,2])),
+                block("start",vec![b(81),b(85),b(84),b(101)],read(b"/sys/resource-status"),y("direct_read",vec![81,85,84,101])),
+                block("direct_read",vec![b(81),b(85),b(84),b(101),b(2)],{
+                    let mut v=balance(90);v.push(i(20,literal(b"/public/E001/compose")));v
+                },Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"direct_candidate".into(),next_args:vec![81,85,84,101,90]}),
+                block("direct_candidate",vec![b(81),b(85),b(84),b(101),u(90),b(2)],{
+                    let mut v=lookup(2,83);v.push(i(20,literal(b"/sys/resource-status")));v
+                },Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"cache_version".into(),next_args:vec![81,85,84,101,90,83]}),
+                block("cache_version",vec![b(81),b(85),b(84),b(101),u(90),b(83),b(2)],{
+                    let mut v=balance(91);v.push(i(20,literal(b"/sys/public-compose-version")));v
+                },Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"cache_check".into(),next_args:vec![81,85,84,101,90,91,83]}),
+                block("cache_check",vec![b(81),b(85),b(84),b(101),u(90),u(91),b(83),b(2)],
+                    vec![i(10,Op::EqBytes(84,2))],guard(10,"cache_candidate",vec![81,85,101,90,91,83])),
+                block("cache_candidate",vec![b(81),b(85),b(101),u(90),u(91),b(83)],{
+                    let mut v=lookup(101,82);v.push(i(20,literal(b"/sys/resource-status")));v
+                },Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:"compare".into(),next_args:vec![81,90,91,83,82]}),
+                block("compare",vec![b(81),u(90),u(91),b(83),b(82),b(2)],{
+                    let mut v=balance(92);v.extend([i(93,Op::Sub(90,91)),i(94,Op::Sub(91,92)),
+                        i(95,Op::EqBytes(83,82))]);v
+                },guard(95,"choose",vec![81,83,82,93,94])),
+                block("choose",vec![b(81),b(83),b(82),u(93),u(94)],
+                    vec![i(10,Op::Sub(93,94)),i(11,Op::ConstU32(0x80000000)),i(12,Op::And(10,11)),
+                        i(13,Op::ConstU32(0)),i(14,Op::EqU32(12,13)),i(15,Op::ConstU32(1))],
+                    Terminator::Branch{condition:14,if_true:"emit".into(),true_args:vec![81,82,93,94,15],
+                        if_false:"emit".into(),false_args:vec![81,83,93,94,13]}),
+                block("emit",vec![b(81),b(83),u(93),u(94),u(95)],
+                    vec![i(10,Op::HexEncode(81)),i(11,literal(b"/self/artifact-result/")),i(12,Op::Concat(11,10)),
+                        i(13,Op::ConstU32(u32::MAX)),i(14,Op::PackU16Le(93)),i(15,Op::PackU16Le(94)),
+                        i(16,Op::PackByte(95)),i(17,Op::Concat(14,15)),i(18,Op::Concat(17,16))],
+                    Terminator::Yield{call:WorldCall::Write,args:vec![12,83,13],next:"credited".into(),next_args:vec![18]}),
+                block("credited",vec![b(18),b(2)],vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),
+                    i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                    Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"done".into(),false_args:vec![18]}),
+                block("done",vec![b(18)],vec![],Terminator::Return{value:18}),
+                block("failed",vec![],vec![i(10,literal(b""))],Terminator::Return{value:10})
+            ]}]};
+        let hash=root.content_hash().expect("measurement graph");
+        for &rows in &[16usize,64]{
+        for &tag in &[7u8,11]{
+            let bytes=(0..rows as u8).map(|j|{
+                let t=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+                let mut row=vec![t,0,29];row.extend(&Sha256::digest([129,0,t,91])[..29]);row
+            }).flatten().collect::<Vec<u8>>();
+            let demand=TableDemand{nonce:[tag;16],tag,version:7,price:1000};
+            let mut receipt=demand.nonce.to_vec();receipt.extend(&bytes.chunks_exact(32).find(|r|r[0]==tag).unwrap()[3..]);
+            let key=format!("/self/artifact-result/{}",demand.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>());
+            let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                vec![TableSource{version:7,bytes:bytes.clone()}],vec![demand],1000,8).unwrap();
+            w.tick(None);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            // Entire trial before startup expiry; no settlement between samples.
+            while w.state.step<96{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut credit=0u64;let mut statuses=vec![];let mut reads=0usize;let mut versions=0usize;let mut writes=0usize;
+            while w.state.step<128{
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,12000-install-fees+credit);
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        assert_eq!(credit,0);
+                        let v:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        let observed=v["a_available"].as_u64().unwrap();
+                        assert_eq!(observed,w.state.nodes[&NodeId::A].gas_available);
+                        statuses.push((observed,fees));
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.payload,bytes);reads+=1;},
+                    Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{assert_eq!(r.payload,7u64.to_le_bytes());versions+=1;},
+                    Some(Action::Write{key:k,bytes,expected_version,..})=>{
+                        assert_eq!(k,&key);assert_eq!(bytes,&receipt);assert_eq!(*expected_version,None);
+                        assert_eq!(r.a_credited,1000);writes+=1;
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!(statuses.len(),3);assert_eq!((reads,versions,writes,credit),(2,2,1,1000));
+            let direct=statuses[0].0-statuses[1].0;let cached=statuses[1].0-statuses[2].0;
+            assert_eq!(direct,statuses[1].1-statuses[0].1);assert_eq!(cached,statuses[2].1-statuses[1].1);
+            assert!(direct<65536&&cached<65536);
+            let choice=u8::from(cached<=direct);
+            let mut report=(direct as u16).to_le_bytes().to_vec();report.extend((cached as u16).to_le_bytes());report.push(choice);
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(1000));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_MEASURED_CHOICE rows={rows} tag={tag} direct_A={direct} cache_A={cached} choice={choice} install_A={install} total_runtime_A={fees} credit_A={credit} root_hash={hash} replay=true");
+        }
+        }
+    }
+
+    #[test]
     fn s29_plain_reuse_mixed_size_policy_native(){
         for &rows in &[16usize,64]{
             committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,true,true);
