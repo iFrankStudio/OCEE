@@ -1660,3 +1660,8 @@
 ### 2026-12-04 — B33i 刷新验收与 B33j 写入前验证的因果边界
 - [B33i CI #47279811308](https://github.com/iFrankStudio/OCEE/actions/runs/47279811308/job/144862369334) @d665879，原生1/1 (21.13s)，8精确复演，B33h回归1/1 (21.51s)；[证据](./experiments/E001/evidence/B33i-committed-reuse-refresh-native.txt)。刷新同字节/变化均24项，读1/6，运行5520/6200A、安装761A；全成本6281/6961A，相比版本绑定6279A多2/682A，直接6362A。变化带相较陈旧停止4项真实恢复；不具普遍净价值，停止参数优化。
 - B33j [协议](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：固定B33i资源及两源带，直接/绑定/预验证刷新/延迟至买方反馈再刷新四臂8轨迹。延迟臂故意忽略实际拒绝摘要并正常create-only写，实际零信用反馈才重新读源、验证、用同键重试；预期错误写零收入、正确重试Conflict且旧产物保留。观察者核对真实错误写、正确重试与账本和复演。无新增权能，不宣称不可恢复于所有策略；待原生，G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33j 第一轮红灯与反馈 ABI 修正
+- [CI #47281068790](https://github.com/iFrankStudio/OCEE/actions/runs/47281068790/job/144866516338) @ba556e8：编译成功，原生0/1 (18.35s)，已输出7条轨迹精确复演，末臂 mode8/变化在5839断言 InvalidCode != Ok，B33i回归未执行。[保留失败原证据](./experiments/E001/evidence/B33j-write-boundary-first-failure.txt)。不接受该轮为B33j结论。
+- 根因：ActionResult.a_credited=0按既有serde契约省略，JsonFieldU32缺字段故障；拒绝摘要后实际错误写入的后续控制器不能以整数0读取可选字段。仅修正spec_credit为读取实际code=Ok，恢复分支此前已持真实摘要不匹配事实，独立观察者继续核验真实错误字节/零信用/正确重试Conflict/账本及复演。不称VM读取了零额字段，不改变世界、权限、产物或支付规则。原矩阵和回归重跑，未验收。G0 GO/G1,G2 NO-GO。

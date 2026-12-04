@@ -12,6 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      # Retry after correcting optional zero-credit JSON field handling.
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_committed_reuse_write_boundary_native -- --show-output

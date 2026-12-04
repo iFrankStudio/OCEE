@@ -5783,14 +5783,16 @@ mod autonomous_pilot{
                                 false_args:if late{vec![100,101,90,81,85,82,84,83]}else{vec![100,101,90,81,85,82,84]}})
                     ]);
                     if late{
-                        // Deliberately ignore the rejected digest until the
-                        // independent buyer's actual zero-credit feedback.
+                        // Deliberately commit despite the rejected digest.
+                        // On actual successful write feedback, refresh:
+                        // a_credited is omitted on zero in the JSON ABI.
+                        // The observer independently checks zero payment.
                         blocks.extend([
                             block("spec_emit",vec![b(100),b(101),u(90),b(81),b(85),b(82),b(84),b(83)],
                                 vec![i(10,Op::HexEncode(81)),i(11,literal(b"/self/artifact-result/")),i(12,Op::Concat(11,10)),i(13,Op::ConstU32(u32::MAX))],
                                 yield_to(WorldCall::Write,vec![12,83,13],"spec_credit",vec![100,101,90,81,85,82,84])),
                             block("spec_credit",vec![b(100),b(101),u(90),b(81),b(85),b(82),b(84),b(2)],
-                                vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                                vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
                                 guard(13,"source",vec![100,101,90,81,85,82,84]))
                         ]);
                     }
