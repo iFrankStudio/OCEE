@@ -6360,8 +6360,68 @@ mod autonomous_pilot{
     }
 
 
+
+    // B34m: identical productive receipt policy, but use the opt-in
+    // metered read format for the two actual sample reads. Write feedback
+    // stays JSON. Preserve the legacy binary cache representation.
+    fn metered_observation_root()->Program{
+        let mut root=receipt_observation_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        for id in ["receipt_direct","receipt_bind"]{
+            let bl=blocks.iter_mut().find(|b|b.id==id).unwrap();
+            if let Terminator::Yield{call,..}=&mut bl.terminator{
+                assert_eq!(*call,WorldCall::Read);*call=WorldCall::ReadMetered;
+            }else{panic!("expected sample read");}
+        }
+        for id in ["receipt_source","receipt_version"]{
+            let bl=blocks.iter_mut().find(|b|b.id==id).unwrap();
+            // Header: status at 0, world u64 at 1, VM u64 at 9.
+            // This bounded experiment only accepts u16-sized fees.
+            // Reject nonzero upper 6 bytes instead of truncating u64.
+            bl.instructions=vec![
+                i(30,Op::ConstU32(0)),i(31,Op::ByteAt(2,30)),i(32,Op::EqU32(31,30)),
+                i(33,Op::ConstU32(3)),i(34,Op::ConstU32(6)),i(35,Op::Slice(2,33,34)),
+             ];
+            // Booleans are not U32. Check each via a separate branch,
+            // carrying the original bytes until all checks succeed.
+            let original=bl.terminator.clone();
+            let (next,args)=match original{Terminator::Branch{if_true,true_args,..}=>(if_true,true_args),_=>panic!("sample guard")};
+            let carry=bl.params.iter().map(|p|p.id).collect::<Vec<_>>();
+            let params=bl.params.clone();
+            let upper=format!("{id}_upper");let decode=format!("{id}_decode");
+            // Check status and both upper portions in one EqBytes:
+            // the concatenated high-byte regions must be all zero.
+            bl.instructions.extend([i(36,Op::ConstU32(11)),i(38,Op::Slice(2,36,34)),
+                i(39,Op::Concat(35,38)),i(40,literal(&[0;12])),i(41,Op::EqBytes(39,40))]);
+            bl.terminator=Terminator::Branch{condition:32,if_true:upper.clone(),true_args:{let mut c=carry.clone();c.push(41);c},if_false:"failed".into(),false_args:vec![]};
+            let mut upper_params=params.clone();upper_params.push(Param{id:41,ty:Type::Bool});
+            let upper_block=Block{id:upper,params:upper_params,instructions:vec![],
+                terminator:Terminator::Branch{condition:41,if_true:decode.clone(),true_args:carry,if_false:"failed".into(),false_args:vec![]}};
+            let decode_block=Block{id:decode,params,instructions:vec![
+                i(30,Op::ConstU32(1)),i(31,Op::ConstU32(2)),i(32,Op::ConstU32(9)),i(33,Op::ConstU32(10)),
+                i(35,Op::ByteAt(2,30)),i(36,Op::ByteAt(2,31)),
+                i(37,Op::ByteAt(2,32)),i(38,Op::ByteAt(2,33)),
+                // Sum the high bytes and multiply by 256 using eight doublings.
+                i(44,Op::Add(36,38)),i(45,Op::Add(44,44)),i(46,Op::Add(45,45)),
+                i(47,Op::Add(46,46)),i(48,Op::Add(47,47)),i(49,Op::Add(48,48)),
+                i(54,Op::Add(49,49)),i(55,Op::Add(54,54)),i(56,Op::Add(55,55)),
+                i(57,Op::Add(35,37)),i(90,Op::Add(57,56)),
+                i(58,Op::Len(2)),i(59,Op::ConstU32(17)),i(60,Op::Sub(58,59)),
+                i(61,Op::Slice(2,59,60)),i(62,literal(&[0])),i(43,Op::Concat(62,61)),
+            ],terminator:Terminator::Jump{target:next,args}};
+            blocks.extend([upper_block,decode_block]);
+        }
+        root.validate().expect("typed metered observation");root
+    }
+
     #[test]
-    fn s29_receipt_observation_native(){
+    fn s29_receipt_observation_native(){receipt_observation_matrix(false);}
+
+    #[test]
+    fn s29_metered_observation_native(){receipt_observation_matrix(true);}
+
+    fn receipt_observation_matrix(metered:bool){
         let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
         for &rows in &[16usize,64]{
         let bytes=(0..rows as u8).flat_map(|j|{
@@ -6372,10 +6432,10 @@ mod autonomous_pilot{
             nonce:[(j+1) as u8;16],tag,version:7,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
         let endowment=4300u64;
-        let mut prefixes: [Vec<u64>;5]=std::array::from_fn(|_|Vec::new());
-        let mut terminals=[None;5];
-        for mode in 0..=4u32{
-            let root=if mode==4{receipt_observation_root()}else if mode==3{productive_observation_root()}else{measured_observation_root(Some(mode))};
+        let mut prefixes: [Vec<u64>;6]=std::array::from_fn(|_|Vec::new());
+        let mut terminals=[None;6];
+        for mode in 0..=if metered{5u32}else{4u32}{
+            let root=if mode==5{metered_observation_root()}else if mode>=4{receipt_observation_root()}else if mode==3{productive_observation_root()}else{measured_observation_root(Some(mode))};
             let hash=root.content_hash().expect("transfer graph");
             let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
                 vec![TableSource{version:7,bytes:bytes.clone()}],demands.clone(),endowment,8).unwrap();
@@ -6401,11 +6461,11 @@ mod autonomous_pilot{
                 if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
                 assert_eq!(r.code,Code::Ok);
                 // Only the two actual JSON read+write action slices.
-                if mode==4 && paid<2 && matches!(&w.audit.last().unwrap().action,
+                if mode>=4 && paid<2 && matches!(&w.audit.last().unwrap().action,
                     Some(Action::Read{key,..}) if (paid==0&&key=="/public/E001/compose")||(paid==1&&key=="/sys/public-compose-version")){
                     receipt_fees[paid]+=fee;
                 }
-                if mode==4 && paid<2 && matches!(&w.audit.last().unwrap().action,Some(Action::Write{..})){receipt_fees[paid]+=fee;}
+                if mode>=4 && paid<2 && matches!(&w.audit.last().unwrap().action,Some(Action::Write{..})){receipt_fees[paid]+=fee;}
                 match &w.audit.last().unwrap().action{
                     Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
                         assert!(mode==0||mode==3);assert_eq!(paid,if mode==3{statuses.len()/2}else{0});assert!(k<128);
@@ -6454,7 +6514,7 @@ mod autonomous_pilot{
                     if choice==1{ver.extend(2..tags.len());}else{src.extend(2..tags.len());}
                     assert_eq!(source_at,src);assert_eq!(version_at,ver);
                 }
-            }else if mode==4 && paid>=2{
+            }else if mode>=4 && paid>=2{
                 let [direct,cache]=receipt_fees;
                 assert!(direct<65536&&cache<65536);
                 let choice=u8::from(cache<=direct);measured=Some((direct,cache,choice));
@@ -6478,12 +6538,23 @@ mod autonomous_pilot{
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             println!("S29_RECEIPT_TRANSFER rows={rows} mode={mode} measured={measured:?} paid={paid} source_at={source_at:?} version_at={version_at:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true");
         }
-        let matched=prefixes.iter().map(Vec::len).min().unwrap();
+        let matched=prefixes[..if metered{6}else{5}].iter().map(Vec::len).min().unwrap();
         for n in 1..=matched{
             let [sample,direct,cache,productive,receipt]=std::array::from_fn(|m|prefixes[m][n-1]);
             println!("S29_RECEIPT_PREFIX rows={rows} paid={n} sample_A={sample} direct_A={direct} cache_A={cache} productive_A={productive} receipt_A={receipt} delta_vs_productive_A={} delta_vs_best_fixed_A={}",productive as i64-receipt as i64,direct.min(cache) as i64-receipt as i64);
         }
-        println!("S29_RECEIPT_SUMMARY rows={rows} matched={matched} terminal_full_A={terminals:?}");
+        if metered{
+            // JSON may truncate at zero; do not hide the complete compact
+            // comparison with the four productive baselines.
+            let matched=[0usize,1,2,3,5].iter().map(|&m|prefixes[m].len()).min().unwrap();
+            for n in 1..=matched{
+                let compact=prefixes[5][n-1];let direct=prefixes[1][n-1];let cache=prefixes[2][n-1];
+                println!("S29_METERED_PREFIX rows={rows} paid={n} compact_A={compact} direct_A={direct} cache_A={cache} delta_vs_productive_A={} delta_vs_best_fixed_A={}",prefixes[3][n-1] as i64-compact as i64,direct.min(cache) as i64-compact as i64);
+            }
+            println!("S29_METERED_SUMMARY rows={rows} matched={matched} terminal_full_A={terminals:?}");
+        }else{
+            println!("S29_RECEIPT_SUMMARY rows={rows} matched={matched} terminal_full_A={:?}",&terminals[..5]);
+        }
         }
     }
 

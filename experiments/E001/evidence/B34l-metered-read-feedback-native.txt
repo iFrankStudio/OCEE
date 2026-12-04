@@ -1,0 +1,13 @@
+B34l native evidence — 200edc124967b6c6e9d03935f66ca604390b1090
+https://github.com/iFrankStudio/OCEE/actions/runs/47351865864/job/145106119008
+S29_METERED_READ call=ReadMetered code=Ok action_A=2 vm_A=4 feedback_B=22 replay=true
+S29_METERED_READ call=ReadMetered code=NotFound action_A=0 vm_A=4 feedback_B=17 replay=true
+S29_METERED_READ call=ReadMetered code=BadRequest action_A=0 vm_A=3 feedback_B=17 replay=true
+S29_METERED_READ call=ReadBinary code=Ok action_A=2 vm_A=4 feedback_B=6 replay=true
+S29_METERED_READ call=ReadBinary code=NotFound action_A=0 vm_A=4 feedback_B=1 replay=true
+S29_METERED_READ call=Read code=Ok action_A=2 vm_A=4 feedback_B=96 replay=true
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+S29_RECEIPT_SUMMARY rows=16 matched=12 terminal_full_A=[Some(2279), Some(1608), Some(1655), Some(2355), Some(2823)]
+S29_RECEIPT_INCOMPLETE rows=64 paid=0 partial_receipt_fees=[41, 0]
+S29_RECEIPT_SUMMARY rows=64 matched=0 terminal_full_A=[Some(2999), Some(2520), Some(2303), Some(2999), None]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 146 filtered out; finished in 12.82s

@@ -1740,3 +1740,8 @@
 ### 2026-12-04 — B34k 验收与 B34l 紧凑原生计费反馈契约
 - [B34k CI #47336388508](https://github.com/iFrankStudio/OCEE/actions/runs/47336388508/job/145052722846) @e523a5b，原生1/1 (8.21s)，10轨迹精确复演，B34j回归1/1 (6.78s)；[原始证据](./experiments/E001/evidence/B34k-receipt-observation-native.txt)。16行JSON反馈臂真实两段594/121A，12付4300A，安装961A、运行1862A、全成本2823A；64行0付，运行2036A、安装961A、Gas截尾，仍有启动资源，单slice上限2000A而非账户枯竭。旧日志64行 measured=Some((41,0,1)) 是观察者将未完成窗口当零的报告错误，不是VM决定；本次只修正该截尾报告为None并打印部分费用。保留原始日志、不将截尾臂与完整臂比较净成本。
 - B34l：新增显式 `WorldCall::ReadMetered`，映射同一普通Read，不改权限/计费/支付/调度；反馈为原稳定status字节、实际 world gas u64LE、实际 VM gas u64LE、仅Ok时原payload。原Read/ReadBinary及其哈希语义不变，新调用不额外开放隔离EXEC。坏UTF8无世界动作时仍报告实际已扣VM费用。先以正常活动VM测试同一读的成功/缺失/坏键、原二进制和JSON对照、真实资源守恒、准确费用、快照恢复与复演；尚非学习机制或净经济价值。大payload加17B头仍受既有VM值上限，未保证任意长度；后续需独立生产控制器测试。此为研究者新增通用表示接口，须版本化比较，不宣称在原ABI下自然涌现。待原生，G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B34l 契约验收与 B34m 紧凑反馈真实生产
+- [B34l CI #47351865864](https://github.com/iFrankStudio/OCEE/actions/runs/47351865864/job/145106119008) @200edc1，program_bridge原生6/6 (0.04s)，六反馈轨迹精确复演；B34k矩阵回归1/1 (12.82s)，64行JSON截尾正确标为未完成。[证据](./experiments/E001/evidence/B34l-metered-read-feedback-native.txt)。同5B真实读取三ABI均world2/VM4A，反馈22/6/96B；缺失与坏UTF8准确反馈0/4及0/3A，无新增授权/支付。仅契约验收。
+- B34m：保持B34k同两规模/12任务/原五臂，新增第六臂，仅把首两项生产样本的JSON Read替换为ReadMetered；真实status与两u64的高6字节检查，受限费用低16位解码并求和，保留原普通binary缓存形状；Write反馈、后续选择、实际结算、预算、收入不变。独立审计实际读+写费用与VM报告、产物及重放；完整安装+运行对比，JSON截尾不阻断其他五臂的匹配前缀。新增接口是研究者提供，费用窗口非整个任务/未来预测；不宣称持久学习或开放演化。待原生，G0 GO/G1,G2 NO-GO。

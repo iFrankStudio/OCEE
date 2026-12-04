@@ -1,0 +1,18 @@
+name: S29 B34m Metered Observation
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-metered-observation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel --test program_bridge -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_metered_observation_native -- --show-output
