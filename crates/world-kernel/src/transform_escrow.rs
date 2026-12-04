@@ -5586,25 +5586,30 @@ mod autonomous_pilot{
     // a matched productive control, not artificially prohibited.
     #[test]
     fn s29_committed_production_native(){
-        committed_production_matrix(false,false,false);
+        committed_production_matrix(false,false,false,false);
     }
 
     #[test]
     fn s29_committed_source_reuse_native(){
-        committed_production_matrix(true,false,false);
+        committed_production_matrix(true,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_amortization_native(){
-        committed_production_matrix(false,true,false);
+        committed_production_matrix(false,true,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_turnover_native(){
-        committed_production_matrix(false,false,true);
+        committed_production_matrix(false,false,true,false);
     }
 
-    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool){
+    #[test]
+    fn s29_committed_reuse_break_even_native(){
+        committed_production_matrix(false,false,true,true);
+    }
+
+    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool,boundary:bool){
         let i=|id,op|Instruction{id,op};
         let p=|id,ty|Param{id,ty};
         let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
@@ -5627,14 +5632,15 @@ mod autonomous_pilot{
         // fixture is exactly B33c/d; longer tapes extend each generation.
         let tags=[[0u8,7,3,11,5,15,2,8,6,10,12,4],
                   [9u8,0,14,1,12,6,8,4,10,5,3,15]];
-        for &per_version in if turnover{&[4usize,6,12][..]}else if amortization{&[3usize,6,12][..]}else{&[3usize][..]}{
+        for &per_version in if boundary{&[1usize,2,3][..]}else if turnover{&[4usize,6,12][..]}else if amortization{&[3usize,6,12][..]}else{&[3usize][..]}{
         // Fixed total workload for turnover: only generation boundaries
         // vary. Same payload per slot across schedules; version labels
         // change independently, so no buyer price or output shift.
-        let sources=if turnover{(0..24/per_version).map(|g|{
+        let work=if boundary{6*per_version}else if turnover{24}else{2*per_version};
+        let sources=if turnover{(0..work/per_version).map(|g|{
             let mut src=make_source(0);src.version=7+g as u64;src
         }).collect::<Vec<_>>()}else{base_sources.clone()};
-        let demands=(0..if turnover{24}else{2*per_version}).map(|j|TableDemand{
+        let demands=(0..work).map(|j|TableDemand{
             nonce:[(j+1) as u8;16],tag:if turnover{tags[j/12][j%12]}else{tags[j/per_version][j%per_version]},
             version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
@@ -5806,7 +5812,7 @@ mod autonomous_pilot{
             if mode==0||cache_matrix{assert_eq!(execs,0);}
             if !gas_stop&&mode!=2{assert_eq!(source_at,if reuse{(0..n).step_by(per_version).collect::<Vec<_>>()}else{(0..n).collect::<Vec<_>>()});}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
+            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if boundary{"S29_COMMITTED_REUSE_BREAK_EVEN"}else if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
         }
         }
     }

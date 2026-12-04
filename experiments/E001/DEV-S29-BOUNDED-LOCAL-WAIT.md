@@ -259,3 +259,8 @@ Following the accepted B33d checkpoint, retain the exact simple direct, matched 
 
 ### B33f frozen version turnover causal grid (before native)
 Hold total demand24, tags and payload bytes per slot, prices (1000 then 300), escrow7900A, startup12000A/expiry128 and controller loop limit24 fixed. Vary solely version boundaries: 2/4/6 source generations with 12/6/4 jobs per generation. Each generation deliberately contains identical source bytes, isolating the cost of version turnover rather than semantic changes; this is a conservative version invalidation diagnostic, not a test of arbitrary changed contents. Three B33e controller arms per schedule (simple direct, matched reread, version reuse), no rule changes or tuning. All nine trajectories audit current commitment, live version, actual source read slots, ordinary receipts, install/runtime/expiry/earned accounting and exact replay. Compare full cost at equal completion; preserve censored outcomes. This tests whether the earlier advantage depends on sufficiently stable versions, not a learned investment strategy. B33e regression included. Native pending @e9415cd. G0 GO/G1,G2 NO-GO.
+
+
+### B33g — 六版本条件下的复用盈亏边界（开发协议，冻结）
+
+B33f 原生九轨迹表明24项固定工作量、2/4/6版本时复用相对简单直接全成本节147/115/83A。现有买方限制最多6版本，不放宽内核。B33g固定6个有序版本，同B33f源字节、tag前缀及真实承诺；每版1/2/3任务，总6/12/18，首1000A其余300A，买方只预存对应有限收入；12000A启动配额、128到期、8A承诺、400tick观察界及旧结算规则保持。24项六版本为B33f已验收参照。三臂复用已验收控制器（mode0/4/5），仅任务循环界改变，不由宿主注入信息。九轨迹分别精确复演，审计每笔承诺、正确收据、实际源读取与账本守恒，保留Gas截尾。仅同任务长度完整配对比较安装+运行总成本，另列收入/配额到期/终储备；无复用命中臂为强负对照。若出现净差正负交叉，报告实测区间而非拟合普适阈值；即使无交叉也不调参。任务数及潜在总收入同时改变，版本标签变化而字节不变；不主张语义迁移、学习、自主投资策略或持久信息资产。G0 GO/G1,G2 NO-GO。
