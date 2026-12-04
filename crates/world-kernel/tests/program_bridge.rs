@@ -231,3 +231,55 @@ fn isolated_exec_can_read_authorized_snapshot_but_cannot_mutate_it() {
     assert_eq!(world.state.objects,before);
     assert!(world.state.pending_deliveries.is_empty());
 }
+
+
+// B34l: this is a feedback contract test, not a learned policy.
+// Same real Read intent, same paid result, only the explicit ABI differs.
+#[test]
+fn s29_metered_read_feedback_native(){
+    use ocee_organism_vm::Value;
+    let cases=[
+        (WorldCall::ReadMetered,b"/self/metered-fixture".as_slice(),Code::Ok,0u8),
+        (WorldCall::ReadMetered,b"/self/metered-missing".as_slice(),Code::NotFound,2),
+        (WorldCall::ReadMetered,b"\xff".as_slice(),Code::BadRequest,8),
+        (WorldCall::ReadBinary,b"/self/metered-fixture".as_slice(),Code::Ok,0),
+        (WorldCall::ReadBinary,b"/self/metered-missing".as_slice(),Code::NotFound,2),
+        (WorldCall::Read,b"/self/metered-fixture".as_slice(),Code::Ok,0),
+    ];
+    let mut comparable=Vec::new();
+    for (call,key,code,tag) in cases{
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![
+            Function{name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                Block{id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],
+                    instructions:vec![Instruction{id:1,op:Op::ConstBytes{hex:key.iter().map(|v|format!("{v:02x}")).collect::<String>()}}],
+                    terminator:Terminator::Yield{call,args:vec![1],next:"done".into(),next_args:vec![]}},
+                Block{id:"done".into(),params:vec![Param{id:2,ty:Type::Bytes}],instructions:vec![],terminator:Terminator::Return{value:2}},
+            ]}
+        ]};
+        let mut w=World::new(Config::default());
+        let payload=vec![0,255,1,128,7];
+        assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key:"/self/metered-fixture".into(),bytes:payload.clone(),expected_version:None})).code,Code::Ok);
+        let hash=store(&mut w,&p);
+        assert_eq!(select(&mut w,&hash,None),Code::Ok);
+        let before=w.state.nodes[&NodeId::A].gas_available;
+        let r=w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(r.code,code);assert_eq!(r.a_credited,0);
+        assert_eq!(before-w.state.nodes[&NodeId::A].gas_available,r.gas_charged+r.vm_gas_charged);
+        if code==Code::Ok{assert_eq!(r.payload,payload);comparable.push((r.gas_charged,r.vm_gas_charged));}
+        else{assert!(r.payload.is_empty());}
+        let mut expected=vec![tag];
+        if call==WorldCall::ReadMetered{
+            expected.extend_from_slice(&r.gas_charged.to_le_bytes());
+            expected.extend_from_slice(&r.vm_gas_charged.to_le_bytes());
+        }
+        if code==Code::Ok{expected.extend_from_slice(&payload);}
+        if call==WorldCall::Read{expected=serde_json::to_vec(&r).unwrap();}
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        assert_eq!(w.tick_autonomous(ORGANISM_ID),replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected.clone())));
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        println!("S29_METERED_READ call={call:?} code={code:?} action_A={} vm_A={} feedback_B={} replay=true",r.gas_charged,r.vm_gas_charged,expected.len());
+    }
+    assert_eq!(comparable.len(),3);
+    assert!(comparable.windows(2).all(|pair|pair[0]==pair[1]));
+}

@@ -1,9 +1,5 @@
 name: S29 B34k Receipt Observation (register fix)
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-receipt-observation.yml'
   workflow_dispatch:
 permissions:
   contents: read

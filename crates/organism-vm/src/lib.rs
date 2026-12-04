@@ -23,7 +23,7 @@ impl Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorldCall { Observe, Read, ReadBinary, Write, WriteIndexed, PublishTool, ReclaimVersion, IndexVersionRefs, ReclaimIndexedVersion, Send, Receive, Exec, Probe, VerifyProbe, RenewProbe, ArmTaskFence, FenceStatus, RestartRoot, FenceStatusFor, RestartRootFor, RequestOutcomeFor, ConfirmResponseFor, WaitLocal }
+pub enum WorldCall { Observe, Read, ReadBinary, Write, WriteIndexed, PublishTool, ReclaimVersion, IndexVersionRefs, ReclaimIndexedVersion, Send, Receive, Exec, Probe, VerifyProbe, RenewProbe, ArmTaskFence, FenceStatus, RestartRoot, FenceStatusFor, RestartRootFor, RequestOutcomeFor, ConfirmResponseFor, WaitLocal, ReadMetered }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Param { pub id: u32, pub ty: Type }
@@ -378,7 +378,7 @@ fn check_op(op:&Op,defs:&BTreeMap<u32,Type>) -> Result<Type,VmError> {
 fn check_call(call:WorldCall,args:&[u32],defs:&BTreeMap<u32,Type>) -> Result<(),VmError> {
     let signature:&[Type]=match call {
         WorldCall::Observe|WorldCall::IndexVersionRefs|WorldCall::Receive|WorldCall::FenceStatus|WorldCall::RestartRoot=>&[],
-        WorldCall::Read|WorldCall::ReadBinary|WorldCall::ReclaimVersion|WorldCall::ReclaimIndexedVersion|WorldCall::Send|WorldCall::Probe|WorldCall::VerifyProbe|WorldCall::RenewProbe|WorldCall::ArmTaskFence|WorldCall::FenceStatusFor|WorldCall::RestartRootFor|WorldCall::RequestOutcomeFor=>&[Type::Bytes],
+        WorldCall::Read|WorldCall::ReadBinary|WorldCall::ReadMetered|WorldCall::ReclaimVersion|WorldCall::ReclaimIndexedVersion|WorldCall::Send|WorldCall::Probe|WorldCall::VerifyProbe|WorldCall::RenewProbe|WorldCall::ArmTaskFence|WorldCall::FenceStatusFor|WorldCall::RestartRootFor|WorldCall::RequestOutcomeFor=>&[Type::Bytes],
         WorldCall::Exec|WorldCall::ConfirmResponseFor=>&[Type::Bytes,Type::Bytes],
         WorldCall::WaitLocal=>&[Type::U32,Type::Bytes,Type::U32],
         WorldCall::Write|WorldCall::WriteIndexed|WorldCall::PublishTool=>&[Type::Bytes,Type::Bytes,Type::U32],

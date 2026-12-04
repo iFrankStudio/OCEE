@@ -414,6 +414,18 @@ impl ActionResult {
         if self.code==Code::Ok{out.extend_from_slice(&self.payload);}
         out
     }
+    // Opt-in READ receipt. Stable status, two exact u64 LE debits, then
+    // identical payload on Ok. No extra action, credit, permission or fee.
+    // Never change the legacy binary or JSON encoding.
+    fn metered_read_feedback(&self)->Vec<u8>{
+        let plain=self.binary_read_feedback();
+        let mut out=Vec::with_capacity(plain.len()+16);
+        out.push(plain[0]);
+        out.extend_from_slice(&self.gas_charged.to_le_bytes());
+        out.extend_from_slice(&self.vm_gas_charged.to_le_bytes());
+        out.extend_from_slice(&plain[1..]);
+        out
+    }
     fn fail(code: Code) -> Self {
         Self { code, payload: vec![], gas_charged: 0, vm_gas_charged: 0, bandwidth_charged: 0, exec_step:None,a_credited:0 }
     }
@@ -1608,12 +1620,12 @@ impl World {
         self.process_service_inbox(); // deterministic service phase, before VM intent
         let waiting=organism.filter(|actor|self.state.organisms.get(actor).is_some_and(|h|h.local_wait.is_some()));
         let wait_result=waiting.map(|actor|self.advance_local_wait(actor,k));
-        let (action, vm_used, no_action_code, binary_read) = if waiting.is_some(){
-            (None,0,Code::Ok,false)
+        let (action, vm_used, no_action_code, binary_read, metered_read) = if waiting.is_some(){
+            (None,0,Code::Ok,false,false)
         } else if let Some(actor)=organism {
             let state=self.prepare_organism_action(actor);
-            (state.action,state.gas_used,state.status,state.binary_read)
-        } else {(input,0,Code::Ok,false)};
+            (state.action,state.gas_used,state.status,state.binary_read,state.metered_read)
+        } else {(input,0,Code::Ok,false,false)};
         let mut result = match action.clone() {
             None if wait_result.is_some()=>wait_result.unwrap(),
             Some(Action::WaitLocal{actor,mode,key,duration}) if organism==Some(actor)=>self.register_local_wait(actor,mode,key,duration,k),
@@ -1652,7 +1664,7 @@ impl World {
             if let Some(host)=self.state.organisms.get_mut(&actor) {
                 if host.vm_continuation.as_ref().is_some_and(|c| c.awaiting.is_some())
                     && action.is_some() {
-                    let mut feedback=if binary_read{result.binary_read_feedback()}else{
+                    let mut feedback=if metered_read{result.metered_read_feedback()}else if binary_read{result.binary_read_feedback()}else{
                         serde_json::to_vec(&result).expect("serializable action feedback")
                     };
                     // The opt-in field is exactly the sum of the two already

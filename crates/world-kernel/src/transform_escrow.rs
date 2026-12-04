@@ -6454,7 +6454,7 @@ mod autonomous_pilot{
                     if choice==1{ver.extend(2..tags.len());}else{src.extend(2..tags.len());}
                     assert_eq!(source_at,src);assert_eq!(version_at,ver);
                 }
-            }else if mode==4{
+            }else if mode==4 && paid>=2{
                 let [direct,cache]=receipt_fees;
                 assert!(direct<65536&&cache<65536);
                 let choice=u8::from(cache<=direct);measured=Some((direct,cache,choice));
@@ -6465,6 +6465,9 @@ mod autonomous_pilot{
                     if choice==1{ver.extend(2..tags.len());}else{src.extend(2..tags.len());}
                     assert_eq!(source_at,src);assert_eq!(version_at,ver);
                 }
+            }else if mode==4{
+                assert!(gas_stop); // incomplete observations cannot establish a policy
+                println!("S29_RECEIPT_INCOMPLETE rows={rows} paid={paid} partial_receipt_fees={receipt_fees:?}");
             }else if !gas_stop{
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 if mode==1{assert_eq!(source_at,(0..tags.len()).collect::<Vec<_>>());assert!(version_at.is_empty());}

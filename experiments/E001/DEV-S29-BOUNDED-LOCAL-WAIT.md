@@ -353,3 +353,8 @@ B34g同源12项经验保留通过，但16行边际偏向缓存，完整固定直
 ### 2026-12-04 — B34k 首轮静态验证失败与最小修复
 - [CI #47335958465](https://github.com/iFrankStudio/OCEE/actions/runs/47335958465/job/145051260234) @0d44d86，编译成功、原生0/1 (4.93s)，16行旧四臂精确复演；新臂尚未执行，`InvalidProgram("register redefinition")`，B34j回归跳过。[失败原证据](./evidence/B34k-receipt-observation-first-failure.txt)。
 - 根因：`receipt_produce` / `receipt_hit` 的 lookup 定义局部21/22，拼接 emit 再定义同号寄存器。仅将 emit 局部20..23移至50..53并同步两个Write参数。原实验矩阵、反馈ABI、资源和评估规则均不变；不绕过验证、不修改失败历史。原路径重跑，仍待原生验收。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B34k 验收与 B34l 紧凑原生计费反馈契约
+- [B34k CI #47336388508](https://github.com/iFrankStudio/OCEE/actions/runs/47336388508/job/145052722846) @e523a5b，原生1/1 (8.21s)，10轨迹精确复演，B34j回归1/1 (6.78s)；[原始证据](./evidence/B34k-receipt-observation-native.txt)。16行JSON反馈臂真实两段594/121A，12付4300A，安装961A、运行1862A、全成本2823A；64行0付，运行2036A、安装961A、Gas截尾，仍有启动资源，单slice上限2000A而非账户枯竭。旧日志64行 measured=Some((41,0,1)) 是观察者将未完成窗口当零的报告错误，不是VM决定；本次只修正该截尾报告为None并打印部分费用。保留原始日志、不将截尾臂与完整臂比较净成本。
+- B34l：新增显式 `WorldCall::ReadMetered`，映射同一普通Read，不改权限/计费/支付/调度；反馈为原稳定status字节、实际 world gas u64LE、实际 VM gas u64LE、仅Ok时原payload。原Read/ReadBinary及其哈希语义不变，新调用不额外开放隔离EXEC。坏UTF8无世界动作时仍报告实际已扣VM费用。先以正常活动VM测试同一读的成功/缺失/坏键、原二进制和JSON对照、真实资源守恒、准确费用、快照恢复与复演；尚非学习机制或净经济价值。大payload加17B头仍受既有VM值上限，未保证任意长度；后续需独立生产控制器测试。此为研究者新增通用表示接口，须版本化比较，不宣称在原ABI下自然涌现。待原生，G0 GO/G1,G2 NO-GO。
