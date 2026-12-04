@@ -1670,3 +1670,8 @@
 ### 2026-12-04 — B33j 验收与 B33k 有界修正结算契约
 - [B33j CI #47285364482](https://github.com/iFrankStudio/OCEE/actions/runs/47285364482/job/144880637202) @49e0769：原生1/1 (18.64s)，8精确复演，B33i回归1/1 (17.88s)；[证据](./experiments/E001/evidence/B33j-write-boundary-native.txt)。真实变化延迟臂4/24项、错误对象v0真实写入1次零收入，重新读源2次(0,4)，正确create-only写Conflict，运行1314A、安装828A、终1073A；非Gas。其他三臂24项，未错误写。仅证明该提交路径失败，不是对象不可修改。
 - B33k [协议](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：普通CAS可修改v0对象，但旧买方仅对create-only v0结算。新增默认关闭的committed FIFO一次修正契约：仅成功普通CAS expected_version=0形成v1的当前未付任务，在原独立正确性/所有权/期限/余额/去重等门禁内结算；其他写权限及费用不变。脚本对照旧/新、错误修正、重复与过期；仅核验契约，不宣称自主恢复。待原生及旧契约/B33j回归，G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33k 契约验收与 B33l 个体CAS恢复
+- [B33k CI #47286671339](https://github.com/iFrankStudio/OCEE/actions/runs/47286671339/job/144884884872) @cf1984d：契约原生1/1 (0.27s)，旧承诺/跨期/B33j回归1/1 (0.01/0.38/21.78s)；[证据](./experiments/E001/evidence/B33k-table-repair-once-native.txt)。旧契约正确CAS仍0收入/15A费，新契约累计300A/35A费（含后续新任务），错误首次修正及v2不付、重复不付、过期不付；精确复演。仅脚本契约验收。
+- B33l [协议](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：同B33j两源带×旧/新契约×绑定/预验证/同一CAS修复根12轨迹。真实错误写v0反馈确认后重读真实源、重算及核验摘要、普通CAS0→1，实际读当前offer确定是否推进，不假设缺省信用字段。观察者验证所有真实错误/修正、支付、状态及资源账本；新契约若完整应24项/5修正结算，旧契约正确修复字节仍4项/0修正结算。仅原固定环境，CAS策略预设，不是自主发明；待原生，G0 GO/G1,G2 NO-GO。
