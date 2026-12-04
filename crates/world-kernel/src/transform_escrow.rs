@@ -6919,7 +6919,7 @@ mod autonomous_pilot{
             let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
                 nonce:[(j+1) as u8;16],tag,version:if j<2{7}else{8},price:if j==0{1000}else{300}
             }).collect::<Vec<_>>();
-            let mut comparison=[None;2];
+            let mut comparison=[None,None];
             for skip_refresh in [false,true]{
                 let middle=if skip_refresh{&short}else{&refresh};
                 let middle_hash=middle.content_hash().unwrap();
