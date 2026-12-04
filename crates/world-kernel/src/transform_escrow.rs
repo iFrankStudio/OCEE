@@ -5586,35 +5586,40 @@ mod autonomous_pilot{
     // a matched productive control, not artificially prohibited.
     #[test]
     fn s29_committed_production_native(){
-        committed_production_matrix(false,false,false,false,false);
+        committed_production_matrix(false,false,false,false,false,false);
     }
 
     #[test]
     fn s29_committed_source_reuse_native(){
-        committed_production_matrix(true,false,false,false,false);
+        committed_production_matrix(true,false,false,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_amortization_native(){
-        committed_production_matrix(false,true,false,false,false);
+        committed_production_matrix(false,true,false,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_turnover_native(){
-        committed_production_matrix(false,false,true,false,false);
+        committed_production_matrix(false,false,true,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_break_even_native(){
-        committed_production_matrix(false,false,true,true,false);
+        committed_production_matrix(false,false,true,true,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_semantic_native(){
-        committed_production_matrix(false,false,true,false,true);
+        committed_production_matrix(false,false,true,false,true,false);
     }
 
-    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool,boundary:bool,semantic:bool){
+    #[test]
+    fn s29_committed_reuse_refresh_native(){
+        committed_production_matrix(false,false,true,false,true,true);
+    }
+
+    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool,boundary:bool,semantic:bool,refresh:bool){
         let i=|id,op|Instruction{id,op};
         let p=|id,ty|Param{id,ty};
         let u=|id|p(id,Type::U32);let b=|id|p(id,Type::Bytes);
@@ -5651,10 +5656,11 @@ mod autonomous_pilot{
             version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
         }).collect::<Vec<_>>();
         let n=demands.len();let endowment=demands.iter().map(|d|d.price).sum::<u64>();
-        for &mode in if semantic{&[0u32,4,5,6][..]}else if turnover||amortization{&[0u32,4,5][..]}else if cache_matrix{&[4u32,5][..]}else{&[0u32,1,2,3][..]}{
+        for &mode in if refresh{&[0u32,5,6,7][..]}else if semantic{&[0u32,4,5,6][..]}else if turnover||amortization{&[0u32,4,5][..]}else if cache_matrix{&[4u32,5][..]}else{&[0u32,1,2,3][..]}{
             let cache_matrix=mode>=4;
-            let reuse=mode==5||mode==6;
-            let stale=mode==6;
+            let reuse=mode==5||mode==6||mode==7;
+            let stale=mode==6||mode==7;
+            let recover=mode==7;
             let faulty=mode==2||mode==3;
             let producer=program(Type::Bytes,vec![block("entry",vec![b(0)],lookup(faulty),Terminator::Return{value:10})]);
             let ph=producer.content_hash().unwrap();
@@ -5750,9 +5756,26 @@ mod autonomous_pilot{
                         Terminator::Branch{condition:10,if_true:"cache_gate".into(),true_args:vec![100,101,90,81,83,82,84,11],
                             if_false:"source".into(),false_args:vec![100,101,90,81,83,82,84]}),
                     block("cache_gate",vec![b(100),b(101),u(90),b(81),b(83),b(82),b(84),p(11,Type::Bool)],vec![],
-                        Terminator::Branch{condition:11,if_true:"produce".into(),true_args:vec![100,101,90,81,83,82,101],
+                        Terminator::Branch{condition:11,if_true:if recover{"spec_prepare".into()}else{"produce".into()},
+                            true_args:if recover{vec![100,101,90,81,83,82,84]}else{vec![100,101,90,81,83,82,101]},
                             if_false:"source".into(),false_args:vec![100,101,90,81,83,82,84]})
                 ]);
+                if recover{
+                    // Try the observed cached source. A rejected commitment
+                    // leads once to the ordinary fresh-read path, whose own
+                    // independent candidate check still fails closed.
+                    let mut spec_ops=lookup(false);
+                    spec_ops.extend([i(83,Op::Concat(81,10)),i(14,Op::Sha256(83)),i(15,Op::EqBytes(14,82))]);
+                    // tag is kept under register 85 to avoid the receipt ID.
+                    blocks.extend([
+                        block("spec_prepare",vec![b(100),b(101),u(90),b(81),b(85),b(82),b(84)],
+                            vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(512)),i(12,Op::Slice(101,10,11)),i(0,Op::Concat(85,12))],
+                            jump("spec_check",vec![100,101,90,81,85,82,84,0])),
+                        block("spec_check",vec![b(100),b(101),u(90),b(81),b(85),b(82),b(84),b(0)],spec_ops,
+                            Terminator::Branch{condition:15,if_true:"emit".into(),true_args:vec![100,101,90,81,83],
+                                if_false:"source".into(),false_args:vec![100,101,90,81,85,82,84]})
+                    ]);
+                }
             }
             // Static false branches are still valid and accounted installation.
             let root=program(Type::U32,std::mem::take(&mut blocks));
@@ -5815,12 +5838,12 @@ mod autonomous_pilot{
             }
             assert!(first_paid.is_some_and(|k|k<128));
             if mode==2{assert_eq!(paid,1);assert_eq!(mismatches,1);assert_eq!(execs,2);assert!(!gas_stop);}
-            else if stale&&changed{assert!(!gas_stop);assert_eq!(paid,per_version);assert_eq!(commits,paid+1);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(0)));}
+            else if stale&&!recover&&changed{assert!(!gas_stop);assert_eq!(paid,per_version);assert_eq!(commits,paid+1);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(0)));}
             else if !gas_stop{assert_eq!(paid,n);assert_eq!(commits,n);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(n as u32)));}
             if mode==0||cache_matrix{assert_eq!(execs,0);}
-            if !gas_stop&&mode!=2{assert_eq!(source_at,if stale{vec![0]}else if reuse{(0..n).step_by(per_version).collect::<Vec<_>>()}else{(0..n).collect::<Vec<_>>()});}
+            if !gas_stop&&mode!=2{assert_eq!(source_at,if recover{if changed{(0..n).step_by(per_version).collect::<Vec<_>>()}else{vec![0]}}else if stale{vec![0]}else if reuse{(0..n).step_by(per_version).collect::<Vec<_>>()}else{(0..n).collect::<Vec<_>>()});}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if semantic{if changed{"S29_COMMITTED_REUSE_SEMANTIC_CHANGED"}else{"S29_COMMITTED_REUSE_SEMANTIC_IDENTICAL"}}else if boundary{"S29_COMMITTED_REUSE_BREAK_EVEN"}else if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
+            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if refresh{if changed{"S29_COMMITTED_REUSE_REFRESH_CHANGED"}else{"S29_COMMITTED_REUSE_REFRESH_IDENTICAL"}}else if semantic{if changed{"S29_COMMITTED_REUSE_SEMANTIC_CHANGED"}else{"S29_COMMITTED_REUSE_SEMANTIC_IDENTICAL"}}else if boundary{"S29_COMMITTED_REUSE_BREAK_EVEN"}else if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
         }
         }
         }
