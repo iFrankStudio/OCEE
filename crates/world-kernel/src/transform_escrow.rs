@@ -6297,6 +6297,193 @@ mod autonomous_pilot{
         }
     }
 
+
+    // B34k: use existing full action feedback, not a new meter or oracle.
+    // Compare the two actual read+write slices; their VM fees include the
+    // different JSON decoding/production paths and local pre-read work.
+    fn receipt_observation_root()->Program{
+        let mut root=productive_observation_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let y=|next:&str,args|Terminator::Yield{call:WorldCall::ReadBinary,args:vec![20],next:next.into(),next_args:args};
+        let read=|next:&str,args|Terminator::Yield{call:WorldCall::Read,args:vec![20],next:next.into(),next_args:args};
+        let fee=|out|vec![i(30,literal(b"gas_charged")),i(31,Op::JsonFieldU32(2,30)),
+            i(32,literal(b"vm_gas_charged")),i(33,Op::JsonFieldU32(2,32)),i(out,Op::Add(31,33))];
+        let ok=||vec![i(34,literal(b"code")),i(35,Op::JsonFieldString(2,34)),i(36,literal(b"Ok")),i(37,Op::EqBytes(35,36))];
+        let payload=||vec![i(40,literal(b"payload")),i(41,Op::JsonFieldBytes(2,40)),i(42,literal(&[0])),i(43,Op::Concat(42,41))];
+        let lookup=|source,out|vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(85,10)),i(12,Op::ConstU32(1)),
+            i(13,Op::ConstU32(32)),i(21,Op::Len(source)),i(22,Op::Sub(21,12)),i(14,Op::Div(22,13)),
+            i(15,Op::FindByteStrided(source,12,13,14,11)),i(16,Op::ConstU32(3)),i(17,Op::Add(15,16)),
+            i(18,Op::ConstU32(29)),i(19,Op::Slice(source,17,18)),i(out,Op::Concat(81,19))];
+        let emit=||vec![i(20,Op::HexEncode(81)),i(21,literal(b"/self/artifact-result/")),i(22,Op::Concat(21,20)),i(23,Op::ConstU32(u32::MAX))];
+        let credited=||vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))];
+        blocks.retain(|bl|matches!(bl.id.as_str(),"entry"|"offer"|"bind"|"bound"|"done"|"failed"|"sample_done"|"productive_offer"|"productive_offer_reply")||bl.id.starts_with("future_"));
+        blocks.iter_mut().find(|bl|bl.id=="bound").unwrap().terminator=guard(12,"receipt_direct",vec![81,85,2]);
+        blocks.iter_mut().find(|bl|bl.id=="productive_offer_reply").unwrap().terminator=guard(12,"receipt_bind",vec![84,101,93,2]);
+        blocks.extend([
+            block("receipt_direct",vec![b(81),b(85),b(84)],vec![i(20,literal(b"/public/E001/compose"))],read("receipt_source",vec![81,85,84])),
+            block("receipt_source",vec![b(81),b(85),b(84),b(2)],{
+                let mut v=ok();v.extend(fee(90));v.extend(payload());v
+            },guard(37,"receipt_produce",vec![81,85,84,90,43])),
+            block("receipt_produce",vec![b(81),b(85),b(84),u(90),b(101)],{
+                let mut v=lookup(101,83);v.extend(emit());v
+            },Terminator::Yield{call:WorldCall::Write,args:vec![22,83,23],next:"receipt_direct_paid".into(),next_args:vec![84,101,90]}),
+            block("receipt_direct_paid",vec![b(84),b(101),u(90),b(2)],{
+                let mut v=credited();v.extend(fee(91));v.push(i(93,Op::Add(90,91)));v
+            },Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"productive_offer".into(),false_args:vec![84,101,93]}),
+            block("receipt_bind",vec![b(84),b(101),u(93),b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(16)),i(81,Op::Slice(2,10,11)),
+                i(12,Op::ConstU32(17)),i(85,Op::Slice(2,12,10)),i(20,literal(b"/sys/public-compose-version"))],
+                read("receipt_version",vec![84,101,93,81,85])),
+            block("receipt_version",vec![b(84),b(101),u(93),b(81),b(85),b(2)],{
+                let mut v=ok();v.extend(fee(90));v.extend(payload());v
+            },guard(37,"receipt_check",vec![84,101,93,81,85,90,43])),
+            block("receipt_check",vec![b(84),b(101),u(93),b(81),b(85),u(90),b(43)],
+                vec![i(10,Op::EqBytes(84,43))],guard(10,"receipt_hit",vec![84,101,93,81,85,90])),
+            block("receipt_hit",vec![b(84),b(101),u(93),b(81),b(85),u(90)],{
+                let mut v=lookup(101,82);v.extend(emit());v
+            },Terminator::Yield{call:WorldCall::Write,args:vec![22,82,23],next:"receipt_hit_paid".into(),next_args:vec![84,101,93,90]}),
+            block("receipt_hit_paid",vec![b(84),b(101),u(93),u(90),b(2)],{
+                let mut v=credited();v.extend(fee(91));v.push(i(94,Op::Add(90,91)));v
+            },Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"receipt_choose".into(),false_args:vec![84,101,93,94]}),
+            block("receipt_choose",vec![b(84),b(101),u(93),u(94)],vec![i(10,Op::Sub(93,94)),i(11,Op::ConstU32(0x80000000)),i(12,Op::And(10,11)),
+                i(13,Op::ConstU32(0)),i(14,Op::EqU32(12,13)),i(15,Op::ConstU32(1))],
+                Terminator::Branch{condition:14,if_true:"receipt_report".into(),true_args:vec![84,101,93,94,15],
+                    if_false:"receipt_report".into(),false_args:vec![84,101,93,94,13]}),
+            block("receipt_report",vec![b(84),b(101),u(93),u(94),u(95)],vec![i(14,Op::PackU16Le(93)),i(15,Op::PackU16Le(94)),i(16,Op::PackByte(95)),
+                i(17,Op::Concat(14,15)),i(18,Op::Concat(17,16))],jump("sample_done",vec![18,84,101,95]))
+        ]);
+        root.validate().expect("typed receipt observation");root
+    }
+
+
+    #[test]
+    fn s29_receipt_observation_native(){
+        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        for &rows in &[16usize,64]{
+        let bytes=(0..rows as u8).flat_map(|j|{
+            let t=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![t,0,29];row.extend(&Sha256::digest([129,0,t,91])[..29]);row
+        }).collect::<Vec<u8>>();
+        let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
+            nonce:[(j+1) as u8;16],tag,version:7,price:if j==0{1000}else{300}
+        }).collect::<Vec<_>>();
+        let endowment=4300u64;
+        let mut prefixes: [Vec<u64>;5]=std::array::from_fn(|_|Vec::new());
+        let mut terminals=[None;5];
+        for mode in 0..=4u32{
+            let root=if mode==4{receipt_observation_root()}else if mode==3{productive_observation_root()}else{measured_observation_root(Some(mode))};
+            let hash=root.content_hash().expect("transfer graph");
+            let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                vec![TableSource{version:7,bytes:bytes.clone()}],demands.clone(),endowment,8).unwrap();
+            w.tick(None);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            while w.state.step<96{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut quota=12000-install;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
+            let mut statuses=vec![];let mut source_at=vec![];let mut version_at=vec![];let mut paid=0usize;
+            let mut gas_stop=false;let mut receipt_fees=[0u64;2];
+            while w.state.step<400{
+                let k=w.state.step;if k==128{expired=quota;quota=0;}
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                assert_eq!(12000+credit,install+fees+expired+quota+earned);
+                if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
+                assert_eq!(r.code,Code::Ok);
+                // Only the two actual JSON read+write action slices.
+                if mode==4 && paid<2 && matches!(&w.audit.last().unwrap().action,
+                    Some(Action::Read{key,..}) if (paid==0&&key=="/public/E001/compose")||(paid==1&&key=="/sys/public-compose-version")){
+                    receipt_fees[paid]+=fee;
+                }
+                if mode==4 && paid<2 && matches!(&w.audit.last().unwrap().action,Some(Action::Write{..})){receipt_fees[paid]+=fee;}
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        assert!(mode==0||mode==3);assert_eq!(paid,if mode==3{statuses.len()/2}else{0});assert!(k<128);
+                        let v:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        let observed=v["a_available"].as_u64().unwrap();
+                        assert_eq!(observed,quota+earned);statuses.push((observed,fees));
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.payload,bytes);source_at.push(paid);},
+                    Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{assert_eq!(r.payload,7u64.to_le_bytes());version_at.push(paid);},
+                    Some(Action::Write{key,bytes:out,expected_version,..})=>{
+                        let d=&demands[paid];let mut receipt=d.nonce.to_vec();
+                        receipt.extend(&bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                        assert_eq!(out,&receipt);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                        assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                        paid+=1;
+                        prefixes[mode as usize].push(install+fees);
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!(statuses.len(),if mode==0{3}else if mode==3{4}else{0});
+            let mut measured=None;
+            if mode==0{
+                let direct=statuses[0].0-statuses[1].0;let cache=statuses[1].0-statuses[2].0;
+                assert_eq!(direct,statuses[1].1-statuses[0].1);assert_eq!(cache,statuses[2].1-statuses[1].1);
+                assert!(direct<65536&&cache<65536);
+                let choice=u8::from(cache<=direct);
+                measured=Some((direct,cache,choice));
+                let mut report=(direct as u16).to_le_bytes().to_vec();report.extend((cache as u16).to_le_bytes());report.push(choice);
+                if !gas_stop{
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+                    let mut src=vec![0,0];let mut ver=vec![0,0];
+                    if choice==1{ver.extend(1..tags.len());}else{src.extend(1..tags.len());}
+                    assert_eq!(source_at,src);assert_eq!(version_at,ver);
+                }
+            }else if mode==3{
+                let direct=statuses[0].0-statuses[1].0;let cache=statuses[2].0-statuses[3].0;
+                assert_eq!(direct,statuses[1].1-statuses[0].1);assert_eq!(cache,statuses[3].1-statuses[2].1);
+                assert!(direct<65536&&cache<65536);
+                let choice=u8::from(cache<=direct);measured=Some((direct,cache,choice));
+                let mut report=(direct as u16).to_le_bytes().to_vec();report.extend((cache as u16).to_le_bytes());report.push(choice);
+                if !gas_stop{
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+                    let mut src=vec![0];let mut ver=vec![0,1];
+                    if choice==1{ver.extend(2..tags.len());}else{src.extend(2..tags.len());}
+                    assert_eq!(source_at,src);assert_eq!(version_at,ver);
+                }
+            }else if mode==4{
+                let [direct,cache]=receipt_fees;
+                assert!(direct<65536&&cache<65536);
+                let choice=u8::from(cache<=direct);measured=Some((direct,cache,choice));
+                let mut report=(direct as u16).to_le_bytes().to_vec();report.extend((cache as u16).to_le_bytes());report.push(choice);
+                if !gas_stop{
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+                    let mut src=vec![0];let mut ver=vec![0,1];
+                    if choice==1{ver.extend(2..tags.len());}else{src.extend(2..tags.len());}
+                    assert_eq!(source_at,src);assert_eq!(version_at,ver);
+                }
+            }else if !gas_stop{
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
+                if mode==1{assert_eq!(source_at,(0..tags.len()).collect::<Vec<_>>());assert!(version_at.is_empty());}
+                else{assert_eq!(source_at,vec![0]);assert_eq!(version_at,std::iter::once(0).chain(0..tags.len()).collect::<Vec<_>>());}
+            }
+            if !gas_stop{assert_eq!(paid,tags.len());assert_eq!(credit,endowment);}
+            if !gas_stop {terminals[mode as usize]=Some(install+fees);}
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_RECEIPT_TRANSFER rows={rows} mode={mode} measured={measured:?} paid={paid} source_at={source_at:?} version_at={version_at:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true");
+        }
+        let matched=prefixes.iter().map(Vec::len).min().unwrap();
+        for n in 1..=matched{
+            let [sample,direct,cache,productive,receipt]=std::array::from_fn(|m|prefixes[m][n-1]);
+            println!("S29_RECEIPT_PREFIX rows={rows} paid={n} sample_A={sample} direct_A={direct} cache_A={cache} productive_A={productive} receipt_A={receipt} delta_vs_productive_A={} delta_vs_best_fixed_A={}",productive as i64-receipt as i64,direct.min(cache) as i64-receipt as i64);
+        }
+        println!("S29_RECEIPT_SUMMARY rows={rows} matched={matched} terminal_full_A={terminals:?}");
+        }
+    }
+
     #[test]
     fn s29_plain_reuse_mixed_size_policy_native(){
         for &rows in &[16usize,64]{
