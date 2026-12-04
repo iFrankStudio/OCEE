@@ -1,9 +1,5 @@
 name: S29 B34i Payback Prefix
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-payback-prefix.yml'
   workflow_dispatch:
 permissions:
   contents: read

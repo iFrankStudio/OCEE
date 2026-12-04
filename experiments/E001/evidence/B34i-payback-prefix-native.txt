@@ -1,0 +1,40 @@
+B34i native evidence — 202b2bf1952616499942c5e01e49a0d765819226
+https://github.com/iFrankStudio/OCEE/actions/runs/47328126489/job/145024483992
+S29_MEASURED_TRANSFER rows=16 mode=0 measured=Some((68, 63, 1)) paid=12 source_at=[0, 0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=907 runtime_A=1372 credit_A=4300 expired_A=10104 earned_A=3917 gas_stop=false root_hash=26320c5fd5e5233817062d2beaac4b94ad82198f514482ced0a95ef2c50bd9fb replay=true
+S29_MEASURED_TRANSFER rows=16 mode=1 measured=None paid=12 source_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[] install_A=340 runtime_A=1268 credit_A=4300 expired_A=10572 earned_A=4120 gas_stop=false root_hash=b478beca7595b29837e84a88c56ca1b726394822e73ce426de6c221db8e50706 replay=true
+S29_MEASURED_TRANSFER rows=16 mode=2 measured=None paid=12 source_at=[0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=426 runtime_A=1229 credit_A=4300 expired_A=10563 earned_A=4082 gas_stop=false root_hash=ec6c4719fb33cbaa07b36d5f2fcaf9a2b060306698a6aed46e71da58fff563b3 replay=true
+S29_PAYBACK_PREFIX rows=16 paid=1 measured_full_A=1139 direct_full_A=435 cached_full_A=537 cache_delta_A=-102 sample_delta_vs_best_A=-704
+S29_PAYBACK_PREFIX rows=16 paid=2 measured_full_A=1241 direct_full_A=540 cached_full_A=637 cache_delta_A=-97 sample_delta_vs_best_A=-701
+S29_PAYBACK_PREFIX rows=16 paid=3 measured_full_A=1343 direct_full_A=645 cached_full_A=737 cache_delta_A=-92 sample_delta_vs_best_A=-698
+S29_PAYBACK_PREFIX rows=16 paid=4 measured_full_A=1445 direct_full_A=750 cached_full_A=837 cache_delta_A=-87 sample_delta_vs_best_A=-695
+S29_PAYBACK_PREFIX rows=16 paid=5 measured_full_A=1547 direct_full_A=855 cached_full_A=937 cache_delta_A=-82 sample_delta_vs_best_A=-692
+S29_PAYBACK_PREFIX rows=16 paid=6 measured_full_A=1649 direct_full_A=960 cached_full_A=1037 cache_delta_A=-77 sample_delta_vs_best_A=-689
+S29_PAYBACK_PREFIX rows=16 paid=7 measured_full_A=1751 direct_full_A=1065 cached_full_A=1137 cache_delta_A=-72 sample_delta_vs_best_A=-686
+S29_PAYBACK_PREFIX rows=16 paid=8 measured_full_A=1853 direct_full_A=1170 cached_full_A=1237 cache_delta_A=-67 sample_delta_vs_best_A=-683
+S29_PAYBACK_PREFIX rows=16 paid=9 measured_full_A=1955 direct_full_A=1275 cached_full_A=1337 cache_delta_A=-62 sample_delta_vs_best_A=-680
+S29_PAYBACK_PREFIX rows=16 paid=10 measured_full_A=2057 direct_full_A=1380 cached_full_A=1437 cache_delta_A=-57 sample_delta_vs_best_A=-677
+S29_PAYBACK_PREFIX rows=16 paid=11 measured_full_A=2159 direct_full_A=1485 cached_full_A=1537 cache_delta_A=-52 sample_delta_vs_best_A=-674
+S29_PAYBACK_PREFIX rows=16 paid=12 measured_full_A=2261 direct_full_A=1590 cached_full_A=1637 cache_delta_A=-47 sample_delta_vs_best_A=-671
+S29_PAYBACK_PREFIX_SUMMARY rows=16 matched=12 prior_marginal_count=10 first_fixed_cache_win=None first_measured_win=None terminal_full_A=[Some(2279), Some(1608), Some(1655)]
+S29_MEASURED_TRANSFER rows=64 mode=0 measured=Some((140, 111, 1)) paid=12 source_at=[0, 0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=907 runtime_A=2092 credit_A=4300 expired_A=9592 earned_A=3709 gas_stop=false root_hash=26320c5fd5e5233817062d2beaac4b94ad82198f514482ced0a95ef2c50bd9fb replay=true
+S29_MEASURED_TRANSFER rows=64 mode=1 measured=None paid=12 source_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[] install_A=340 runtime_A=2180 credit_A=4300 expired_A=9788 earned_A=3992 gas_stop=false root_hash=b478beca7595b29837e84a88c56ca1b726394822e73ce426de6c221db8e50706 replay=true
+S29_MEASURED_TRANSFER rows=64 mode=2 measured=None paid=12 source_at=[0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=426 runtime_A=1877 credit_A=4300 expired_A=10019 earned_A=3978 gas_stop=false root_hash=ec6c4719fb33cbaa07b36d5f2fcaf9a2b060306698a6aed46e71da58fff563b3 replay=true
+S29_PAYBACK_PREFIX rows=64 paid=1 measured_full_A=1287 direct_full_A=511 cached_full_A=613 cache_delta_A=-102 sample_delta_vs_best_A=-776
+S29_PAYBACK_PREFIX rows=64 paid=2 measured_full_A=1441 direct_full_A=692 cached_full_A=765 cache_delta_A=-73 sample_delta_vs_best_A=-749
+S29_PAYBACK_PREFIX rows=64 paid=3 measured_full_A=1595 direct_full_A=873 cached_full_A=917 cache_delta_A=-44 sample_delta_vs_best_A=-722
+S29_PAYBACK_PREFIX rows=64 paid=4 measured_full_A=1749 direct_full_A=1054 cached_full_A=1069 cache_delta_A=-15 sample_delta_vs_best_A=-695
+S29_PAYBACK_PREFIX rows=64 paid=5 measured_full_A=1903 direct_full_A=1235 cached_full_A=1221 cache_delta_A=14 sample_delta_vs_best_A=-682
+S29_PAYBACK_PREFIX rows=64 paid=6 measured_full_A=2057 direct_full_A=1416 cached_full_A=1373 cache_delta_A=43 sample_delta_vs_best_A=-684
+S29_PAYBACK_PREFIX rows=64 paid=7 measured_full_A=2211 direct_full_A=1597 cached_full_A=1525 cache_delta_A=72 sample_delta_vs_best_A=-686
+S29_PAYBACK_PREFIX rows=64 paid=8 measured_full_A=2365 direct_full_A=1778 cached_full_A=1677 cache_delta_A=101 sample_delta_vs_best_A=-688
+S29_PAYBACK_PREFIX rows=64 paid=9 measured_full_A=2519 direct_full_A=1959 cached_full_A=1829 cache_delta_A=130 sample_delta_vs_best_A=-690
+S29_PAYBACK_PREFIX rows=64 paid=10 measured_full_A=2673 direct_full_A=2140 cached_full_A=1981 cache_delta_A=159 sample_delta_vs_best_A=-692
+S29_PAYBACK_PREFIX rows=64 paid=11 measured_full_A=2827 direct_full_A=2321 cached_full_A=2133 cache_delta_A=188 sample_delta_vs_best_A=-694
+S29_PAYBACK_PREFIX rows=64 paid=12 measured_full_A=2981 direct_full_A=2502 cached_full_A=2285 cache_delta_A=217 sample_delta_vs_best_A=-696
+S29_PAYBACK_PREFIX_SUMMARY rows=64 matched=12 prior_marginal_count=3 first_fixed_cache_win=Some(5) first_measured_win=None terminal_full_A=[Some(2999), Some(2520), Some(2303)]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 5.54s
+S29_CACHE_PAYBACK rows=16 tag=7 cold_A=48 direct_A=68 hit_A=63 strict_count=10 install_A=642 runtime_A=274 credit_A=1000 root_hash=1666dd5b7ecdcc35c7eabd5c03aed77433aef587f155b8830456bc33e7ddffd2 replay=true
+S29_CACHE_PAYBACK rows=16 tag=11 cold_A=48 direct_A=68 hit_A=63 strict_count=10 install_A=642 runtime_A=274 credit_A=1000 root_hash=1666dd5b7ecdcc35c7eabd5c03aed77433aef587f155b8830456bc33e7ddffd2 replay=true
+S29_CACHE_PAYBACK rows=64 tag=7 cold_A=76 direct_A=140 hit_A=111 strict_count=3 install_A=642 runtime_A=422 credit_A=1000 root_hash=1666dd5b7ecdcc35c7eabd5c03aed77433aef587f155b8830456bc33e7ddffd2 replay=true
+S29_CACHE_PAYBACK rows=64 tag=11 cold_A=76 direct_A=140 hit_A=111 strict_count=3 install_A=642 runtime_A=422 credit_A=1000 root_hash=1666dd5b7ecdcc35c7eabd5c03aed77433aef587f155b8830456bc33e7ddffd2 replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 144 filtered out; finished in 1.87s
