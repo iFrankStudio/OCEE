@@ -1,4 +1,4 @@
-name: S29 B34k Receipt Observation
+name: S29 B34k Receipt Observation (register fix)
 on:
   push:
     branches: [main]

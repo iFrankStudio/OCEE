@@ -1,0 +1,10 @@
+B34k first native failure — 0d44d86e45b7fef21b1fe4e77821b27793111987
+https://github.com/iFrankStudio/OCEE/actions/runs/47335958465/job/145051260234
+S29_RECEIPT_TRANSFER rows=16 mode=0 measured=Some((68, 63, 1)) paid=12 source_at=[0, 0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=907 runtime_A=1372 credit_A=4300 expired_A=10104 earned_A=3917 gas_stop=false root_hash=26320c5fd5e5233817062d2beaac4b94ad82198f514482ced0a95ef2c50bd9fb replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=1 measured=None paid=12 source_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[] install_A=340 runtime_A=1268 credit_A=4300 expired_A=10572 earned_A=4120 gas_stop=false root_hash=b478beca7595b29837e84a88c56ca1b726394822e73ce426de6c221db8e50706 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=2 measured=None paid=12 source_at=[0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=426 runtime_A=1229 credit_A=4300 expired_A=10563 earned_A=4082 gas_stop=false root_hash=ec6c4719fb33cbaa07b36d5f2fcaf9a2b060306698a6aed46e71da58fff563b3 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=3 measured=Some((72, 63, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=1029 runtime_A=1326 credit_A=4300 expired_A=9969 earned_A=3976 gas_stop=false root_hash=f4d378e5f0258cb7e5b3282e3d7e314164c26aac99dec9315e112b0557020d34 replay=true
+thread 'transform_escrow::autonomous_pilot::s29_receipt_observation_native' (2907) panicked at crates/world-kernel/src/transform_escrow.rs:6359:25:
+typed receipt observation: InvalidProgram("register redefinition")
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 146 filtered out; finished in 4.93s
+[1m[91merror[0m: test failed, to rerun pass `-p ocee-world-kernel --lib`

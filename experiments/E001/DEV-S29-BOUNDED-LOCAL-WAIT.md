@@ -348,3 +348,8 @@ B34g同源12项经验保留通过，但16行边际偏向缓存，完整固定直
 ### 2026-12-04 — B34j 验收与 B34k 原生动作费用反馈
 - [B34j CI #47329560629](https://github.com/iFrankStudio/OCEE/actions/runs/47329560629/job/145029391118) @c7e4fa9，原生1/1 (6.81s)，8精确复演，B34i回归1/1 (4.26s)；[证据](./evidence/B34j-productive-observation-native.txt)。生产中测量16/64行72/63、148/111A，均选缓存，源读1、版本读12，均12付4300A。安装1029A、运行1326/1970A、全成本2355/2999A；比旧测量运行节46/122A但安装多122A，净差+76/0A，仍劣最优固定臂。
 - B34k：固定B34j原12任务、同两规模与原四臂，增加第五臂，使用既有 JSON Read/Write 反馈 gas_charged+vm_gas_charged 而非四次资源余额查询。首项实际源Read及正常Write、次项实际版本Read及正常Write分别求两动作slice总费，VM在第二项真实支付后比较并决定余10项；源JSON payload须解码再生产，版本核对真实值。无新增ABI、原语、资源或付款，观察者独立核对四动作计费、真实产物与支付、精确复演及安装+运行全成本。两个计量窗包含各自前置局部指令和JSON解码/生产费用，不含后续反馈解析及各自窗口外工作，不是同任务反事实或全生命周期预测。保留负结果；待原生，G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B34k 首轮静态验证失败与最小修复
+- [CI #47335958465](https://github.com/iFrankStudio/OCEE/actions/runs/47335958465/job/145051260234) @0d44d86，编译成功、原生0/1 (4.93s)，16行旧四臂精确复演；新臂尚未执行，`InvalidProgram("register redefinition")`，B34j回归跳过。[失败原证据](./evidence/B34k-receipt-observation-first-failure.txt)。
+- 根因：`receipt_produce` / `receipt_hit` 的 lookup 定义局部21/22，拼接 emit 再定义同号寄存器。仅将 emit 局部20..23移至50..53并同步两个Write参数。原实验矩阵、反馈ABI、资源和评估规则均不变；不绕过验证、不修改失败历史。原路径重跑，仍待原生验收。G0 GO/G1,G2 NO-GO。

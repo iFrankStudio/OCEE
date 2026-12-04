@@ -6319,7 +6319,7 @@ mod autonomous_pilot{
             i(13,Op::ConstU32(32)),i(21,Op::Len(source)),i(22,Op::Sub(21,12)),i(14,Op::Div(22,13)),
             i(15,Op::FindByteStrided(source,12,13,14,11)),i(16,Op::ConstU32(3)),i(17,Op::Add(15,16)),
             i(18,Op::ConstU32(29)),i(19,Op::Slice(source,17,18)),i(out,Op::Concat(81,19))];
-        let emit=||vec![i(20,Op::HexEncode(81)),i(21,literal(b"/self/artifact-result/")),i(22,Op::Concat(21,20)),i(23,Op::ConstU32(u32::MAX))];
+        let emit=||vec![i(50,Op::HexEncode(81)),i(51,literal(b"/self/artifact-result/")),i(52,Op::Concat(51,50)),i(53,Op::ConstU32(u32::MAX))];
         let credited=||vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))];
         blocks.retain(|bl|matches!(bl.id.as_str(),"entry"|"offer"|"bind"|"bound"|"done"|"failed"|"sample_done"|"productive_offer"|"productive_offer_reply")||bl.id.starts_with("future_"));
         blocks.iter_mut().find(|bl|bl.id=="bound").unwrap().terminator=guard(12,"receipt_direct",vec![81,85,2]);
@@ -6331,7 +6331,7 @@ mod autonomous_pilot{
             },guard(37,"receipt_produce",vec![81,85,84,90,43])),
             block("receipt_produce",vec![b(81),b(85),b(84),u(90),b(101)],{
                 let mut v=lookup(101,83);v.extend(emit());v
-            },Terminator::Yield{call:WorldCall::Write,args:vec![22,83,23],next:"receipt_direct_paid".into(),next_args:vec![84,101,90]}),
+            },Terminator::Yield{call:WorldCall::Write,args:vec![52,83,53],next:"receipt_direct_paid".into(),next_args:vec![84,101,90]}),
             block("receipt_direct_paid",vec![b(84),b(101),u(90),b(2)],{
                 let mut v=credited();v.extend(fee(91));v.push(i(93,Op::Add(90,91)));v
             },Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"productive_offer".into(),false_args:vec![84,101,93]}),
@@ -6345,7 +6345,7 @@ mod autonomous_pilot{
                 vec![i(10,Op::EqBytes(84,43))],guard(10,"receipt_hit",vec![84,101,93,81,85,90])),
             block("receipt_hit",vec![b(84),b(101),u(93),b(81),b(85),u(90)],{
                 let mut v=lookup(101,82);v.extend(emit());v
-            },Terminator::Yield{call:WorldCall::Write,args:vec![22,82,23],next:"receipt_hit_paid".into(),next_args:vec![84,101,93,90]}),
+            },Terminator::Yield{call:WorldCall::Write,args:vec![52,82,53],next:"receipt_hit_paid".into(),next_args:vec![84,101,93,90]}),
             block("receipt_hit_paid",vec![b(84),b(101),u(93),u(90),b(2)],{
                 let mut v=credited();v.extend(fee(91));v.push(i(94,Op::Add(90,91)));v
             },Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"receipt_choose".into(),false_args:vec![84,101,93,94]}),
