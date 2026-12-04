@@ -1633,8 +1633,8 @@ impl World {
             }
         }
         if self.state.table_escrow.is_some() && self.state.transform_escrow.is_none() && result.code==Code::Ok {
-            if let Some(Action::Write{actor,key,expected_version:None,..})=action.as_ref(){
-                result.a_credited=self.settle_table_write(*actor,key,k);
+            if let Some(Action::Write{actor,key,expected_version,..})=action.as_ref(){
+                result.a_credited=self.settle_table_write(*actor,key,k,*expected_version);
             }
         }
         if matches!(action.as_ref(),Some(Action::Exec{..})) &&

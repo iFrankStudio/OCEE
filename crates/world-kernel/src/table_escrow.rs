@@ -31,6 +31,9 @@ pub struct TableEscrow{
     /// Opt-in paid commitment of the current FIFO receipt, never its bytes.
     #[serde(default,skip_serializing_if="Option::is_none")]
     commitment_fee:Option<u64>,
+    /// Opt-in: only the first ordinary CAS correction of an unpaid FIFO receipt may settle.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    repair_once:Option<bool>,
     sources:Vec<TableSource>,demands:Vec<TableDemand>,receipts:Vec<TableReceipt>,
 }
 // A narrow diagnostic tariff on externally unscheduled ticks only.
@@ -86,7 +89,7 @@ impl World{
         }
         if total>endowment||used.len()!=sources.len(){return Err(Code::BadRequest);}
         let mut w=Self::new(config);
-        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,ready_choice:None,commitment_fee:None,sources,demands,receipts:vec![]});
+        w.state.table_escrow=Some(TableEscrow{initial_a:endowment,remaining_a:endowment,earned_a:None,idle_rent:None,compact_awaiting:None,reentrant_return:None,release_steps:None,ready_choice:None,commitment_fee:None,repair_once:None,sources,demands,receipts:vec![]});
         w.publish_table_demand(0);Ok(w)
     }
     /// Development-only bounded four-epoch contract. Startup quota expires;
@@ -101,6 +104,15 @@ impl World{
         if !(1..=128).contains(&fee){return Err(Code::BadRequest);}
         let mut w=Self::with_carrying_table_escrow(config,sources,demands,endowment)?;
         w.state.table_escrow.as_mut().unwrap().commitment_fee=Some(fee);Ok(w)
+    }
+
+    /// Development-only committed FIFO buyer: first CAS correction of an
+    /// unpaid result may settle if all original verification gates hold.
+    /// The write itself uses the ordinary ownership/version/space/gas rules.
+    pub fn with_repairable_committed_table_escrow(config:Config,sources:Vec<TableSource>,demands:Vec<TableDemand>,
+        endowment:u64,fee:u64)->Result<Self,Code>{
+        let mut w=Self::with_committed_table_escrow(config,sources,demands,endowment,fee)?;
+        w.state.table_escrow.as_mut().unwrap().repair_once=Some(true);Ok(w)
     }
 
     /// Paid current commitment: nonce16 | source version u64 LE |
@@ -246,9 +258,15 @@ impl World{
         self.state.objects.insert(OFFER.into(),Object{owner:0,version:index as u64,bytes:offer(d)});
         self.state.version_ref_index=None;
     }
-    pub(super) fn settle_table_write(&mut self,actor:u64,k:&str,step:u64)->u64{
+    pub(super) fn settle_table_write(&mut self,actor:u64,k:&str,step:u64,previous_version:Option<u64>)->u64{
         if actor!=ORGANISM_ID{return 0;}
         let Some(e)=self.state.table_escrow.as_ref() else{return 0;};
+        let output_version=match previous_version{
+            None=>0,
+            Some(0) if e.repair_once==Some(true)&&e.commitment_fee.is_some()&&
+                e.earned_a.is_some()&&e.ready_choice.is_none()&&e.release_steps.is_none()=>1,
+            _=>return 0,
+        };
         let horizon=if e.earned_a.is_some(){4}else{1};
         if step>=self.state.config.epoch_length*horizon{return 0;}
         let (index,head)=if e.ready_choice==Some(true){
@@ -270,7 +288,7 @@ impl World{
         let Some(out)=self.state.objects.get(k) else{return 0;};
         if o.owner!=0||o.version!=head as u64||o.bytes!=offer(head_demand)||
             source.owner!=0||source.version!=d.version||source.bytes!=bound.bytes||
-            out.owner!=actor||out.version!=0||expected(d,&source.bytes).as_ref()!=Some(&out.bytes){return 0;}
+            out.owner!=actor||out.version!=output_version||expected(d,&source.bytes).as_ref()!=Some(&out.bytes){return 0;}
         let price=d.price;let version=d.version;
         let Some(balance)=self.state.nodes[&NodeId::A].gas_available.checked_add(price) else{return 0;};
         let earned=if let Some(old)=e.earned_a{
@@ -348,6 +366,64 @@ mod tests{
         assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);assert_eq!(credit,200);
         assert_eq!(w.state.nodes[&NodeId::A].gas_available,12000+credit-fees);
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+    }
+
+    #[test]
+    fn s29_table_repair_once_contract_native(){
+        let cfg=Config{epoch_length:128,a_gas_per_epoch:12000,..Config::default()};
+        let sources=vec![source(7,0),source(8,13)];
+        let demands=vec![TableDemand{nonce:[1;16],tag:3,version:7,price:100},
+            TableDemand{nonce:[2;16],tag:4,version:8,price:200},
+            TableDemand{nonce:[3;16],tag:5,version:8,price:300}];
+        let good=|j:usize|expected(&demands[j],&sources[usize::from(j>0)].bytes).unwrap();
+        let bad=|j:usize|{let mut v=good(j);v[16]^=1;v};
+        for &repair in &[false,true]{
+            let mut w=if repair{World::with_repairable_committed_table_escrow(cfg.clone(),sources.clone(),demands.clone(),600,8)}
+                else{World::with_committed_table_escrow(cfg.clone(),sources.clone(),demands.clone(),600,8)}.unwrap();
+            w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut income=0u64;
+            let mut run=|w:&mut World,replay:&mut World,a:Action,code:Code,credit:u64|{
+                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+                assert_eq!(r.code,code);assert_eq!(r.a_credited,credit);
+                fees+=r.gas_charged+r.vm_gas_charged;income+=r.a_credited;
+            };
+            run(&mut w,&mut replay,write(key(&demands[0]),bad(0),None),Code::Ok,0);
+            run(&mut w,&mut replay,write(key(&demands[0]),good(0),None),Code::Conflict,0);
+            run(&mut w,&mut replay,write(key(&demands[0]),good(0),Some(0)),Code::Ok,if repair{100}else{0});
+            assert_eq!(w.state.objects[&key(&demands[0])].version,1);
+            assert_eq!(w.state.objects[&key(&demands[0])].bytes,good(0));
+            // Stale CAS fails. A subsequent legal overwrite cannot earn twice.
+            run(&mut w,&mut replay,write(key(&demands[0]),good(0),Some(0)),Code::Conflict,0);
+            run(&mut w,&mut replay,write(key(&demands[0]),good(0),Some(1)),Code::Ok,0);
+            if repair{
+                run(&mut w,&mut replay,write(key(&demands[1]),good(1),None),Code::Ok,200);
+                // Wrong first correction consumes the single settlement opportunity.
+                run(&mut w,&mut replay,write(key(&demands[2]),bad(2),None),Code::Ok,0);
+                run(&mut w,&mut replay,write(key(&demands[2]),bad(2),Some(0)),Code::Ok,0);
+                run(&mut w,&mut replay,write(key(&demands[2]),good(2),Some(1)),Code::Ok,0);
+                assert_eq!(w.state.objects[&key(&demands[2])].version,2);
+            }
+            assert_eq!(income,if repair{300}else{0});
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,600-income);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(income));
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,12000+income-fees);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_TABLE_REPAIR_ONCE repair={repair} income_A={income} fees_A={fees} first_corrected=true replay=true");
+        }
+        // Expiry: a v0 error before the deadline, correct v1 after it,
+        // and an otherwise-valid current task must still earn nothing.
+        let mut w=World::with_repairable_committed_table_escrow(cfg.clone(),sources.clone(),demands.clone(),600,8).unwrap();
+        w.tick(None);
+        assert_eq!(w.tick(Some(write(key(&demands[0]),good(0),None))).a_credited,100);
+        assert_eq!(w.tick(Some(write(key(&demands[1]),bad(1),None))).a_credited,0);
+        while w.state.step<512{w.tick(None);}
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+        let a=write(key(&demands[1]),good(1),Some(0));
+        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+        assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,500);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        println!("S29_TABLE_REPAIR_ONCE expired_credit_A=0 replay=true");
     }
 
     #[test]

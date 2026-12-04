@@ -1665,3 +1665,8 @@
 ### 2026-12-04 — B33j 第一轮红灯与反馈 ABI 修正
 - [CI #47281068790](https://github.com/iFrankStudio/OCEE/actions/runs/47281068790/job/144866516338) @ba556e8：编译成功，原生0/1 (18.35s)，已输出7条轨迹精确复演，末臂 mode8/变化在5839断言 InvalidCode != Ok，B33i回归未执行。[保留失败原证据](./experiments/E001/evidence/B33j-write-boundary-first-failure.txt)。不接受该轮为B33j结论。
 - 根因：ActionResult.a_credited=0按既有serde契约省略，JsonFieldU32缺字段故障；拒绝摘要后实际错误写入的后续控制器不能以整数0读取可选字段。仅修正spec_credit为读取实际code=Ok，恢复分支此前已持真实摘要不匹配事实，独立观察者继续核验真实错误字节/零信用/正确重试Conflict/账本及复演。不称VM读取了零额字段，不改变世界、权限、产物或支付规则。原矩阵和回归重跑，未验收。G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-04 — B33j 验收与 B33k 有界修正结算契约
+- [B33j CI #47285364482](https://github.com/iFrankStudio/OCEE/actions/runs/47285364482/job/144880637202) @49e0769：原生1/1 (18.64s)，8精确复演，B33i回归1/1 (17.88s)；[证据](./experiments/E001/evidence/B33j-write-boundary-native.txt)。真实变化延迟臂4/24项、错误对象v0真实写入1次零收入，重新读源2次(0,4)，正确create-only写Conflict，运行1314A、安装828A、终1073A；非Gas。其他三臂24项，未错误写。仅证明该提交路径失败，不是对象不可修改。
+- B33k [协议](./experiments/E001/DEV-S29-BOUNDED-LOCAL-WAIT.md)：普通CAS可修改v0对象，但旧买方仅对create-only v0结算。新增默认关闭的committed FIFO一次修正契约：仅成功普通CAS expected_version=0形成v1的当前未付任务，在原独立正确性/所有权/期限/余额/去重等门禁内结算；其他写权限及费用不变。脚本对照旧/新、错误修正、重复与过期；仅核验契约，不宣称自主恢复。待原生及旧契约/B33j回归，G0 GO/G1,G2 NO-GO。
