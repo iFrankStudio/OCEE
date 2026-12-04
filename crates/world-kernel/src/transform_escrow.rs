@@ -5586,78 +5586,85 @@ mod autonomous_pilot{
     // a matched productive control, not artificially prohibited.
     #[test]
     fn s29_committed_production_native(){
-        committed_production_matrix(false,false,false,false,false,false,false,None,false,None,false,false);
+        committed_production_matrix(false,false,false,false,false,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_source_reuse_native(){
-        committed_production_matrix(true,false,false,false,false,false,false,None,false,None,false,false);
+        committed_production_matrix(true,false,false,false,false,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_amortization_native(){
-        committed_production_matrix(false,true,false,false,false,false,false,None,false,None,false,false);
+        committed_production_matrix(false,true,false,false,false,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_turnover_native(){
-        committed_production_matrix(false,false,true,false,false,false,false,None,false,None,false,false);
+        committed_production_matrix(false,false,true,false,false,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_break_even_native(){
-        committed_production_matrix(false,false,true,true,false,false,false,None,false,None,false,false);
+        committed_production_matrix(false,false,true,true,false,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_semantic_native(){
-        committed_production_matrix(false,false,true,false,true,false,false,None,false,None,false,false);
+        committed_production_matrix(false,false,true,false,true,false,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_refresh_native(){
-        committed_production_matrix(false,false,true,false,true,true,false,None,false,None,false,false);
+        committed_production_matrix(false,false,true,false,true,true,false,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_write_boundary_native(){
-        committed_production_matrix(false,false,true,false,true,true,true,None,false,None,false,false);
+        committed_production_matrix(false,false,true,false,true,true,true,None,false,None,false,false,false);
     }
 
     #[test]
     fn s29_committed_reuse_cas_repair_native(){
         for &repair in &[false,true]{
-            committed_production_matrix(false,false,true,false,true,true,true,Some(repair),false,None,false,false);
+            committed_production_matrix(false,false,true,false,true,true,true,Some(repair),false,None,false,false,false);
         }
     }
 
     #[test]
     fn s29_commitment_value_boundary_native(){
-        committed_production_matrix(false,false,true,false,true,false,false,None,true,None,false,false);
+        committed_production_matrix(false,false,true,false,true,false,false,None,true,None,false,false,false);
     }
 
     #[test]
     fn s29_plain_reuse_source_scale_native(){
         for &rows in &[16usize,64]{
-            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),false,false);
+            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),false,false,false);
         }
     }
 
     #[test]
     fn s29_plain_reuse_copy_elimination_native(){
         for &rows in &[16usize,64]{
-            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,false);
+            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,false,false);
         }
     }
 
     #[test]
     fn s29_plain_reuse_observed_size_policy_native(){
         for &rows in &[16usize,64]{
-            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,true);
+            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,true,false);
         }
     }
 
-    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool,boundary:bool,semantic:bool,refresh:bool,write_boundary:bool,repair_contract:Option<bool>,verification:bool,scale_rows:Option<usize>,copy_elimination:bool,size_policy:bool){
+    #[test]
+    fn s29_plain_reuse_mixed_size_policy_native(){
+        for &rows in &[16usize,64]{
+            committed_production_matrix(false,false,true,false,true,false,false,None,true,Some(rows),true,true,true);
+        }
+    }
+
+    fn committed_production_matrix(cache_matrix:bool,amortization:bool,turnover:bool,boundary:bool,semantic:bool,refresh:bool,write_boundary:bool,repair_contract:Option<bool>,verification:bool,scale_rows:Option<usize>,copy_elimination:bool,size_policy:bool,mixed_size:bool){
         let rows=scale_rows.unwrap_or(16);
         let source_len=(rows*32) as u32;
         let i=|id,op|Instruction{id,op};
@@ -5671,13 +5678,13 @@ mod autonomous_pilot{
         let program=|returns,blocks|Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
             name:"main".into(),args:vec![Type::Bytes],returns,blocks}]};
         let lookup=|faulty|vec![i(1,Op::ConstU32(0)),i(2,Op::ByteAt(0,1)),i(3,Op::ConstU32(1)),
-            i(4,Op::ConstU32(32)),i(5,Op::ConstU32(rows as u32)),
+            i(4,Op::ConstU32(32)),i(5,Op::ConstU32(if mixed_size{16}else{rows} as u32)),
             i(6,if faulty{Op::ConstU32(1)}else{Op::FindByteStrided(0,3,4,5,2)}),
             i(7,Op::ConstU32(3)),i(8,Op::Add(6,7)),i(9,Op::ConstU32(29)),i(10,Op::Slice(0,8,9))];
-        let make_source=|generation:u8|TableSource{version:7+u64::from(generation),bytes:(0..rows as u8).flat_map(|j|{
+        let make_source=|generation:u8,size:usize|TableSource{version:7+u64::from(generation),bytes:(0..size as u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,generation,tag,91])[..29]);row
         }).collect()};
-        let base_sources=vec![make_source(0),make_source(1)];
+        let base_sources=vec![make_source(0,rows),make_source(1,rows)];
         // Nested deterministic prefixes per generation. The six-offer
         // fixture is exactly B33c/d; longer tapes extend each generation.
         let tags=[[0u8,7,3,11,5,15,2,8,6,10,12,4],
@@ -5689,7 +5696,8 @@ mod autonomous_pilot{
         // change independently, so no buyer price or output shift.
         let work=if boundary{6*per_version}else if turnover{24}else{2*per_version};
         let sources=if turnover{(0..work/per_version).map(|g|{
-            let mut src=make_source(if changed{g as u8}else{0});src.version=7+g as u64;src
+            let size=if mixed_size&&g%2==1{80-rows}else{rows};
+            let mut src=make_source(if changed{g as u8}else{0},size);src.version=7+g as u64;src
         }).collect::<Vec<_>>()}else{base_sources.clone()};
         let demands=(0..work).map(|j|TableDemand{
             nonce:[(j+1) as u8;16],tag:if turnover{tags[j/12][j%12]}else{tags[j/per_version][j%per_version]},
@@ -5965,9 +5973,29 @@ mod autonomous_pilot{
                         guard(12,"produce",vec![84,101,90,81,83,82,101]))
                 ]);
             }
+            if mixed_size&&!adaptive{
+                // Strong fixed-policy controls accept either observed shape.
+                // Only their caching decisions stay fixed. No size label is
+                // passed into the root; count rows from actual bytes.
+                let reply=blocks.iter_mut().find(|bl|bl.id=="source_reply").unwrap();
+                let ok_args=if cache_matrix{vec![84,2,90,81,83,82,2]}else{vec![90,81,83,82,2]};
+                let params=reply.params.clone();
+                let forwarded:Vec<u32>=params.iter().map(|p|p.id).collect();
+                reply.instructions=vec![i(10,Op::Len(2)),i(11,Op::ConstU32(513)),i(12,Op::EqU32(10,11))];
+                reply.terminator=Terminator::Branch{condition:12,if_true:"produce".into(),true_args:ok_args.clone(),
+                    if_false:"fixed_large".into(),false_args:forwarded};
+                blocks.push(block("fixed_large",params,
+                    vec![i(10,Op::Len(2)),i(11,Op::ConstU32(2049)),i(12,Op::EqU32(10,11))],
+                    guard(12,"produce",ok_args)));
+                let prod=blocks.iter_mut().find(|bl|bl.id=="produce").unwrap();
+                prod.instructions.splice(4..5,[i(21,Op::Len(2)),i(22,Op::Sub(21,12)),i(14,Op::Div(22,13))]);
+            }
             // Static false branches are still valid and accounted installation.
             let root=program(Type::U32,std::mem::take(&mut blocks));
             let hash=root.content_hash().expect("committed production graph");
+            if mixed_size&&adaptive{
+                assert_eq!(hash,"d0528661708c253d31fc6f044276ae2ad15230c36d0c32281f1480e14392e13b");
+            }
             let cfg=Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()};
             let mut w=if repair_contract==Some(true){World::with_repairable_committed_table_escrow(cfg,sources.clone(),demands.clone(),endowment,8)}
                 else{World::with_committed_table_escrow(cfg,sources.clone(),demands.clone(),endowment,8)}.unwrap();
@@ -5981,7 +6009,7 @@ mod autonomous_pilot{
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
             let mut quota=12000-install;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
             let mut paid=0usize;let mut execs=0usize;let mut commits=0usize;let mut mismatches=0usize;
-            let mut first_paid=None;let mut gas_stop=false;let mut poison_writes=0usize;let mut cas_writes=0usize;let mut cas_paid=0usize;let mut conflict_stop=false;let mut source_reads=0usize;let mut version_reads=0usize;let mut source_at=vec![];let mut prefix_earned=vec![];
+            let mut first_paid=None;let mut gas_stop=false;let mut poison_writes=0usize;let mut cas_writes=0usize;let mut cas_paid=0usize;let mut conflict_stop=false;let mut source_reads=0usize;let mut version_reads=0usize;let mut version_at=vec![];let mut source_at=vec![];let mut prefix_earned=vec![];
             while w.state.step<if turnover||amortization{400}else{220}{
                 let k=w.state.step;if k==128{expired=quota;quota=0;}
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
@@ -6018,7 +6046,7 @@ mod autonomous_pilot{
                     },
                     Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{
                         let d=&demands[paid];assert_eq!(r.payload,d.version.to_le_bytes());assert_eq!(r.a_credited,0);
-                        version_reads+=1;
+                        version_reads+=1;version_at.push(paid);
                     },
                     Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
                         let d=&demands[paid];assert_eq!(r.payload,sources[(d.version-7) as usize].bytes);
@@ -6068,14 +6096,21 @@ mod autonomous_pilot{
             else if stale&&!recover&&changed{assert!(!gas_stop);assert_eq!(paid,per_version);assert_eq!(commits,paid+1);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(0)));}
             else if !gas_stop{assert_eq!(paid,n);assert_eq!(commits,if unverified{0}else{n});assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(n as u32)));}
             if mode==0||cache_matrix||unverified{assert_eq!(execs,0);}
-            if !gas_stop&&mode!=2{assert_eq!(source_at,if late&&changed&&(!cas||repair_contract==Some(false)){vec![0,per_version]}else if recover{if changed{(0..n).step_by(per_version).collect::<Vec<_>>()}else{vec![0]}}else if stale{vec![0]}else if reuse&&(!adaptive||rows==64){(0..n).step_by(per_version).collect::<Vec<_>>()}else{(0..n).collect::<Vec<_>>()});}
+            if !gas_stop&&mixed_size{
+                let expected_source=(0..n).filter(|&j|mode==13||j%per_version==0||(adaptive&&sources[j/per_version].bytes.len()==512)).collect::<Vec<_>>();
+                let expected_version=(0..n).filter(|&j|mode==14||(adaptive&&(sources[j/per_version].bytes.len()==2048||(j>0&&sources[(j-1)/per_version].bytes.len()==2048)))).collect::<Vec<_>>();
+                assert_eq!(source_at,expected_source);assert_eq!(version_at,expected_version);
+            }else if !gas_stop&&mode!=2{assert_eq!(source_at,if late&&changed&&(!cas||repair_contract==Some(false)){vec![0,per_version]}else if recover{if changed{(0..n).step_by(per_version).collect::<Vec<_>>()}else{vec![0]}}else if stale{vec![0]}else if reuse&&(!adaptive||rows==64){(0..n).step_by(per_version).collect::<Vec<_>>()}else{(0..n).collect::<Vec<_>>()});}
             if let Some(repair)=repair_contract{
                 if !gas_stop&&cas&&changed&&repair{assert_eq!(cas_writes,5);assert_eq!(cas_paid,5);assert_eq!(poison_writes,5);}
                 if !cas||!changed{assert_eq!(cas_writes,0);assert_eq!(cas_paid,0);}
                 println!("S29_CAS_REPAIR_AUDIT repair={repair} changed={changed} mode={mode} poison_writes={poison_writes} cas_writes={cas_writes} cas_paid={cas_paid} conflict_stop={conflict_stop}");
             }else if write_boundary{println!("S29_WRITE_BOUNDARY_AUDIT changed={changed} mode={mode} poison_writes={poison_writes} conflict_stop={conflict_stop}");}
             if (!late&&!unverified)||!changed||mode==10||mode==11{assert_eq!(poison_writes,0);assert!(!conflict_stop);}
-            if size_policy{
+            if mixed_size{
+                if !gas_stop{assert_eq!(paid,n);assert_eq!(poison_writes,0);}
+                println!("S29_MIXED_SIZE_AUDIT first_rows={rows} per_version={per_version} mode={mode} version_reads={version_reads} version_at={version_at:?} poison_writes={poison_writes}");
+            }else if size_policy{
                 if !gas_stop{
                     assert_eq!(paid,n);assert_eq!(poison_writes,0);
                     assert_eq!(version_reads,if mode==14||(adaptive&&rows==64){n}else{0});
@@ -6084,7 +6119,7 @@ mod autonomous_pilot{
             }else if let Some(rows)=scale_rows{if copy_elimination{println!("S29_COPY_ELIMINATION_AUDIT rows={rows} per_version={per_version} mode={mode} poison_writes={poison_writes}");}else{println!("S29_SOURCE_SCALE_AUDIT rows={rows} per_version={per_version} mode={mode} poison_writes={poison_writes}");}}
             else if verification{println!("S29_VERIFICATION_AUDIT changed={changed} mode={mode} poison_writes={poison_writes}");}
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if size_policy{"S29_SIZE_POLICY"}else if copy_elimination{"S29_COPY_ELIMINATION"}else if scale_rows.is_some(){ "S29_SOURCE_SCALE" }else if verification{if changed{"S29_VERIFICATION_VALUE_CHANGED"}else{"S29_VERIFICATION_VALUE_IDENTICAL"}}else if repair_contract.is_some(){if changed{"S29_COMMITTED_CAS_REPAIR_CHANGED"}else{"S29_COMMITTED_CAS_REPAIR_IDENTICAL"}}else if write_boundary{if changed{"S29_COMMITTED_WRITE_BOUNDARY_CHANGED"}else{"S29_COMMITTED_WRITE_BOUNDARY_IDENTICAL"}}else if refresh{if changed{"S29_COMMITTED_REUSE_REFRESH_CHANGED"}else{"S29_COMMITTED_REUSE_REFRESH_IDENTICAL"}}else if semantic{if changed{"S29_COMMITTED_REUSE_SEMANTIC_CHANGED"}else{"S29_COMMITTED_REUSE_SEMANTIC_IDENTICAL"}}else if boundary{"S29_COMMITTED_REUSE_BREAK_EVEN"}else if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
+            println!("{} per_version={per_version} mode={mode} reuse={reuse} source_reads={source_reads} source_at={source_at:?} prefix_earned={prefix_earned:?} paid={paid} commits={commits} execs={execs} mismatches={mismatches} first_paid={first_paid:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true",if mixed_size{"S29_MIXED_SIZE"}else if size_policy{"S29_SIZE_POLICY"}else if copy_elimination{"S29_COPY_ELIMINATION"}else if scale_rows.is_some(){ "S29_SOURCE_SCALE" }else if verification{if changed{"S29_VERIFICATION_VALUE_CHANGED"}else{"S29_VERIFICATION_VALUE_IDENTICAL"}}else if repair_contract.is_some(){if changed{"S29_COMMITTED_CAS_REPAIR_CHANGED"}else{"S29_COMMITTED_CAS_REPAIR_IDENTICAL"}}else if write_boundary{if changed{"S29_COMMITTED_WRITE_BOUNDARY_CHANGED"}else{"S29_COMMITTED_WRITE_BOUNDARY_IDENTICAL"}}else if refresh{if changed{"S29_COMMITTED_REUSE_REFRESH_CHANGED"}else{"S29_COMMITTED_REUSE_REFRESH_IDENTICAL"}}else if semantic{if changed{"S29_COMMITTED_REUSE_SEMANTIC_CHANGED"}else{"S29_COMMITTED_REUSE_SEMANTIC_IDENTICAL"}}else if boundary{"S29_COMMITTED_REUSE_BREAK_EVEN"}else if turnover{"S29_COMMITTED_REUSE_TURNOVER"}else if amortization{"S29_COMMITTED_REUSE_AMORTIZATION"}else if cache_matrix{"S29_COMMITTED_SOURCE_REUSE"}else{"S29_COMMITTED_PRODUCTION"});
         }
         }
         }
