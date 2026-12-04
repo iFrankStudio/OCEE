@@ -1,0 +1,43 @@
+B34m native evidence — 38c560b545906b1bd2996cc9c1b4b07d54143ee9
+https://github.com/iFrankStudio/OCEE/actions/runs/47352837378/job/145109512257
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+S29_RECEIPT_TRANSFER rows=16 mode=0 measured=Some((68, 63, 1)) paid=12 source_at=[0, 0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=907 runtime_A=1372 credit_A=4300 expired_A=10104 earned_A=3917 gas_stop=false root_hash=26320c5fd5e5233817062d2beaac4b94ad82198f514482ced0a95ef2c50bd9fb replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=1 measured=None paid=12 source_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[] install_A=340 runtime_A=1268 credit_A=4300 expired_A=10572 earned_A=4120 gas_stop=false root_hash=b478beca7595b29837e84a88c56ca1b726394822e73ce426de6c221db8e50706 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=2 measured=None paid=12 source_at=[0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=426 runtime_A=1229 credit_A=4300 expired_A=10563 earned_A=4082 gas_stop=false root_hash=ec6c4719fb33cbaa07b36d5f2fcaf9a2b060306698a6aed46e71da58fff563b3 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=3 measured=Some((72, 63, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=1029 runtime_A=1326 credit_A=4300 expired_A=9969 earned_A=3976 gas_stop=false root_hash=f4d378e5f0258cb7e5b3282e3d7e314164c26aac99dec9315e112b0557020d34 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=4 measured=Some((594, 121, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=961 runtime_A=1862 credit_A=4300 expired_A=9376 earned_A=4101 gas_stop=false root_hash=7db29b27af29d82833a7972d579c739645ff848a76ce5d5a8be7141b801282b9 replay=true
+S29_RECEIPT_TRANSFER rows=16 mode=5 measured=Some((178, 117, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=1111 runtime_A=1442 credit_A=4300 expired_A=9646 earned_A=4101 gas_stop=false root_hash=384660077e5f3d034c608af284635578a327d69903f20e5baebf1ab880f4e053 replay=true
+S29_METERED_PREFIX rows=16 paid=1 compact_A=1312 direct_A=435 cache_A=537 delta_vs_productive_A=-144 delta_vs_best_fixed_A=-877
+S29_METERED_PREFIX rows=16 paid=2 compact_A=1475 direct_A=540 cache_A=637 delta_vs_productive_A=-158 delta_vs_best_fixed_A=-935
+S29_METERED_PREFIX rows=16 paid=3 compact_A=1617 direct_A=645 cache_A=737 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-972
+S29_METERED_PREFIX rows=16 paid=4 compact_A=1719 direct_A=750 cache_A=837 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-969
+S29_METERED_PREFIX rows=16 paid=5 compact_A=1821 direct_A=855 cache_A=937 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-966
+S29_METERED_PREFIX rows=16 paid=6 compact_A=1923 direct_A=960 cache_A=1037 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-963
+S29_METERED_PREFIX rows=16 paid=7 compact_A=2025 direct_A=1065 cache_A=1137 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-960
+S29_METERED_PREFIX rows=16 paid=8 compact_A=2127 direct_A=1170 cache_A=1237 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-957
+S29_METERED_PREFIX rows=16 paid=9 compact_A=2229 direct_A=1275 cache_A=1337 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-954
+S29_METERED_PREFIX rows=16 paid=10 compact_A=2331 direct_A=1380 cache_A=1437 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-951
+S29_METERED_PREFIX rows=16 paid=11 compact_A=2433 direct_A=1485 cache_A=1537 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-948
+S29_METERED_PREFIX rows=16 paid=12 compact_A=2535 direct_A=1590 cache_A=1637 delta_vs_productive_A=-198 delta_vs_best_fixed_A=-945
+S29_METERED_SUMMARY rows=16 matched=12 terminal_full_A=[Some(2279), Some(1608), Some(1655), Some(2355), Some(2823), Some(2553)]
+S29_RECEIPT_TRANSFER rows=64 mode=0 measured=Some((140, 111, 1)) paid=12 source_at=[0, 0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=907 runtime_A=2092 credit_A=4300 expired_A=9592 earned_A=3709 gas_stop=false root_hash=26320c5fd5e5233817062d2beaac4b94ad82198f514482ced0a95ef2c50bd9fb replay=true
+S29_RECEIPT_TRANSFER rows=64 mode=1 measured=None paid=12 source_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[] install_A=340 runtime_A=2180 credit_A=4300 expired_A=9788 earned_A=3992 gas_stop=false root_hash=b478beca7595b29837e84a88c56ca1b726394822e73ce426de6c221db8e50706 replay=true
+S29_RECEIPT_TRANSFER rows=64 mode=2 measured=None paid=12 source_at=[0] version_at=[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=426 runtime_A=1877 credit_A=4300 expired_A=10019 earned_A=3978 gas_stop=false root_hash=ec6c4719fb33cbaa07b36d5f2fcaf9a2b060306698a6aed46e71da58fff563b3 replay=true
+S29_RECEIPT_TRANSFER rows=64 mode=3 measured=Some((148, 111, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=1029 runtime_A=1970 credit_A=4300 expired_A=9481 earned_A=3820 gas_stop=false root_hash=f4d378e5f0258cb7e5b3282e3d7e314164c26aac99dec9315e112b0557020d34 replay=true
+S29_RECEIPT_INCOMPLETE rows=64 paid=0 partial_receipt_fees=[41, 0]
+S29_RECEIPT_TRANSFER rows=64 mode=4 measured=None paid=0 source_at=[0] version_at=[0] install_A=961 runtime_A=2036 credit_A=0 expired_A=0 earned_A=0 gas_stop=true root_hash=7db29b27af29d82833a7972d579c739645ff848a76ce5d5a8be7141b801282b9 replay=true
+S29_RECEIPT_TRANSFER rows=64 mode=5 measured=Some((442, 165, 1)) paid=12 source_at=[0] version_at=[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] install_A=1111 runtime_A=2274 credit_A=4300 expired_A=8918 earned_A=3997 gas_stop=false root_hash=384660077e5f3d034c608af284635578a327d69903f20e5baebf1ab880f4e053 replay=true
+S29_METERED_PREFIX rows=64 paid=1 compact_A=1576 direct_A=511 cache_A=613 delta_vs_productive_A=-332 delta_vs_best_fixed_A=-1065
+S29_METERED_PREFIX rows=64 paid=2 compact_A=1787 direct_A=692 cache_A=765 delta_vs_productive_A=-346 delta_vs_best_fixed_A=-1095
+S29_METERED_PREFIX rows=64 paid=3 compact_A=1981 direct_A=873 cache_A=917 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1108
+S29_METERED_PREFIX rows=64 paid=4 compact_A=2135 direct_A=1054 cache_A=1069 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1081
+S29_METERED_PREFIX rows=64 paid=5 compact_A=2289 direct_A=1235 cache_A=1221 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1068
+S29_METERED_PREFIX rows=64 paid=6 compact_A=2443 direct_A=1416 cache_A=1373 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1070
+S29_METERED_PREFIX rows=64 paid=7 compact_A=2597 direct_A=1597 cache_A=1525 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1072
+S29_METERED_PREFIX rows=64 paid=8 compact_A=2751 direct_A=1778 cache_A=1677 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1074
+S29_METERED_PREFIX rows=64 paid=9 compact_A=2905 direct_A=1959 cache_A=1829 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1076
+S29_METERED_PREFIX rows=64 paid=10 compact_A=3059 direct_A=2140 cache_A=1981 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1078
+S29_METERED_PREFIX rows=64 paid=11 compact_A=3213 direct_A=2321 cache_A=2133 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1080
+S29_METERED_PREFIX rows=64 paid=12 compact_A=3367 direct_A=2502 cache_A=2285 delta_vs_productive_A=-386 delta_vs_best_fixed_A=-1082
+S29_METERED_SUMMARY rows=64 matched=12 terminal_full_A=[Some(2999), Some(2520), Some(2303), Some(2999), None, Some(3385)]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 147 filtered out; finished in 17.75s

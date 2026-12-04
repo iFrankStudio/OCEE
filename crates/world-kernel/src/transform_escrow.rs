@@ -6415,6 +6415,170 @@ mod autonomous_pilot{
         root.validate().expect("typed metered observation");root
     }
 
+
+    // B35a: separate learning and use across a real active-root switch.
+    // Only a version-bound 5-byte report survives in owned ordinary storage.
+    const EXPERIENCE_KEY:&str="/self/experience/b34m";
+    fn experience_writer_root(save:bool)->Program{
+        let mut root=metered_observation_root();
+        let blocks=&mut root.functions[0].blocks;
+        blocks.retain(|b|!b.id.starts_with("future_"));
+        let i=|id,op|Instruction{id,op};
+        let bl=blocks.iter_mut().find(|b|b.id=="sample_done").unwrap();
+        bl.instructions.clear();
+        if save{
+            bl.instructions=vec![i(10,literal(EXPERIENCE_KEY.as_bytes())),i(11,Op::Concat(84,18)),i(12,Op::ConstU32(u32::MAX))];
+            bl.terminator=Terminator::Yield{call:WorldCall::Write,args:vec![10,11,12],next:"experience_saved".into(),next_args:vec![18]};
+            blocks.push(Block{id:"experience_saved".into(),params:vec![Param{id:18,ty:Type::Bytes},Param{id:2,ty:Type::Bytes}],
+                instructions:vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"done".into(),true_args:vec![18],if_false:"failed".into(),false_args:vec![]}});
+        }else{bl.terminator=Terminator::Jump{target:"done".into(),args:vec![18]};}
+        root.validate().expect("experience writer");root
+    }
+
+    fn experience_consumer_root()->Program{
+        let mut root=measured_observation_root(Some(0));
+        let blocks=&mut root.functions[0].blocks;
+        blocks.retain(|b|b.id.starts_with("future_")||matches!(b.id.as_str(),"done"|"failed"));
+        let header=blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=10;}else{panic!("header");}
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let branch=|condition,yes:&str,ya,no:&str,na|Terminator::Branch{condition,if_true:yes.into(),true_args:ya,if_false:no.into(),false_args:na};
+        let read=|next:&str,args|Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:next.into(),next_args:args};
+        blocks.extend([
+            block("entry",vec![b(0)],vec![i(10,literal(EXPERIENCE_KEY.as_bytes()))],read("experience_reply",vec![])),
+            block("experience_reply",vec![b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(15)),i(12,Op::EqU32(10,11))],
+                branch(12,"experience_parse",vec![2],"experience_direct",vec![])),
+            block("experience_parse",vec![b(2)],vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                branch(12,"experience_choice",vec![2],"experience_direct",vec![])),
+            block("experience_choice",vec![b(2)],vec![i(10,Op::ConstU32(14)),i(11,Op::ByteAt(2,10)),i(12,Op::ConstU32(1)),i(13,Op::EqU32(11,12))],
+                branch(13,"experience_bind",vec![2],"experience_direct",vec![])),
+            block("experience_bind",vec![b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(9)),i(84,Op::Slice(2,10,11)),
+                i(12,Op::ConstU32(10)),i(13,Op::ConstU32(5)),i(18,Op::Slice(2,12,13)),i(14,literal(b"/sys/public-compose-version"))],
+                Terminator::Yield{call:WorldCall::ReadBinary,args:vec![14],next:"experience_version".into(),next_args:vec![18,84]}),
+            block("experience_version",vec![b(18),b(84),b(2)],vec![i(10,Op::EqBytes(84,2))],
+                branch(10,"experience_cold",vec![18,84],"experience_direct",vec![])),
+            block("experience_cold",vec![b(18),b(84)],vec![i(10,literal(b"/public/E001/compose"))],read("experience_cached",vec![18,84])),
+            block("experience_cached",vec![b(18),b(84),b(2)],vec![i(95,Op::ConstU32(1)),i(90,Op::ConstU32(2))],
+                jump("future_header",vec![18,84,2,95,90])),
+            block("experience_direct",vec![],vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b"")),i(95,Op::ConstU32(0)),i(90,Op::ConstU32(2))],
+                jump("future_header",vec![18,84,101,95,90]))
+        ]);
+        root.validate().expect("experience consumer");root
+    }
+
+    #[test]
+    fn s29_experience_handoff_native(){
+        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        let consumer=experience_consumer_root();
+        let consumer_hash=consumer.content_hash().unwrap();
+        for rows in [16usize,64]{
+            let bytes=(0..rows as u8).flat_map(|j|{
+                let t=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+                let mut row=vec![t,0,29];row.extend(&Sha256::digest([129,0,t,91])[..29]);row
+            }).collect::<Vec<_>>();
+            let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
+                nonce:[(j+1) as u8;16],tag,version:7,price:if j==0{1000}else{300}
+            }).collect::<Vec<_>>();
+            for save in [false,true]{
+                let writer=experience_writer_root(save);let writer_hash=writer.content_hash().unwrap();
+                let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                    vec![TableSource{version:7,bytes:bytes.clone()}],demands.clone(),4300,8).unwrap();
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{writer_hash}"),writer.canonical_bytes()),
+                    (format!("/self/versions/{consumer_hash}"),consumer.canonical_bytes()),("/self/active".into(),writer_hash.as_bytes().to_vec())]{
+                    assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                while w.state.step<96{w.tick(None);}
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut quota=12000-setup;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
+                let mut paid=0usize;let mut source_at=vec![];let mut version_at=vec![];
+                let mut saved=0usize;let mut restored=0usize;let mut sample_fees=[0u64;2];let mut report=vec![];
+                let mut switch_fee=0u64;let mut phase0_fee=0u64;let mut gas_stop=false;
+                for phase in 0..2{
+                    if phase==1{
+                        assert_eq!(paid,2);assert!(!gas_stop);
+                        phase0_fee=fees;
+                        let version=w.state.objects["/self/active"].version;
+                        let action=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:consumer_hash.as_bytes().to_vec(),expected_version:Some(version)};
+                        let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));assert_eq!(r.code,Code::Ok);
+                        switch_fee=r.gas_charged+r.vm_gas_charged;fees+=switch_fee;
+                        let debit=switch_fee.min(quota);quota-=debit;earned=earned.checked_sub(switch_fee-debit).unwrap();
+                        let host=&w.state.organisms[&ORGANISM_ID];
+                        assert!(host.vm_continuation.is_none()&&host.pending_feedback.is_none()&&host.last_return.is_none());
+                        assert_eq!(host.active_program_hash.as_deref(),Some(consumer_hash.as_str()));
+                    }
+                    while w.state.step<400{
+                        let k=w.state.step;if k==128{expired=quota;quota=0;}
+                        let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                        let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                        let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,4300-credit);
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                        assert_eq!(12000+credit,setup+fees+expired+quota+earned);
+                        if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
+                        match &w.audit.last().unwrap().action{
+                            Some(Action::Read{key,..}) if key==EXPERIENCE_KEY=>{
+                                assert_eq!(phase,1);restored+=1;
+                                if save{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,w.state.objects[EXPERIENCE_KEY].bytes);}
+                                else{assert_eq!(r.code,Code::NotFound);assert!(r.payload.is_empty());}
+                            },
+                            Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                                assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,bytes);source_at.push(paid);
+                                if phase==0{assert_eq!(paid,0);sample_fees[0]+=fee;}
+                            },
+                            Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{
+                                assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,7u64.to_le_bytes());version_at.push(paid);
+                                if phase==0&&paid==1{sample_fees[1]+=fee;}
+                            },
+                            Some(Action::Write{key,bytes:out,..}) if key==EXPERIENCE_KEY=>{
+                                assert_eq!(phase,0);assert!(save);assert_eq!(paid,2);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                                let mut expected=vec![0];expected.extend(7u64.to_le_bytes());expected.extend(&report);
+                                // report independently reconstructed immediately after payment 2
+                                assert_eq!(out,&expected);assert_eq!(w.state.objects[EXPERIENCE_KEY].bytes,expected);saved+=1;
+                            },
+                            Some(Action::Write{key,bytes:out,expected_version,..})=>{
+                                assert_eq!(r.code,Code::Ok);let d=&demands[paid];let mut receipt=d.nonce.to_vec();
+                                receipt.extend(&bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                                assert_eq!(out,&receipt);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                                assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                                if phase==0{sample_fees[paid]+=fee;}
+                                paid+=1;
+                                if paid==2{
+                                    assert!(sample_fees.iter().all(|&x|x<65536));
+                                    report.extend((sample_fees[0] as u16).to_le_bytes());report.extend((sample_fees[1] as u16).to_le_bytes());
+                                    report.push(u8::from(sample_fees[1]<=sample_fees[0]));
+                                }
+                            },
+                            _=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);}
+                        }
+                        if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    }
+                    if phase==0{
+                        assert!(!gas_stop);assert_eq!(paid,2);
+                        assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
+                        assert_eq!(saved,usize::from(save));assert_eq!(w.state.objects.contains_key(EXPERIENCE_KEY),save);
+                        assert!(w.state.step<128); // switch before quota expiry
+                    }
+                }
+                assert!(!gas_stop);assert_eq!(paid,12);assert_eq!(credit,4300);assert_eq!(restored,1);
+                let chosen=save&&report[4]==1;
+                let mut expected_source=vec![0];let mut expected_version=vec![0,1];
+                if chosen{expected_source.push(2);expected_version.push(2);expected_version.extend(2..tags.len());}
+                else{expected_source.extend(2..tags.len());}
+                assert_eq!(source_at,expected_source);assert_eq!(version_at,expected_version);
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(if chosen{report.clone()}else{vec![]})));
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_EXPERIENCE_HANDOFF rows={rows} save={save} report={report:?} paid={paid} saved={saved} restored={restored} chosen_cache={chosen} source_at={source_at:?} version_at={version_at:?} setup_A={setup} phase0_A={phase0_fee} switch_A={switch_fee} phase1_A={} full_A={} expired_A={expired} earned_A={earned} writer={writer_hash} consumer={consumer_hash} replay=true",fees-phase0_fee-switch_fee,setup+fees);
+            }
+        }
+    }
+
     #[test]
     fn s29_receipt_observation_native(){receipt_observation_matrix(false);}
 

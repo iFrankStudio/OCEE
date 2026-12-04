@@ -1,9 +1,5 @@
 name: S29 B34m Metered Observation
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-metered-observation.yml'
   workflow_dispatch:
 permissions:
   contents: read
