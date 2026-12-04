@@ -1,9 +1,5 @@
 name: S29 B35d Experience Refresh Payback (compile fix)
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-experience-refresh-payback.yml'
   workflow_dispatch:
 permissions:
   contents: read

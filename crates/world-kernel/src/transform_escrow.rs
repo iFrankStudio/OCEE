@@ -6896,8 +6896,34 @@ mod autonomous_pilot{
     }
 
 
+
+    // B35e: a strategy observation is not a cached answer. Retain the
+    // old report unchanged, bind newly read data to the actual current
+    // version, and never claim the old measured fees are current.
+    fn experience_transfer_root()->Program{
+        let mut root=experience_consumer_root();
+        let blocks=&mut root.functions[0].blocks;
+        let bl=blocks.iter_mut().find(|b|b.id=="experience_version").unwrap();
+        bl.instructions=vec![
+            Instruction{id:10,op:Op::Len(2)},Instruction{id:11,op:Op::ConstU32(9)},
+            Instruction{id:12,op:Op::EqU32(10,11)}];
+        bl.terminator=Terminator::Branch{condition:12,if_true:"transfer_status".into(),true_args:vec![18,2],
+            if_false:"experience_direct".into(),false_args:vec![]};
+        blocks.push(Block{id:"transfer_status".into(),params:vec![Param{id:18,ty:Type::Bytes},Param{id:84,ty:Type::Bytes}],
+            instructions:vec![Instruction{id:10,op:Op::ConstU32(0)},Instruction{id:11,op:Op::ByteAt(84,10)},
+                Instruction{id:12,op:Op::EqU32(10,11)}],
+            terminator:Terminator::Branch{condition:12,if_true:"experience_cold".into(),true_args:vec![18,84],
+                if_false:"experience_direct".into(),false_args:vec![]}});
+        root.validate().expect("strategy transfer");root
+    }
+
     #[test]
-    fn s29_experience_refresh_payback_native(){
+    fn s29_experience_refresh_payback_native(){experience_payback_matrix(false);}
+
+    #[test]
+    fn s29_experience_transfer_native(){experience_payback_matrix(true);}
+
+    fn experience_payback_matrix(transfer:bool){
         let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
         let first=experience_writer_root(true);let first_hash=first.content_hash().unwrap();
         let refresh=experience_refresh_root();
@@ -6909,7 +6935,15 @@ mod autonomous_pilot{
         let mut consumer=experience_consumer_root();
         let header=consumer.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
         if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=8;}else{panic!("consumer header");}
-        let consumer_hash=consumer.content_hash().unwrap();
+        let bounded=|mut root:Program,n:u32|{
+            let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+            if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=n;}else{panic!("bounded header");}
+            root.validate().unwrap();root
+        };
+        let transfer_short=bounded(experience_transfer_root(),2);
+        let transfer_long=bounded(experience_transfer_root(),8);
+        let fixed_short=bounded(measured_observation_root(Some(2)),2);
+        let fixed_long=bounded(measured_observation_root(Some(2)),8);
         let table=|rows:usize,g:u8|(0..rows as u8).map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,g,tag,91])[..29]);row
@@ -6919,10 +6953,15 @@ mod autonomous_pilot{
             let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
                 nonce:[(j+1) as u8;16],tag,version:if j<2{7}else{8},price:if j==0{1000}else{300}
             }).collect::<Vec<_>>();
-            let mut comparison=[None,None];
-            for skip_refresh in [false,true]{
-                let middle=if skip_refresh{&short}else{&refresh};
+            let mut comparison=[None,None,None,None];
+            for mode in 0..if transfer{4usize}else{2usize}{
+                let skip_refresh=mode!=0;
+                let (middle,consumer)=match mode{
+                    0=>(&refresh,&consumer),1=>(&short,&consumer),
+                    2=>(&transfer_short,&transfer_long),3=>(&fixed_short,&fixed_long),_=>unreachable!()
+                };
                 let middle_hash=middle.content_hash().unwrap();
+                let consumer_hash=consumer.content_hash().unwrap();
                 let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
                     vec![TableSource{version:7,bytes:old.clone()},TableSource{version:8,bytes:new.clone()}],demands.clone(),4300,8).unwrap();
                 w.tick(None);
@@ -7008,22 +7047,33 @@ mod autonomous_pilot{
                     assert!(!gas_stop);
                     if phase<2{
                         assert_eq!(paid,(phase+1)*2);assert_eq!(saved,if skip_refresh{1}else{phase+1});
-                        assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(reports[phase].clone())));
+                        let expected=if phase==1&&mode==2&&reports[0][4]==1{reports[0].clone()}else{reports[phase].clone()};
+                        assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected)));
                         if phase==1&&skip_refresh{assert_eq!(w.state.objects[EXPERIENCE_KEY].bytes,old_record);assert_eq!(w.state.objects[EXPERIENCE_KEY].version,0);}
                     }
                 }
-                assert_eq!(paid,12);assert_eq!(credit,4300);assert_eq!(saved,if skip_refresh{1}else{2});assert_eq!(experience_reads,vec![2,4]);
-                let chosen=!skip_refresh&&reports[1][4]==1;
-                let mut expected_source=if skip_refresh{vec![0,2,3]}else{vec![0,2]};let mut expected_version=if skip_refresh{vec![0,1,2]}else{vec![0,1,2,2,3]};
+                assert_eq!(paid,12);assert_eq!(credit,4300);assert_eq!(saved,if skip_refresh{1}else{2});assert_eq!(experience_reads,if mode==3{vec![]}else{vec![2,4]});
+                let chosen=match mode{0=>reports[1][4]==1,1=>false,2=>reports[0][4]==1,3=>true,_=>unreachable!()};
+                let mut expected_source=if mode==1||(mode==2&&!chosen){vec![0,2,3]}else{vec![0,2]};
+                let mut expected_version=match mode{
+                    0=>vec![0,1,2,2,3],1=>vec![0,1,2],
+                    2 if !chosen=>vec![0,1],_=>vec![0,1,2,2,3]
+                };
                 if chosen{expected_source.push(4);expected_version.push(4);expected_version.extend(4..tags.len());}
-                else{expected_source.extend(4..tags.len());if (if skip_refresh{reports[0][4]}else{reports[1][4]})==1{expected_version.push(4);}}
+                else{expected_source.extend(4..tags.len());if (mode==1&&reports[0][4]==1)||(mode==0&&reports[1][4]==1){expected_version.push(4);}}
                 assert_eq!(source_at,expected_source);assert_eq!(version_at,expected_version);
-                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(if chosen{reports[1].clone()}else{vec![]})));
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(if chosen&&mode==0{reports[1].clone()}else if chosen&&mode==2{reports[0].clone()}else{vec![]})));
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                comparison[usize::from(skip_refresh)]=Some((setup,phase_fees,setup+fees,earned,prefix));
-                println!("S29_REFRESH_PAYBACK old_rows={old_rows} new_rows={new_rows} skip_refresh={skip_refresh} reports={reports:?} paid={paid} chosen_cache={chosen} source_at={source_at:?} version_at={version_at:?} setup_A={setup} phase_A={phase_fees:?} switch_A={switch_fees:?} full_A={} expired_A={expired} earned_A={earned} replay=true",setup+fees);
+                comparison[mode]=Some((setup,phase_fees,setup+fees,earned,prefix));
+                println!("S29_REFRESH_PAYBACK old_rows={old_rows} new_rows={new_rows} mode={mode} skip_refresh={skip_refresh} reports={reports:?} paid={paid} chosen_cache={chosen} source_at={source_at:?} version_at={version_at:?} setup_A={setup} phase_A={phase_fees:?} switch_A={switch_fees:?} full_A={} expired_A={expired} earned_A={earned} replay=true",setup+fees);
             }
-            let [fresh,skip]=comparison.map(|v|v.expect("complete pair"));
+            let [fresh,skip,carried,fixed]=comparison;
+            let fresh=fresh.expect("refresh complete");let skip=skip.expect("skip complete");
+            if transfer{
+                let carried=carried.expect("transfer complete");let fixed=fixed.expect("fixed complete");
+                assert_eq!(carried.1[0],skip.1[0]);assert_eq!(fixed.1[0],skip.1[0]);
+                println!("S29_EXPERIENCE_TRANSFER_PAIR old_rows={old_rows} new_rows={new_rows} refresh_A={} skip_A={} transfer_A={} fixed_cache_A={} transfer_vs_refresh_A={} transfer_vs_skip_A={} transfer_vs_fixed_A={} earned_vs_skip_A={} earned_vs_fixed_A={}",fresh.2,skip.2,carried.2,fixed.2,fresh.2 as i64-carried.2 as i64,skip.2 as i64-carried.2 as i64,fixed.2 as i64-carried.2 as i64,carried.3 as i64-skip.3 as i64,carried.3 as i64-fixed.3 as i64);
+            }
             assert_eq!(fresh.1[0],skip.1[0]);
             let mut first_payback=None;
             for n in 1..=tags.len(){

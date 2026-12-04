@@ -1,0 +1,34 @@
+B35d native evidence — f32944ba4aa8e83adeec529737c1fb5defe2712a
+https://github.com/iFrankStudio/OCEE/actions/runs/47359366324/job/145132412925
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 151 filtered out; finished in 10.35s
+S29_REFRESH_PAYBACK old_rows=16 new_rows=64 skip_refresh=false reports=[[178, 0, 117, 0, 1], [186, 1, 165, 0, 1]] paid=12 chosen_cache=true source_at=[0, 2, 4] version_at=[0, 1, 2, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11] setup_A=2240 phase_A=[443, 791, 1315] switch_A=[6, 6] full_A=4789 expired_A=8130 earned_A=3381 replay=true
+S29_REFRESH_PAYBACK old_rows=16 new_rows=64 skip_refresh=true reports=[[178, 0, 117, 0, 1], []] paid=12 chosen_cache=false source_at=[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[0, 1, 2, 4] setup_A=1894 phase_A=[443, 415, 1513] switch_A=[6, 6] full_A=4265 expired_A=8645 earned_A=3390 replay=true
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=1 refresh_A=2441 skip_A=2095 delta_A=-346
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=2 refresh_A=2604 skip_A=2258 delta_A=-346
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=3 refresh_A=3185 skip_A=2551 delta_A=-634
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=4 refresh_A=3395 skip_A=2734 delta_A=-661
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=5 refresh_A=3693 skip_A=2966 delta_A=-727
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=6 refresh_A=3847 skip_A=3149 delta_A=-698
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=7 refresh_A=4001 skip_A=3332 delta_A=-669
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=8 refresh_A=4155 skip_A=3515 delta_A=-640
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=9 refresh_A=4309 skip_A=3698 delta_A=-611
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=10 refresh_A=4463 skip_A=3881 delta_A=-582
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=11 refresh_A=4617 skip_A=4064 delta_A=-553
+S29_REFRESH_PAYBACK_PREFIX old_rows=16 new_rows=64 paid=12 refresh_A=4771 skip_A=4247 delta_A=-524
+S29_REFRESH_PAYBACK_PAIR old_rows=16 new_rows=64 refresh_install_A=2240 skip_install_A=1894 refresh_A=4789 skip_A=4265 delta_A=-524 earned_delta_A=-9 first_positive_paid_prefix=None
+S29_REFRESH_PAYBACK old_rows=64 new_rows=16 skip_refresh=false reports=[[186, 1, 165, 0, 1], [178, 0, 117, 0, 1]] paid=12 chosen_cache=true source_at=[0, 2, 4] version_at=[0, 1, 2, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11] setup_A=2240 phase_A=[755, 479, 875] switch_A=[6, 6] full_A=4349 expired_A=8258 earned_A=3693 replay=true
+S29_REFRESH_PAYBACK old_rows=64 new_rows=16 skip_refresh=true reports=[[186, 1, 165, 0, 1], []] paid=12 chosen_cache=false source_at=[0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[0, 1, 2, 4] setup_A=1894 phase_A=[755, 263, 905] switch_A=[6, 6] full_A=3817 expired_A=8713 earned_A=3770 replay=true
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=1 refresh_A=2705 skip_A=2359 delta_A=-346
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=2 refresh_A=2916 skip_A=2570 delta_A=-346
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=3 refresh_A=3233 skip_A=2787 delta_A=-446
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=4 refresh_A=3395 skip_A=2894 delta_A=-501
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=5 refresh_A=3617 skip_A=3050 delta_A=-567
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=6 refresh_A=3719 skip_A=3157 delta_A=-562
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=7 refresh_A=3821 skip_A=3264 delta_A=-557
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=8 refresh_A=3923 skip_A=3371 delta_A=-552
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=9 refresh_A=4025 skip_A=3478 delta_A=-547
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=10 refresh_A=4127 skip_A=3585 delta_A=-542
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=11 refresh_A=4229 skip_A=3692 delta_A=-537
+S29_REFRESH_PAYBACK_PREFIX old_rows=64 new_rows=16 paid=12 refresh_A=4331 skip_A=3799 delta_A=-532
+S29_REFRESH_PAYBACK_PAIR old_rows=64 new_rows=16 refresh_install_A=2240 skip_install_A=1894 refresh_A=4349 skip_A=3817 delta_A=-532 earned_delta_A=-77 first_positive_paid_prefix=None
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 151 filtered out; finished in 9.55s
