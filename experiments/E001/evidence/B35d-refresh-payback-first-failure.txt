@@ -1,0 +1,10 @@
+B35d first native compile failure — 5a7d04bf3003f7f6dc33c5330e28a48b41833b9e
+https://github.com/iFrankStudio/OCEE/actions/runs/47357497220/job/145125817511
+error[E0277]: the trait bound `Vec<u64>: Copy` is not satisfied in `(u64, [u64; 3], u64, u64, Vec<u64>)`
+    --> crates/world-kernel/src/transform_escrow.rs:6922:33
+6922 |             let mut comparison=[None;2];
+     |                                 ^^^^ within `(u64, [u64; 3], u64, u64, Vec<u64>)`, the trait `Copy` is not implemented for `Vec<u64>`
+     = note: required for `std::option::Option<(u64, [u64; 3], u64, u64, Vec<u64>)>` to implement `Copy`
+6922 |             let mut comparison=[const { None };2];
+error: could not compile `ocee-world-kernel` (lib test) due to 1 previous error; 7 warnings emitted
+##[error]Process completed with exit code 101.
