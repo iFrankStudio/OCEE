@@ -1,9 +1,5 @@
 name: S29 B35c Experience Refresh
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-experience-refresh.yml'
   workflow_dispatch:
 permissions:
   contents: read

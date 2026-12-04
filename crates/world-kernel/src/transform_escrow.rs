@@ -6897,6 +6897,146 @@ mod autonomous_pilot{
 
 
     #[test]
+    fn s29_experience_refresh_payback_native(){
+        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        let first=experience_writer_root(true);let first_hash=first.content_hash().unwrap();
+        let refresh=experience_refresh_root();
+        // Same two-task boundary, but no new sampling or memory writes.
+        // The existing consumer rejects stale experience and produces directly.
+        let mut short=experience_consumer_root();
+        let header=short.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=2;}else{panic!("short header");}
+        let mut consumer=experience_consumer_root();
+        let header=consumer.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=8;}else{panic!("consumer header");}
+        let consumer_hash=consumer.content_hash().unwrap();
+        let table=|rows:usize,g:u8|(0..rows as u8).map(|j|{
+            let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,g,tag,91])[..29]);row
+        }).flatten().collect::<Vec<u8>>();
+        for (old_rows,new_rows) in [(16usize,64usize),(64,16)]{
+            let old=table(old_rows,0);let new=table(new_rows,1);
+            let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
+                nonce:[(j+1) as u8;16],tag,version:if j<2{7}else{8},price:if j==0{1000}else{300}
+            }).collect::<Vec<_>>();
+            let mut comparison=[None;2];
+            for skip_refresh in [false,true]{
+                let middle=if skip_refresh{&short}else{&refresh};
+                let middle_hash=middle.content_hash().unwrap();
+                let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                    vec![TableSource{version:7,bytes:old.clone()},TableSource{version:8,bytes:new.clone()}],demands.clone(),4300,8).unwrap();
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{first_hash}"),first.canonical_bytes()),
+                    (format!("/self/versions/{middle_hash}"),middle.canonical_bytes()),
+                    (format!("/self/versions/{consumer_hash}"),consumer.canonical_bytes()),
+                    ("/self/active".into(),first_hash.as_bytes().to_vec())]{
+                    assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                while w.state.step<96{w.tick(None);}
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut quota=12000-setup;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
+                let mut paid=0usize;let mut source_at=vec![];let mut version_at=vec![];let mut experience_reads=vec![];
+                let mut samples=[[0u64;2];2];let mut reports=[vec![],vec![]];let mut old_record=vec![];
+                let mut saved=0usize;let mut phase_fees=[0u64;3];let mut prefix=vec![];let mut switch_fees=[0u64;2];let mut gas_stop=false;
+                for phase in 0..3{
+                    let start=fees;
+                    if phase>0{
+                        assert_eq!(paid,phase*2);
+                        let hash=if phase==1{&middle_hash}else{&consumer_hash};
+                        let version=w.state.objects["/self/active"].version;
+                        let action=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:hash.as_bytes().to_vec(),expected_version:Some(version)};
+                        // Account for epoch expiry even on a switch tick.
+                        if w.state.step==128{expired=quota;quota=0;}
+                        let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));assert_eq!(r.code,Code::Ok);
+                        let fee=r.gas_charged+r.vm_gas_charged;switch_fees[phase-1]=fee;fees+=fee;
+                        let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap();
+                        let host=&w.state.organisms[&ORGANISM_ID];
+                        assert!(host.vm_continuation.is_none()&&host.pending_feedback.is_none()&&host.last_return.is_none());
+                        assert_eq!(host.active_program_hash.as_deref(),Some(hash.as_str()));
+                    }
+                    while w.state.step<400{
+                        let k=w.state.step;if k==128{expired=quota;quota=0;}
+                        let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                        let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                        let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,4300-credit);
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                        assert_eq!(12000+credit,setup+fees+expired+quota+earned);
+                        if r.code==Code::Gas{gas_stop=true;break;}
+                        assert_eq!(r.code,Code::Ok,"phase={phase} paid={paid}");
+                        match &w.audit.last().unwrap().action{
+                            Some(Action::Read{key,..}) if key==EXPERIENCE_KEY=>{
+                                experience_reads.push(paid);assert_eq!(r.payload,w.state.objects[EXPERIENCE_KEY].bytes);
+                            },
+                            Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                                assert_eq!(&r.payload,if paid<2{&old}else{&new});source_at.push(paid);
+                                if phase==0||(phase==1&&!skip_refresh){assert_eq!(paid,phase*2);samples[phase][0]+=fee;}
+                            },
+                            Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{
+                                assert_eq!(r.payload,(if paid<2{7u64}else{8u64}).to_le_bytes());version_at.push(paid);
+                                if (phase==0||(phase==1&&!skip_refresh))&&paid==phase*2+1{samples[phase][1]+=fee;}
+                            },
+                            Some(Action::Write{key,bytes:out,expected_version,..}) if key==EXPERIENCE_KEY=>{
+                                assert!(phase==0||(phase==1&&!skip_refresh));assert_eq!(paid,(phase+1)*2);assert_eq!(r.a_credited,0);
+                                assert_eq!(*expected_version,if phase==0{None}else{Some(0)});
+                                let mut expected=vec![0];expected.extend((7+phase as u64).to_le_bytes());expected.extend(&reports[phase]);
+                                assert_eq!(out,&expected);let obj=&w.state.objects[EXPERIENCE_KEY];
+                                assert_eq!(obj.bytes,expected);assert_eq!(obj.version,phase as u64);
+                                if phase==0{old_record=expected;}saved+=1;
+                            },
+                            Some(Action::Write{key,bytes:out,expected_version,..})=>{
+                                let d=&demands[paid];let mut receipt=d.nonce.to_vec();
+                                let current=if paid<2{&old}else{&new};
+                                receipt.extend(&current.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                                assert_eq!(out,&receipt);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                                assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                                if phase==0||(phase==1&&!skip_refresh){samples[phase][paid-phase*2]+=fee;}
+                                paid+=1;prefix.push(setup+fees);
+                                if (phase==0||(phase==1&&!skip_refresh))&&paid==(phase+1)*2{
+                                    let [d,h]=samples[phase];assert!(d<65536&&h<65536);
+                                    reports[phase].extend((d as u16).to_le_bytes());reports[phase].extend((h as u16).to_le_bytes());
+                                    reports[phase].push(u8::from(h<=d));
+                                }
+                            },
+                            _=>assert_eq!(r.a_credited,0)
+                        }
+                        if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    }
+                    phase_fees[phase]=fees-start;
+                    assert!(!gas_stop);
+                    if phase<2{
+                        assert_eq!(paid,(phase+1)*2);assert_eq!(saved,if skip_refresh{1}else{phase+1});
+                        assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(reports[phase].clone())));
+                        if phase==1&&skip_refresh{assert_eq!(w.state.objects[EXPERIENCE_KEY].bytes,old_record);assert_eq!(w.state.objects[EXPERIENCE_KEY].version,0);}
+                    }
+                }
+                assert_eq!(paid,12);assert_eq!(credit,4300);assert_eq!(saved,if skip_refresh{1}else{2});assert_eq!(experience_reads,vec![2,4]);
+                let chosen=!skip_refresh&&reports[1][4]==1;
+                let mut expected_source=if skip_refresh{vec![0,2,3]}else{vec![0,2]};let mut expected_version=if skip_refresh{vec![0,1,2]}else{vec![0,1,2,2,3]};
+                if chosen{expected_source.push(4);expected_version.push(4);expected_version.extend(4..tags.len());}
+                else{expected_source.extend(4..tags.len());if (if skip_refresh{reports[0][4]}else{reports[1][4]})==1{expected_version.push(4);}}
+                assert_eq!(source_at,expected_source);assert_eq!(version_at,expected_version);
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(if chosen{reports[1].clone()}else{vec![]})));
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                comparison[usize::from(skip_refresh)]=Some((setup,phase_fees,setup+fees,earned,prefix));
+                println!("S29_REFRESH_PAYBACK old_rows={old_rows} new_rows={new_rows} skip_refresh={skip_refresh} reports={reports:?} paid={paid} chosen_cache={chosen} source_at={source_at:?} version_at={version_at:?} setup_A={setup} phase_A={phase_fees:?} switch_A={switch_fees:?} full_A={} expired_A={expired} earned_A={earned} replay=true",setup+fees);
+            }
+            let [fresh,skip]=comparison.map(|v|v.expect("complete pair"));
+            assert_eq!(fresh.1[0],skip.1[0]);
+            let mut first_payback=None;
+            for n in 1..=tags.len(){
+                let delta=skip.4[n-1] as i64-fresh.4[n-1] as i64;
+                if n>=5&&delta>0&&first_payback.is_none(){first_payback=Some(n);}
+                println!("S29_REFRESH_PAYBACK_PREFIX old_rows={old_rows} new_rows={new_rows} paid={n} refresh_A={} skip_A={} delta_A={delta}",fresh.4[n-1],skip.4[n-1]);
+            }
+            println!("S29_REFRESH_PAYBACK_PAIR old_rows={old_rows} new_rows={new_rows} refresh_install_A={} skip_install_A={} refresh_A={} skip_A={} delta_A={} earned_delta_A={} first_positive_paid_prefix={first_payback:?}",fresh.0,skip.0,fresh.2,skip.2,skip.2 as i64-fresh.2 as i64,fresh.3 as i64-skip.3 as i64);
+        }
+    }
+
+
+    #[test]
     fn s29_receipt_observation_native(){receipt_observation_matrix(false);}
 
     #[test]

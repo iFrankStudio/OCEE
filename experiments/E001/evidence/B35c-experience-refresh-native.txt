@@ -1,0 +1,10 @@
+B35c native evidence — 143073401c03e4d628f3fb4083027e40c91ea19b
+https://github.com/iFrankStudio/OCEE/actions/runs/47356820327/job/145123451404
+S29_EXPERIENCE_REFRESH old_rows=16 new_rows=64 stale_control=false reports=[[178, 0, 117, 0, 1], [186, 1, 165, 0, 1]] paid=12 chosen_cache=true source_at=[0, 2, 4] version_at=[0, 1, 2, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11] setup_A=2240 phase_A=[443, 791, 1315] switch_A=[6, 6] full_A=4789 expired_A=8130 earned_A=3381 replay=true
+S29_EXPERIENCE_REFRESH old_rows=16 new_rows=64 stale_control=true reports=[[178, 0, 117, 0, 1], [186, 1, 165, 0, 1]] paid=12 chosen_cache=false source_at=[0, 2, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[0, 1, 2, 2, 3, 4] setup_A=2240 phase_A=[443, 791, 1513] switch_A=[6, 6] full_A=4987 expired_A=8055 earned_A=3258 replay=true
+S29_EXPERIENCE_REFRESH_PAIR old_rows=16 new_rows=64 fresh_A=4789 stale_A=4987 delta_A=198
+S29_EXPERIENCE_REFRESH old_rows=64 new_rows=16 stale_control=false reports=[[186, 1, 165, 0, 1], [178, 0, 117, 0, 1]] paid=12 chosen_cache=true source_at=[0, 2, 4] version_at=[0, 1, 2, 2, 3, 4, 4, 5, 6, 7, 8, 9, 10, 11] setup_A=2240 phase_A=[755, 479, 875] switch_A=[6, 6] full_A=4349 expired_A=8258 earned_A=3693 replay=true
+S29_EXPERIENCE_REFRESH old_rows=64 new_rows=16 stale_control=true reports=[[186, 1, 165, 0, 1], [178, 0, 117, 0, 1]] paid=12 chosen_cache=false source_at=[0, 2, 4, 5, 6, 7, 8, 9, 10, 11] version_at=[0, 1, 2, 2, 3, 4] setup_A=2240 phase_A=[755, 479, 905] switch_A=[6, 6] full_A=4379 expired_A=8231 earned_A=3690 replay=true
+S29_EXPERIENCE_REFRESH_PAIR old_rows=64 new_rows=16 fresh_A=4349 stale_A=4379 delta_A=30
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 9.20s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 150 filtered out; finished in 11.88s
