@@ -5657,8 +5657,7 @@ mod autonomous_pilot{
         }
     }
 
-    #[test]
-    fn s29_measured_observation_choice_native(){
+    fn measured_observation_root(transfer:Option<u32>)->Program{
         // Narrow diagnostic: actual charged alternatives on the SAME
         // still-unpaid demand, with a cold cache already acquired.
         // No payment or epoch boundary inside the measurement windows.
@@ -5677,7 +5676,7 @@ mod autonomous_pilot{
             i(13,Op::ConstU32(32)),i(21,Op::Len(source)),i(22,Op::Sub(21,12)),i(14,Op::Div(22,13)),
             i(15,Op::FindByteStrided(source,12,13,14,11)),i(16,Op::ConstU32(3)),i(17,Op::Add(15,16)),
             i(18,Op::ConstU32(29)),i(19,Op::Slice(source,17,18)),i(out,Op::Concat(81,19))];
-        let root=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+        let mut root=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
             name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
                 block("entry",vec![b(0)],read(OFFER.as_bytes()),y("offer",vec![])),
                 block("offer",vec![b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(18)),i(12,Op::EqU32(10,11))],
@@ -5728,6 +5727,118 @@ mod autonomous_pilot{
                 block("done",vec![b(18)],vec![],Terminator::Return{value:18}),
                 block("failed",vec![],vec![i(10,literal(b""))],Terminator::Return{value:10})
             ]}]};
+        if let Some(mode)=transfer{
+            let blocks=&mut root.functions[0].blocks;
+            // Keep the actual sample, report and selected policy across
+            // subsequent tasks. Fixed baselines use the identical future
+            // production loop but skip the experiment entirely.
+            if mode==0{
+                let bl=blocks.iter_mut().find(|b|b.id=="cache_check").unwrap();
+                bl.terminator=guard(10,"cache_candidate",vec![81,85,101,90,91,83,84]);
+                let bl=blocks.iter_mut().find(|b|b.id=="cache_candidate").unwrap();
+                bl.params.push(b(84));
+                if let Terminator::Yield{next_args,..}=&mut bl.terminator{next_args.extend([84,101]);}
+                let bl=blocks.iter_mut().find(|b|b.id=="compare").unwrap();
+                bl.params.splice(bl.params.len()-1..bl.params.len()-1,[b(84),b(101)]);
+                bl.terminator=guard(95,"choose",vec![81,83,82,93,94,84,101]);
+                let bl=blocks.iter_mut().find(|b|b.id=="choose").unwrap();
+                bl.params.extend([b(84),b(101)]);
+                if let Terminator::Branch{true_args,false_args,..}=&mut bl.terminator{
+                    true_args.extend([84,101]);false_args.extend([84,101]);
+                }
+                let bl=blocks.iter_mut().find(|b|b.id=="emit").unwrap();
+                bl.params.extend([b(84),b(101)]);
+                if let Terminator::Yield{next_args,..}=&mut bl.terminator{next_args.extend([84,101,95]);}
+                let bl=blocks.iter_mut().find(|b|b.id=="credited").unwrap();
+                bl.params.splice(1..1,[b(84),b(101),u(95)]);
+                bl.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+                    if_false:"sample_done".into(),false_args:vec![18,84,101,95]};
+                blocks.push(block("sample_done",vec![b(18),b(84),b(101),u(95)],vec![i(90,Op::ConstU32(1))],
+                    jump("future_header",vec![18,84,101,95,90])));
+            }else{
+                // No sampling blocks installed or executed in the fixed arms.
+                blocks.retain(|b|matches!(b.id.as_str(),"entry"|"done"|"failed"));
+                let entry=blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+                entry.instructions=vec![i(18,literal(b"")),i(90,Op::ConstU32(0)),i(95,Op::ConstU32(u32::from(mode==2)))];
+                if mode==1{
+                    entry.instructions.extend([i(84,literal(b"")),i(101,literal(b""))]);
+                    entry.terminator=jump("future_header",vec![18,84,101,95,90]);
+                }else{
+                    entry.instructions.push(i(10,literal(b"/sys/public-compose-version")));
+                    entry.terminator=y("fixed_bound",vec![18,95,90]);
+                    blocks.extend([
+                        block("fixed_bound",vec![b(18),u(95),u(90),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(9)),i(12,Op::EqU32(10,11))],
+                            guard(12,"fixed_source",vec![18,95,90,2])),
+                        block("fixed_source",vec![b(18),u(95),u(90),b(84)],read(b"/public/E001/compose"),
+                            y("fixed_cached",vec![18,95,90,84])),
+                        block("fixed_cached",vec![b(18),u(95),u(90),b(84),b(2)],vec![],
+                            jump("future_header",vec![18,84,2,95,90]))
+                    ]);
+                }
+            }
+            let state=||vec![b(18),b(84),b(101),u(95),u(90)];
+            let args=||vec![18,84,101,95,90];
+            let mut offer_params=state();offer_params.push(b(2));
+            let mut lookup_params=state();lookup_params.extend([b(81),b(85)]);
+            let mut feedback=lookup_params.clone();feedback.push(b(2));
+            let mut result_params=state();result_params.extend([b(81),b(83)]);
+            let mut paid_params=state();paid_params.push(b(2));
+            // The source and version feedback are actual world observations.
+            // This initial transfer test is deliberately one fixed version:
+            // a changed version fails closed instead of silently using stale data.
+            blocks.extend([
+                block("future_header",state(),vec![],
+                    Terminator::RepeatBounded{limit:if mode==0{11}else{12},body:"future_offer".into(),body_args:args(),
+                        done:"done".into(),done_args:vec![18]}),
+                block("future_offer",state(),read(OFFER.as_bytes()),y("future_offer_reply",args())),
+                block("future_offer_reply",offer_params.clone(),vec![i(10,Op::Len(2)),i(11,Op::ConstU32(18)),i(12,Op::EqU32(10,11))],
+                    guard(12,"future_bind",vec![18,84,101,95,90,2])),
+                block("future_bind",offer_params,vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(16)),i(81,Op::Slice(2,10,11)),
+                    i(12,Op::ConstU32(17)),i(85,Op::Slice(2,12,10)),i(13,Op::ConstU32(1)),i(14,Op::EqU32(95,13))],
+                    Terminator::Branch{condition:14,if_true:"future_version".into(),true_args:vec![18,84,101,95,90,81,85],
+                        if_false:"future_source".into(),false_args:vec![18,84,101,95,90,81,85]}),
+                block("future_version",lookup_params.clone(),read(b"/sys/public-compose-version"),y("future_version_reply",vec![18,84,101,95,90,81,85])),
+                block("future_version_reply",feedback.clone(),vec![i(10,Op::EqBytes(84,2))],
+                    guard(10,"future_lookup",vec![18,84,101,95,90,81,85,101])),
+                block("future_source",lookup_params,read(b"/public/E001/compose"),y("future_lookup",vec![18,84,101,95,90,81,85])),
+                block("future_lookup",feedback.clone(),vec![i(10,Op::Len(2)),i(11,Op::ConstU32(513)),i(12,Op::EqU32(10,11))],
+                    Terminator::Branch{condition:12,if_true:"future_produce".into(),true_args:vec![18,84,101,95,90,81,85,2],
+                        if_false:"future_large".into(),false_args:vec![18,84,101,95,90,81,85,2]}),
+                block("future_large",feedback.clone(),vec![i(10,Op::Len(2)),i(11,Op::ConstU32(2049)),i(12,Op::EqU32(10,11))],
+                    guard(12,"future_produce",vec![18,84,101,95,90,81,85,2])),
+                // Rename the sample lookup's local registers so that 18
+                // (the measured report) survives in this continuation.
+                block("future_produce",feedback,{
+                    let mut v=lookup(2,83);
+                    for inst in &mut v{
+                        if inst.id==18{inst.id=118;}
+                        if inst.id==19{inst.op=Op::Slice(2,17,118);}
+                    }
+                    v
+                },jump("future_emit",vec![18,84,101,95,90,81,83])),
+                block("future_emit",result_params,vec![i(10,Op::HexEncode(81)),i(11,literal(b"/self/artifact-result/")),
+                    i(12,Op::Concat(11,10)),i(13,Op::ConstU32(u32::MAX))],
+                    Terminator::Yield{call:WorldCall::Write,args:vec![12,83,13],next:"future_paid".into(),next_args:args()}),
+                block("future_paid",paid_params,vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),
+                    i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12)),i(14,Op::ConstU32(1)),i(91,Op::Add(90,14))],
+                    Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],if_false:"future_header".into(),
+                        false_args:vec![18,84,101,95,91]})
+            ]);
+            // Prune provably unreachable strategy blocks from fixed roots
+            // (their future_bind chooses the single configured path).
+            if mode!=0{
+                let bind=blocks.iter_mut().find(|b|b.id=="future_bind").unwrap();
+                bind.instructions.truncate(5); // nonce/tag decoding only
+                bind.terminator=jump(if mode==1{"future_source"}else{"future_version"},vec![18,84,101,95,90,81,85]);
+                blocks.retain(|b|if mode==1{!matches!(b.id.as_str(),"future_version"|"future_version_reply")}else{b.id!="future_source"});
+            }
+        }
+        root
+    }
+
+    #[test]
+    fn s29_measured_observation_choice_native(){
+        let root=measured_observation_root(None);
         let hash=root.content_hash().expect("measurement graph");
         for &rows in &[16usize,64]{
         for &tag in &[7u8,11]{
@@ -5782,6 +5893,91 @@ mod autonomous_pilot{
             assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(1000));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             println!("S29_MEASURED_CHOICE rows={rows} tag={tag} direct_A={direct} cache_A={cached} choice={choice} install_A={install} total_runtime_A={fees} credit_A={credit} root_hash={hash} replay=true");
+        }
+        }
+    }
+
+    #[test]
+    fn s29_measured_choice_transfer_native(){
+        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        for &rows in &[16usize,64]{
+        let bytes=(0..rows as u8).flat_map(|j|{
+            let t=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![t,0,29];row.extend(&Sha256::digest([129,0,t,91])[..29]);row
+        }).collect::<Vec<u8>>();
+        let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
+            nonce:[(j+1) as u8;16],tag,version:7,price:if j==0{1000}else{300}
+        }).collect::<Vec<_>>();
+        let endowment=4300u64;
+        for mode in 0..=2u32{
+            let root=measured_observation_root(Some(mode));
+            let hash=root.content_hash().expect("transfer graph");
+            let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                vec![TableSource{version:7,bytes:bytes.clone()}],demands.clone(),endowment,8).unwrap();
+            w.tick(None);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let install=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            while w.state.step<96{w.tick(None);}
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut quota=12000-install;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
+            let mut statuses=vec![];let mut source_at=vec![];let mut version_at=vec![];let mut paid=0usize;
+            let mut gas_stop=false;
+            while w.state.step<400{
+                let k=w.state.step;if k==128{expired=quota;quota=0;}
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                assert_eq!(12000+credit,install+fees+expired+quota+earned);
+                if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
+                assert_eq!(r.code,Code::Ok);
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        assert_eq!(mode,0);assert_eq!(paid,0);assert!(k<128);
+                        let v:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        let observed=v["a_available"].as_u64().unwrap();
+                        assert_eq!(observed,quota+earned);statuses.push((observed,fees));
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.payload,bytes);source_at.push(paid);},
+                    Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{assert_eq!(r.payload,7u64.to_le_bytes());version_at.push(paid);},
+                    Some(Action::Write{key,bytes:out,expected_version,..})=>{
+                        let d=&demands[paid];let mut receipt=d.nonce.to_vec();
+                        receipt.extend(&bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                        assert_eq!(out,&receipt);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                        assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                        paid+=1;
+                    },
+                    _=>assert_eq!(r.a_credited,0)
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!(statuses.len(),if mode==0{3}else{0});
+            let mut measured=None;
+            if mode==0{
+                let direct=statuses[0].0-statuses[1].0;let cache=statuses[1].0-statuses[2].0;
+                assert_eq!(direct,statuses[1].1-statuses[0].1);assert_eq!(cache,statuses[2].1-statuses[1].1);
+                assert!(direct<65536&&cache<65536);
+                let choice=u8::from(cache<=direct);
+                measured=Some((direct,cache,choice));
+                let mut report=(direct as u16).to_le_bytes().to_vec();report.extend((cache as u16).to_le_bytes());report.push(choice);
+                if !gas_stop{
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report)));
+                    let mut src=vec![0,0];let mut ver=vec![0,0];
+                    if choice==1{ver.extend(1..tags.len());}else{src.extend(1..tags.len());}
+                    assert_eq!(source_at,src);assert_eq!(version_at,ver);
+                }
+            }else if !gas_stop{
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
+                if mode==1{assert_eq!(source_at,(0..tags.len()).collect::<Vec<_>>());assert!(version_at.is_empty());}
+                else{assert_eq!(source_at,vec![0]);assert_eq!(version_at,std::iter::once(0).chain(0..tags.len()).collect::<Vec<_>>());}
+            }
+            if !gas_stop{assert_eq!(paid,tags.len());assert_eq!(credit,endowment);}
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_MEASURED_TRANSFER rows={rows} mode={mode} measured={measured:?} paid={paid} source_at={source_at:?} version_at={version_at:?} install_A={install} runtime_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} root_hash={hash} replay=true");
         }
         }
     }

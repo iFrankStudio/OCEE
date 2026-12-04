@@ -1,0 +1,6 @@
+2026-12-04T11:22:20.5285122Z S29_MEASURED_CHOICE rows=16 tag=7 direct_A=68 cache_A=63 choice=1 install_A=522 total_runtime_A=247 credit_A=1000 root_hash=fa53f6335735c4f98bfa0327ee558b17b5946656dcbc355f10c4162e5140acef replay=true
+2026-12-04T11:22:20.5286718Z S29_MEASURED_CHOICE rows=16 tag=11 direct_A=68 cache_A=63 choice=1 install_A=522 total_runtime_A=247 credit_A=1000 root_hash=fa53f6335735c4f98bfa0327ee558b17b5946656dcbc355f10c4162e5140acef replay=true
+2026-12-04T11:22:20.5288807Z S29_MEASURED_CHOICE rows=64 tag=7 direct_A=140 cache_A=111 choice=1 install_A=522 total_runtime_A=395 credit_A=1000 root_hash=fa53f6335735c4f98bfa0327ee558b17b5946656dcbc355f10c4162e5140acef replay=true
+2026-12-04T11:22:20.5290171Z S29_MEASURED_CHOICE rows=64 tag=11 direct_A=140 cache_A=111 choice=1 install_A=522 total_runtime_A=395 credit_A=1000 root_hash=fa53f6335735c4f98bfa0327ee558b17b5946656dcbc355f10c4162e5140acef replay=true
+2026-12-04T11:22:20.5291889Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 142 filtered out; finished in 1.79s
+2026-12-04T11:22:41.8391079Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 142 filtered out; finished in 21.21s
