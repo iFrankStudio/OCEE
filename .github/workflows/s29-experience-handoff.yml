@@ -1,9 +1,5 @@
 name: S29 B35a Experience Handoff (entry fix)
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-experience-handoff.yml'
   workflow_dispatch:
 permissions:
   contents: read
