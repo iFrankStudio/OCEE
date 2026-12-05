@@ -7244,13 +7244,24 @@ mod autonomous_pilot{
     }
 
     fn resource_history_matrix(crossing:bool,phase_aware:bool,balance_only:bool){
+        resource_history_quota_matrix(crossing,phase_aware,balance_only,false);
+    }
+
+    #[test]
+    fn s29_resource_history_early_exhaustion_native(){
+        resource_history_quota_matrix(false,true,true,true);
+    }
+
+    fn resource_history_quota_matrix(crossing:bool,phase_aware:bool,balance_only:bool,early_exhaustion:bool){
+        assert!(!early_exhaustion||(!crossing&&balance_only));
         let writer=resource_history_writer_root();let consumer=if balance_only{resource_history_balance_root()}else if phase_aware{resource_history_phase_root()}else{resource_history_consumer_root()};
         let wh=writer.content_hash().unwrap();let ch=consumer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
-        for (startup,prior) in [(12000u64,100u64),(11900,200)]{
+        let cases=if early_exhaustion{[(1280u64,100u64),(1250,200)]}else{[(12000u64,100u64),(11900,200)]};
+        for (startup,prior) in cases{
             let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:prior},
                 TableDemand{nonce:[1;16],tag:7,version:7,price:1000}];
             let mut matched_prefix=None;
@@ -7267,6 +7278,7 @@ mod autonomous_pilot{
                 let setup=fees;let mut credit=0u64;let mut paid=0usize;
                 let mut record_writes=0;let mut record_reads=0;let mut observed=None;let mut switch_fee=0;
                 let mut expired=0u64;let mut paused=false;let mut fault_fee=None;
+                let mut exhausted_at=None;
                 for phase in 0..2{
                     if phase==1{
                         if isolate{
@@ -7294,7 +7306,8 @@ mod autonomous_pilot{
                     while w.state.step < (if crossing{256}else{128}){
                         let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                         fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
-                        let quota=if paused{0}else{assert!(fees<startup);startup-fees};
+                        let quota=if paused{0}else{if !early_exhaustion{assert!(fees<startup);}startup.saturating_sub(fees)};
+                        if early_exhaustion&&quota==0&&exhausted_at.is_none(){exhausted_at=Some((w.state.step-1,paid,fees));}
                         let balance=startup+credit-fees-expired;
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
@@ -7322,7 +7335,7 @@ mod autonomous_pilot{
                                 if isolate{assert_eq!(r.code,Code::NotFound);}else{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,vec![prior as u8]);}
                             },
                             Some(Action::Observe{..})=>{
-                                assert!(phase_aware&&!balance_only&&!isolate);assert_eq!(paid,2);assert!(observed.is_none());
+                                assert!(phase_aware&&!balance_only&&!isolate&&!early_exhaustion);assert_eq!(paid,2);assert!(observed.is_none());
                                 assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,1);
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value[0].as_u64(),Some(w.state.step-1));
@@ -7336,6 +7349,7 @@ mod autonomous_pilot{
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,fees));
                                 if crossing{assert!(paused);assert!(balance<credit);}
+                                if early_exhaustion{assert_eq!(quota,0);assert!(balance<credit);assert!(w.state.step<=128);}
                             },
                             Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,source.bytes);},
                             Some(Action::Read{key,..})=>{assert_eq!(key,OFFER);assert_eq!(r.code,Code::Ok);},
@@ -7384,16 +7398,17 @@ mod autonomous_pilot{
                     }else{assert!(observed.is_none());}
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
                     if !crossing{
-                        expired=startup-fees;
+                        expired=startup.saturating_sub(fees);
                         while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
                     }
                 }
+                if early_exhaustion{assert!(exhausted_at.is_some());assert_eq!(expired,0);}
                 let final_a=startup+credit-fees-expired;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
                 assert_eq!(startup+credit,fees+expired+final_a);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} phase_aware={phase_aware} balance_only={balance_only} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
+                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} phase_aware={phase_aware} balance_only={balance_only} early_exhaustion={early_exhaustion} exhausted_at={exhausted_at:?} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
             }
         }
     }
