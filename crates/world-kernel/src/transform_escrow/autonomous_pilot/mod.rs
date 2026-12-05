@@ -1,0 +1,30 @@
+    use super::*;
+    use ocee_organism_vm::{Block,Function,Instruction,Op,Param,Program,Terminator,Type,Value,WorldCall};
+
+// Keep historical test paths and private shared fixtures stable.
+include!("earn_spend.rs");
+include!("productive_chain.rs");
+include!("reserve_and_sampling.rs");
+include!("offer_choice.rs");
+include!("upgrade_candidates.rs");
+include!("artifact_tables.rs");
+include!("table_wait.rs");
+include!("tool_revision.rs");
+include!("commitment_controls.rs");
+include!("measured_observation.rs");
+include!("experience_handoff.rs");
+include!("resource_history.rs");
+include!("resource_fulfillment.rs");
+include!("turnover_and_payback.rs");
+include!("committed_production.rs");
+include!("revision_recovery.rs");
+include!("wait_matrix.rs");
+include!("table_durability.rs");
+include!("continuation_rent.rs");
+include!("version_release.rs");
+include!("information_policy.rs");
+include!("earned_replacement.rs");
+include!("trial_and_choice.rs");
+include!("measured_liquidity.rs");
+include!("size_and_cost_fit.rs");
+include!("feature_and_quote.rs");
