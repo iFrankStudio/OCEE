@@ -7606,8 +7606,19 @@ mod autonomous_pilot{
     #[test]
     fn s29_resource_fulfillment_early_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[11],true,3);}
 
+    #[test]
+    fn s29_resource_fulfillment_expiry_native(){
+        for pause in [false,true]{
+            resource_fulfillment_matrix_intervention(&[(1700,1000)],&[0,11,1,2],true,3,pause);
+        }
+    }
+
     fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize){
-        assert!(optional==1||single);
+        resource_fulfillment_matrix_intervention(environments,modes,single,optional,false);
+    }
+
+    fn resource_fulfillment_matrix_intervention(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize,pause:bool){
+        assert!(optional==1||single);assert!(!pause||single);
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7636,7 +7647,7 @@ mod autonomous_pilot{
                     if r.code!=Code::Ok{stop=Some(r.code);break;}
                 }
                 let setup=fees;let mut observed=None;let mut history_writes=0;let mut history_reads=0;
-                let mut switch_fee=0;let mut end_paid_prefix=None;
+                let mut switch_fee=0;let mut end_paid_prefix=None;let mut expired_mid=0u64;let mut paused=false;
                 for phase in 0..if single{1}else{2}{
                     if stop.is_some(){break;}
                     if phase==1{
@@ -7648,10 +7659,10 @@ mod autonomous_pilot{
                         let h=&w.state.organisms[&ORGANISM_ID];
                         assert!(h.vm_continuation.is_none()&&h.pending_feedback.is_none()&&h.last_return.is_none());
                     }
-                    while w.state.step<128{
+                    while w.state.step<if paused{256}else{128}{
                         let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                         fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
-                        let quota=startup.saturating_sub(fees);let balance=startup+credit-fees;
+                        let quota=if paused{0}else{startup.saturating_sub(fees)};let balance=startup+credit-fees-expired_mid;
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
@@ -7676,16 +7687,39 @@ mod autonomous_pilot{
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,balance-quota,fees));
-                                println!("S29_RESOURCE_FULFILLMENT_OBSERVATION single={single} optional={optional} startup_A={startup} second_price_A={second_price} step={} payload={}",w.state.step,String::from_utf8_lossy(&r.payload));
+                                println!("S29_RESOURCE_FULFILLMENT_OBSERVATION pause={pause} single={single} optional={optional} startup_A={startup} second_price_A={second_price} step={} payload={}",w.state.step,String::from_utf8_lossy(&r.payload));
                             },
                             Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
                             Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
                             None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected fulfillment action")
                         }
+                        if pause&&paid==2&&!paused{
+                            let org=&w.state.organisms[&ORGANISM_ID];
+                            let continuation=org.vm_continuation.clone();
+                            let feedback=org.pending_feedback.clone();
+                            let returned=org.last_return.clone();
+                            let objects=w.state.objects.clone();
+                            let escrow=w.state.table_escrow.clone();
+                            expired_mid=startup.saturating_sub(fees);
+                            while w.state.step<129{
+                                let empty=w.tick(None);assert_eq!(empty,replay.tick(None));
+                                assert_eq!(empty.gas_charged+empty.vm_gas_charged+empty.a_credited,0);
+                            }
+                            let org=&w.state.organisms[&ORGANISM_ID];
+                            assert_eq!(org.vm_continuation,continuation);
+                            assert_eq!(org.pending_feedback,feedback);
+                            assert_eq!(org.last_return,returned);
+                            assert_eq!(w.state.objects,objects);
+                            assert_eq!(w.state.table_escrow,escrow);
+                            assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup+credit-fees-expired_mid);
+                            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                            paused=true;
+                            println!("S29_RESOURCE_FULFILLMENT_EXPIRY mode={mode} prefix_A={fees} expired_A={expired_mid} step={} continuation_preserved=true",w.state.step);
+                        }
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
                     if stop.is_some(){break;}
-                    if w.state.step>=128{stop=Some(Code::Gas);break;}
+                    if w.state.step>=if paused{256}else{128}{stop=Some(Code::Gas);break;}
                     if !single&&phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
                 }
                 if stop.is_none(){
@@ -7697,17 +7731,17 @@ mod autonomous_pilot{
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 }
                 if single{assert_eq!(switch_fee,0);assert_eq!(history_writes,0);assert_eq!(history_reads,0);}
-                let expired=startup.saturating_sub(fees);
+                let expired=if paused{expired_mid}else{startup.saturating_sub(fees)};
                 while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
                 let final_a=startup+credit-fees-expired;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_FULFILLMENT single={single} optional={optional} startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
+                println!("S29_RESOURCE_FULFILLMENT pause={pause} single={single} optional={optional} startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
                 results.push((paid,fees,final_a,stop.is_none()));
             }
-            println!("S29_RESOURCE_FULFILLMENT_MATRIX single={single} optional={optional} startup_A={startup} second_price_A={second_price} modes={modes:?} results={results:?}");
+            println!("S29_RESOURCE_FULFILLMENT_MATRIX pause={pause} single={single} optional={optional} startup_A={startup} second_price_A={second_price} modes={modes:?} results={results:?}");
         }
     }
 
