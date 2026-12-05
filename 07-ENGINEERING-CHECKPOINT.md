@@ -1819,3 +1819,6 @@
 ### 2026-12-05 — B35k 验收与 B36a 资源观察可辨识性
 - [B35k CI #47476123926](https://github.com/iFrankStudio/OCEE/actions/runs/47476123926/job/145535892762) @721b3cf：原生1/1 (15.89s)，12新轨迹精确复演，B35j回归1/1 (12.73s)。[证据](./experiments/E001/evidence/B35k-turnover-start-phase-native.txt)。全部24付7900A、原根hash与全成本不变(D4692/C4545A)。早/晚/均匀环境缓存相对直读最终earned差，启动64为−257/−196/−277A，96为+24/+55/−11A，112为+105/+186/+114A；到期前已付任务数分别直读21/10/5、缓存19或20/9或10/4或5，守恒逐tick通过。启动相位因果反转成立，非自主启动。结束B35固定策略时序扫查。
 - B36a：检查真实资源传感器 /sys/resource-status 目前仅返回used/capacity/a_available，不能直接分辨短期额度与持久收入。构造两合法携带式table买方世界：初始额度120/20A、同一真实源与同一nonce/tag/版本正确收据、预承诺价格100/200A（各自总额恰为价格），相同step实际普通create-only写入付费5A并获得真实支付。随后同一付费资源Read成本2A，预期两臂同为213A及相同storage，实际快照分叉重放；此时组成113+100/13+200A。空tick越过128到期，无额外收入/赠资，第二次同一资源Read预期98/198A。审计真实支付、相同第一观测完整字节、账本与精确复演。仅证明该单次传感器的观察混叠，不声称全历史或其他可见信息不可辨识；初始配额和买方价不同是明确研究者构造，非策略收益对照。宿主驱动契约诊断，不新增世界接口、不改原规则。待实施/原生验收，G0 GO/G1,G2 NO-GO。
+
+### 2026-12-05 — B36a 首轮编译失败与最小修复
+- [CI #47477602088](https://github.com/iFrankStudio/OCEE/actions/runs/47477602088/job/145540675500) @90ebd1a：E0425，两处read辅助函数不在测试作用域，两个原生测试均未运行。[失败证据](./experiments/E001/evidence/B36a-resource-observation-alias-first-failure.txt)。修复33e3ace仅改为显式普通Action::Read，未更改冻结条件、计费或断言；cf296b2重新触发CI。尚无B36a原生结论，G0 GO/G1,G2 NO-GO。
