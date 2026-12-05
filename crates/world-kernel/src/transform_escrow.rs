@@ -7018,24 +7018,46 @@ mod autonomous_pilot{
     }
 
     #[test]
-    fn s29_resource_credit_inference_native(){
+    fn s29_resource_credit_inference_native(){resource_credit_history_matrix(false);}
+
+    #[test]
+    fn s29_resource_missing_history_native(){resource_credit_history_matrix(true);}
+
+    fn resource_credit_history_matrix(missing_history:bool){
         let root=resource_credit_inference_root();let hash=root.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
         let mut observations=vec![];
-        for (startup,price) in [(12000u64,1000u64),(11900,1100)]{
+        let cases=if missing_history{[(12000u64,1000u64,100u64),(11900,1000,200)]}
+            else{[(12000,1000,0),(11900,1100,0)]};
+        let mut reports=vec![];
+        for (startup,price,prior) in cases{
             let demand=TableDemand{nonce:[1;16],tag:7,version:7,price};
+            let mut demands=vec![demand.clone()];
+            let earlier=TableDemand{nonce:[2;16],tag:11,version:7,price:prior};
+            if missing_history{demands.insert(0,earlier.clone());}
             let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
-                vec![source.clone()],vec![demand.clone()],price).unwrap();
+                vec![source.clone()],demands,price+prior).unwrap();
             w.tick(None);
-            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
-                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
-            }
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            if missing_history{
+                let mut receipt=earlier.nonce.to_vec();
+                receipt.extend(&source.bytes.chunks_exact(32).find(|r|r[0]==earlier.tag).unwrap()[3..]);
+                let key=format!("/self/artifact-result/{}",earlier.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>());
+                let action=Action::Write{actor:ORGANISM_ID,key,bytes:receipt,expected_version:None};
+                let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));
+                assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,prior);assert_eq!(r.gas_charged,5);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(prior));
+                assert!(w.state.organisms[&ORGANISM_ID].vm_continuation.is_none());
+            }
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                let action=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));assert_eq!(r.code,Code::Ok);
+            }
             let mut fees=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
-            let mut credit=0u64;let mut observed=None;let mut paid=0;
+            let mut credit=prior;let mut observed=None;let mut paid=0;
             while w.state.step<128{
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                 assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
@@ -7045,7 +7067,7 @@ mod autonomous_pilot{
                     Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
                         assert_eq!(paid,1);assert_eq!(r.gas_charged,2);assert!(observed.is_none());
                         let status:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
-                        assert_eq!(status["a_available"].as_u64(),Some(startup+price-fees));
+                        assert_eq!(status["a_available"].as_u64(),Some(startup+price+prior-fees));
                         observed=Some((r.payload.clone(),startup-fees,fees));
                     },
                     Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
@@ -7061,24 +7083,28 @@ mod autonomous_pilot{
                 }
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
-            assert!(w.state.step<128);assert_eq!(paid,1);assert_eq!(credit,price);
+            assert!(w.state.step<128);assert_eq!(paid,1);assert_eq!(credit,price+prior);
             let (payload,quota_at_read,read_fees)=observed.unwrap();
-            let mut expected_report=(price as u16).to_le_bytes().to_vec();expected_report.extend((quota_at_read as u16).to_le_bytes());
+            let inferred_quota=quota_at_read+prior;
+            let mut expected_report=(price as u16).to_le_bytes().to_vec();expected_report.extend((inferred_quota as u16).to_le_bytes());
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected_report.clone())));
+            assert_eq!(credit-price,inferred_quota-quota_at_read);
+            reports.push(expected_report.clone());
             let expired=startup-fees;
             while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
-            assert_eq!(w.state.nodes[&NodeId::A].gas_available,price);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,credit);
             let action=Action::Read{actor:ORGANISM_ID,key:"/sys/resource-status".into()};
             let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));
             assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);
-            assert_eq!(w.state.nodes[&NodeId::A].gas_available,price-2);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,credit-2);
             assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);
-            assert_eq!(startup+price,fees+expired+2+price-2);
+            assert_eq!(startup+credit,fees+expired+2+credit-2);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("S29_RESOURCE_CREDIT_INFERENCE startup_A={startup} credit_A={credit} observed={} inferred_earned_A={price} inferred_quota_A={quota_at_read} report={expected_report:?} fees_at_read_A={read_fees} tail_A={} expired_A={expired} final_A={} root={hash} replay=true",String::from_utf8_lossy(&payload),fees-read_fees,price-2);
+            println!("S29_RESOURCE_CREDIT_INFERENCE missing_history={missing_history} startup_A={startup} credit_A={credit} prior_A={prior} observed={} inferred_earned_A={price} inferred_quota_A={inferred_quota} actual_earned_A={credit} actual_quota_A={quota_at_read} report={expected_report:?} fees_at_read_A={read_fees} tail_A={} expired_A={expired} final_A={} root={hash} replay=true",String::from_utf8_lossy(&payload),fees-read_fees,credit-2);
             observations.push(payload);
         }
         assert_eq!(observations[0],observations[1]);
+        if missing_history{assert_eq!(reports[0],reports[1]);}else{assert_ne!(reports[0],reports[1]);}
     }
 
     #[test]
