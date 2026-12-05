@@ -7162,14 +7162,54 @@ mod autonomous_pilot{
         root.validate().expect("resource history consumer");root
     }
 
-    #[test]
-    fn s29_resource_history_handoff_native(){resource_history_handoff_matrix(false);}
+    // B36f: explicit knowledge of the finite carrying contract, not learned.
+    fn resource_history_phase_root()->Program{
+        let mut root=resource_history_consumer_root();
+        let blocks=&mut root.functions[0].blocks;
+        blocks.retain(|b|!b.id.starts_with("resource_infer_"));
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let branch=|condition,yes:&str,ya,no:&str,na|Terminator::Branch{condition,if_true:yes.into(),true_args:ya,if_false:no.into(),false_args:na};
+        blocks.extend([
+            Block{id:"resource_infer_read".into(),params:vec![u(91)],instructions:vec![],
+                terminator:Terminator::Yield{call:WorldCall::Observe,args:vec![],next:"phase_status".into(),next_args:vec![91]}},
+            Block{id:"phase_status".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:branch(13,"phase_decode",vec![91,2],"failed",vec![])},
+            Block{id:"phase_decode".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,Op::ConstU32(0)),i(13,Op::ConstU32(1)),
+                    i(14,Op::JsonIndex(11,12)),i(15,Op::JsonIndex(11,13)),
+                    i(16,literal(b"{\"v\":")),i(17,literal(b"}")),i(20,literal(b"v")),
+                    i(21,Op::Concat(16,14)),i(22,Op::Concat(21,17)),i(23,Op::JsonFieldU32(22,20)),
+                    i(24,Op::Concat(16,15)),i(25,Op::Concat(24,17)),i(26,Op::JsonFieldU32(25,20)),
+                    i(27,Op::ConstU32(128)),i(28,Op::Div(23,27)),i(29,Op::EqU32(28,12))],
+                terminator:branch(29,"phase_before",vec![91,26],"phase_after",vec![26])},
+            Block{id:"phase_before".into(),params:vec![u(91),u(26)],
+                instructions:vec![i(10,Op::Sub(26,91)),i(11,Op::ConstU32(0x80000000)),i(12,Op::And(10,11)),
+                    i(13,Op::ConstU32(0)),i(14,Op::EqU32(12,13))],
+                terminator:branch(14,"phase_report",vec![91,10],"failed",vec![])},
+            Block{id:"phase_after".into(),params:vec![u(26)],instructions:vec![i(10,Op::ConstU32(0))],
+                terminator:Terminator::Jump{target:"phase_report".into(),args:vec![26,10]}},
+            Block{id:"phase_report".into(),params:vec![u(91),u(26)],
+                instructions:vec![i(17,Op::PackU16Le(91)),i(19,Op::PackU16Le(26)),i(18,Op::Concat(17,19))],
+                terminator:Terminator::Jump{target:"done".into(),args:vec![18]}}
+        ]);
+        root.validate().expect("phase conditioned resource root");root
+    }
 
     #[test]
-    fn s29_resource_history_expiry_native(){resource_history_handoff_matrix(true);}
+    fn s29_resource_history_phase_native(){
+        for crossing in [false,true]{resource_history_handoff_matrix(crossing,true);}
+    }
 
-    fn resource_history_handoff_matrix(crossing:bool){
-        let writer=resource_history_writer_root();let consumer=resource_history_consumer_root();
+    #[test]
+    fn s29_resource_history_handoff_native(){resource_history_handoff_matrix(false,false);}
+
+    #[test]
+    fn s29_resource_history_expiry_native(){resource_history_handoff_matrix(true,false);}
+
+    fn resource_history_handoff_matrix(crossing:bool,phase_aware:bool){
+        let writer=resource_history_writer_root();let consumer=if phase_aware{resource_history_phase_root()}else{resource_history_consumer_root()};
         let wh=writer.content_hash().unwrap();let ch=consumer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7179,7 +7219,7 @@ mod autonomous_pilot{
             let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:prior},
                 TableDemand{nonce:[1;16],tag:7,version:7,price:1000}];
             let mut matched_prefix=None;
-            for &isolate in if crossing{&[false][..]}else{&[false,true][..]}{
+            for &isolate in if crossing&&!phase_aware{&[false][..]}else{&[false,true][..]}{
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),prior+1000).unwrap();
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -7225,7 +7265,7 @@ mod autonomous_pilot{
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,prior+1000-credit);
                         if r.code==Code::InvalidCode{
-                            assert!(crossing&&paused&&phase==1&&paid==2&&observed.is_some());
+                            assert!(crossing&&!phase_aware&&paused&&phase==1&&paid==2&&observed.is_some());
                             assert!(w.audit.last().unwrap().action.is_none());assert_eq!(r.a_credited,0);
                             assert!(r.vm_gas_charged>0);fault_fee=Some(r.gas_charged+r.vm_gas_charged);
                             break;
@@ -7245,6 +7285,15 @@ mod autonomous_pilot{
                             Some(Action::Read{key,..}) if key==RESOURCE_HISTORY=>{
                                 assert_eq!(phase,1);assert_eq!(paid,2);record_reads+=1;
                                 if isolate{assert_eq!(r.code,Code::NotFound);}else{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,vec![prior as u8]);}
+                            },
+                            Some(Action::Observe{..})=>{
+                                assert!(phase_aware&&!isolate);assert_eq!(paid,2);assert!(observed.is_none());
+                                assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,1);
+                                let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                                assert_eq!(value[0].as_u64(),Some(w.state.step-1));
+                                assert_eq!(value[1].as_u64(),Some(balance));
+                                observed=Some((quota,fees));
+                                if crossing{assert!(paused);assert!(balance<credit);}
                             },
                             Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
                                 assert_eq!(r.code,Code::Ok);assert!(!isolate);assert_eq!(paid,2);assert!(observed.is_none());
@@ -7277,7 +7326,7 @@ mod autonomous_pilot{
                         }
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
-                    if crossing&&phase==1{assert!(paused&&fault_fee.is_some());assert!(w.state.step<256);}
+                    if crossing&&phase==1{assert!(paused);assert_eq!(fault_fee.is_some(),!phase_aware);assert!(w.state.step<256);}
                     else{assert!(w.state.step<128);}
                     assert_eq!(paid,phase+1);
                     if phase==0{
@@ -7288,25 +7337,28 @@ mod autonomous_pilot{
                 }
                 assert_eq!(record_reads,1);assert_eq!(credit,prior+1000);
                 let mut report=vec![];
-                if crossing{
+                if crossing&&!phase_aware{
                     let (quota,at_read)=observed.unwrap();
                     assert_eq!(quota,0);assert!(startup+credit-at_read-expired<credit);
                     assert!(w.state.organisms[&ORGANISM_ID].last_return.is_none());
                 }else{
                     if !isolate{
-                        let (quota,_)=observed.unwrap();
-                        report.extend((credit as u16).to_le_bytes());report.extend((quota as u16).to_le_bytes());
+                        let (quota,at_read)=observed.unwrap();
+                        let earned_at_read=startup+credit-at_read-expired-quota;
+                        report.extend((earned_at_read as u16).to_le_bytes());report.extend((quota as u16).to_le_bytes());
                     }else{assert!(observed.is_none());}
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
-                    expired=startup-fees;
-                    while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
+                    if !crossing{
+                        expired=startup-fees;
+                        while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
+                    }
                 }
                 let final_a=startup+credit-fees-expired;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
                 assert_eq!(startup+credit,fees+expired+final_a);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
+                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} phase_aware={phase_aware} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
             }
         }
     }
