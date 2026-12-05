@@ -7413,6 +7413,146 @@ mod autonomous_pilot{
         }
     }
 
+    // B37a: an actual optional third fulfillment, not just a report.
+    // mode 0 uses temporary quota, 1 always continues, 2 always stops.
+    fn resource_fulfillment_root(mode:u8)->Program{
+        assert!(mode<=2);
+        let mut root=resource_history_balance_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+        // Register 90 is carried by the original production path; entry
+        // sets it to 0. Optional third task sets it to 1.
+        paid.instructions.extend([i(14,Op::ConstU32(1)),i(15,Op::EqU32(90,14))]);
+        paid.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+            if_false:"fulfill_paid".into(),false_args:vec![11,15]};
+        blocks.push(Block{id:"fulfill_paid".into(),params:vec![u(91),Param{id:15,ty:Type::Bool}],
+            instructions:vec![],terminator:Terminator::Branch{condition:15,if_true:"fulfill_done".into(),true_args:vec![],
+                if_false:match mode{0=>"history_read",1=>"fulfill_continue",_=>"fulfill_done"}.into(),
+                false_args:if mode==0{vec![91]}else{vec![]}}});
+        if mode==0{
+            let report=blocks.iter_mut().find(|b|b.id=="balance_pack").unwrap();
+            report.instructions=vec![i(10,Op::ConstU32(256)),i(11,Op::Sub(26,10)),
+                i(12,Op::ConstU32(0x80000000)),i(13,Op::And(11,12)),i(14,Op::ConstU32(0)),i(15,Op::EqU32(13,14))];
+            report.terminator=Terminator::Branch{condition:15,if_true:"fulfill_continue".into(),true_args:vec![],
+                if_false:"fulfill_done".into(),false_args:vec![]};
+        }else{
+            blocks.retain(|b|!b.id.starts_with("history_")&&!b.id.starts_with("resource_infer_")&&b.id!="balance_pack");
+        }
+        // Retain the old return block as a statically reachable target only
+        // if needed; no extra sample production or host input.
+        blocks.retain(|b|b.id!="done");
+        blocks.push(Block{id:"fulfill_done".into(),params:vec![],instructions:vec![i(18,literal(b""))],
+            terminator:Terminator::Return{value:18}});
+        if mode!=2{
+            blocks.push(Block{id:"fulfill_continue".into(),params:vec![],
+                instructions:vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b"")),
+                    i(95,Op::ConstU32(0)),i(90,Op::ConstU32(1))],
+                terminator:Terminator::Jump{target:"future_offer".into(),args:vec![18,84,101,95,90]}});
+        }
+        root.validate().expect("resource fulfillment root");root
+    }
+
+    #[test]
+    fn s29_resource_fulfillment_native(){
+        let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
+        let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
+            let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
+        }).collect::<Vec<_>>()};
+        let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:200},
+            TableDemand{nonce:[1;16],tag:7,version:7,price:1000},
+            TableDemand{nonce:[3;16],tag:3,version:7,price:100}];
+        for startup in [12000u64,1450]{
+            let mut results=vec![];
+            for mode in 0..=2u8{
+                let consumer=resource_fulfillment_root(mode);let ch=consumer.content_hash().unwrap();
+                let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
+                    vec![source.clone()],demands.clone(),1300).unwrap();
+                w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut fees=0u64;let mut credit=0u64;let mut paid=0usize;let mut stop=None;
+                for (key,bytes) in [(format!("/self/versions/{wh}"),writer.canonical_bytes()),
+                    (format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),wh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+                    fees+=r.gas_charged+r.vm_gas_charged;
+                    if r.code!=Code::Ok{stop=Some(r.code);break;}
+                }
+                let setup=fees;let mut observed=None;let mut history_writes=0;let mut history_reads=0;
+                let mut switch_fee=0;let mut end_paid_prefix=None;
+                for phase in 0..2{
+                    if stop.is_some(){break;}
+                    if phase==1{
+                        let a=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:ch.as_bytes().to_vec(),
+                            expected_version:Some(w.state.objects["/self/active"].version)};
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+                        switch_fee=r.gas_charged+r.vm_gas_charged;fees+=switch_fee;
+                        if r.code!=Code::Ok{stop=Some(r.code);break;}
+                        let h=&w.state.organisms[&ORGANISM_ID];
+                        assert!(h.vm_continuation.is_none()&&h.pending_feedback.is_none()&&h.last_return.is_none());
+                    }
+                    while w.state.step<128{
+                        let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                        fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                        let quota=startup.saturating_sub(fees);let balance=startup+credit-fees;
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,1300-credit);
+                        if r.code!=Code::Ok{stop=Some(r.code);break;}
+                        match &w.audit.last().unwrap().action{
+                            Some(Action::Write{key,bytes,expected_version,..}) if key==RESOURCE_HISTORY=>{
+                                assert_eq!(phase,0);assert_eq!(paid,1);assert_eq!(bytes,&vec![200]);assert_eq!(*expected_version,None);
+                                assert_eq!(r.a_credited,0);history_writes+=1;
+                            },
+                            Some(Action::Write{key,bytes,expected_version,..})=>{
+                                let d=&demands[paid];let mut expected=d.nonce.to_vec();
+                                expected.extend(&source.bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                                assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                                assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                                paid+=1;if paid==2{end_paid_prefix=Some(fees);}
+                            },
+                            Some(Action::Read{key,..}) if key==RESOURCE_HISTORY=>{
+                                assert_eq!(mode,0);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
+                            },
+                            Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                                assert_eq!(mode,0);assert_eq!(paid,2);assert!(observed.is_none());
+                                let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                                assert_eq!(value["a_available"].as_u64(),Some(balance));
+                                observed=Some((quota,balance-quota,fees));
+                            },
+                            Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
+                            Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
+                            None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected fulfillment action")
+                        }
+                        if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    }
+                    if stop.is_some(){break;}
+                    if w.state.step>=128{stop=Some(Code::Gas);break;}
+                    if phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
+                }
+                if stop.is_none(){
+                    let expected=if mode==0{
+                        assert_eq!(history_reads,1);let (q,_,_)=observed.expect("actual decision observation");
+                        2+usize::from(q>=256)
+                    }else{assert_eq!(history_reads,0);assert!(observed.is_none());if mode==1{3}else{2}};
+                    assert_eq!(paid,expected);
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
+                }
+                let expired=startup.saturating_sub(fees);
+                while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
+                let final_a=startup+credit-fees-expired;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,1300-credit);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_RESOURCE_FULFILLMENT startup_A={startup} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",1300-credit);
+                results.push((paid,fees,final_a,stop.is_none()));
+            }
+            println!("S29_RESOURCE_FULFILLMENT_PAIR startup_A={startup} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
+        }
+    }
+
     #[test]
     fn s29_no_learning_turnover_native(){turnover_policy_matrix(false);}
 
