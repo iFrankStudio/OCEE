@@ -1,9 +1,5 @@
 name: S29 B37b Resource Fulfillment Crossover
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-resource-fulfillment.yml'
   workflow_dispatch:
 permissions:
   contents: read
