@@ -1,4 +1,4 @@
-name: S29 B36a Resource Observation Alias
+name: S29 B36a Resource Observation Alias Retry
 on:
   push:
     branches: [main]
