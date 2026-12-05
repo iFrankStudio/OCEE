@@ -7458,26 +7458,30 @@ mod autonomous_pilot{
     }
 
     #[test]
-    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[12000,1450]);}
+    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[(12000,1000),(1450,1000)]);}
 
     #[test]
-    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[1200,1260,1320]);}
+    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[(1200,1000),(1260,1000),(1320,1000)]);}
 
-    fn resource_fulfillment_matrix(startups:&[u64]){
+    #[test]
+    fn s29_resource_fulfillment_matched_total_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)]);}
+
+    fn resource_fulfillment_matrix(environments:&[(u64,u64)]){
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
+        for &(startup,second_price) in environments{
+        let endowment=second_price+300;
         let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:200},
-            TableDemand{nonce:[1;16],tag:7,version:7,price:1000},
+            TableDemand{nonce:[1;16],tag:7,version:7,price:second_price},
             TableDemand{nonce:[3;16],tag:3,version:7,price:100}];
-        for &startup in startups{
             let mut results=vec![];
             for mode in 0..=2u8{
                 let consumer=resource_fulfillment_root(mode);let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
-                    vec![source.clone()],demands.clone(),1300).unwrap();
+                    vec![source.clone()],demands.clone(),endowment).unwrap();
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
                 let mut fees=0u64;let mut credit=0u64;let mut paid=0usize;let mut stop=None;
                 for (key,bytes) in [(format!("/self/versions/{wh}"),writer.canonical_bytes()),
@@ -7506,7 +7510,7 @@ mod autonomous_pilot{
                         let quota=startup.saturating_sub(fees);let balance=startup+credit-fees;
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
-                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,1300-credit);
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
                         if r.code!=Code::Ok{stop=Some(r.code);break;}
                         match &w.audit.last().unwrap().action{
                             Some(Action::Write{key,bytes,expected_version,..}) if key==RESOURCE_HISTORY=>{
@@ -7528,6 +7532,7 @@ mod autonomous_pilot{
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,balance-quota,fees));
+                                println!("S29_RESOURCE_FULFILLMENT_OBSERVATION startup_A={startup} second_price_A={second_price} step={} payload={}",w.state.step,String::from_utf8_lossy(&r.payload));
                             },
                             Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
                             Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
@@ -7552,12 +7557,12 @@ mod autonomous_pilot{
                 let final_a=startup+credit-fees-expired;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
-                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,1300-credit);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_FULFILLMENT startup_A={startup} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",1300-credit);
+                println!("S29_RESOURCE_FULFILLMENT startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
                 results.push((paid,fees,final_a,stop.is_none()));
             }
-            println!("S29_RESOURCE_FULFILLMENT_PAIR startup_A={startup} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
+            println!("S29_RESOURCE_FULFILLMENT_PAIR startup_A={startup} second_price_A={second_price} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
         }
     }
 
