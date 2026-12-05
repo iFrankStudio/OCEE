@@ -283,6 +283,13 @@
         }
     }
 
+    #[test]
+    fn s29_resource_fulfillment_expiry_income_cross_native(){
+        for (epoch_length,resume_at) in [(64,65),(128,65),(128,129),(256,129)]{
+            resource_fulfillment_matrix_timed(&[(1700,1000),(1700,1950)],&[14,7,8,1,2],true,3,epoch_length,Some(resume_at));
+        }
+    }
+
     fn resource_fulfillment_matrix_timed(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize,epoch_length:u64,resume_at:Option<u64>){
         let pause=resume_at.is_some();
         assert!(optional==1||single);assert!(!pause||single);
