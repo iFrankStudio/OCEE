@@ -1,0 +1,36 @@
+source_sha=d2e79abc960888746ba09919ef405f360623b203
+run_id=47533150957
+job_id=145714615442
+conclusion=failure
+B37m regression passed; B37n rejected by existing constructor before first trajectory.
+2026-12-05T14:55:00.5492310Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=None
+2026-12-05T14:55:00.5493107Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=false single=true optional=3 startup_A=1700 second_price_A=1000 step=4 payload={"a_available":1140,"capacity":262144,"used":8790}
+2026-12-05T14:55:00.5493899Z S29_RESOURCE_FULFILLMENT_PHASE pause=false startup_A=1700 second_price_A=1000 fees_A=964 payload=[10,1936,262144,null]
+2026-12-05T14:55:00.5497321Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=false single=true optional=3 startup_A=1700 second_price_A=1000 step=10 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T14:55:00.5501207Z S29_RESOURCE_FULFILLMENT_MATRIX pause=false single=true optional=3 startup_A=1700 second_price_A=1000 modes=[13, 14] results=[(5, 1568, 1500, true), (5, 1497, 1500, true)]
+2026-12-05T14:55:00.5502087Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(129)
+2026-12-05T14:55:00.5504842Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=4 payload={"a_available":1140,"capacity":262144,"used":8790}
+2026-12-05T14:55:00.5505894Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=13 prefix_A=940 expired_A=760 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T14:55:00.5507039Z S29_RESOURCE_FULFILLMENT_PHASE pause=true startup_A=1700 second_price_A=1000 fees_A=964 payload=[129,1176,262144,null]
+2026-12-05T14:55:00.5510685Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T14:55:00.5511495Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":1171,"capacity":262144,"used":7959}
+2026-12-05T14:55:00.5514484Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[13, 14] results=[(2, 1015, 1125, true), (2, 914, 1142, true)]
+2026-12-05T14:55:00.5515236Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=None
+2026-12-05T14:55:00.5515887Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=false single=true optional=3 startup_A=750 second_price_A=1950 step=4 payload={"a_available":190,"capacity":262144,"used":8790}
+2026-12-05T14:55:00.5518982Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=false single=true optional=3 startup_A=750 second_price_A=1950 step=10 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T14:55:00.5521995Z S29_RESOURCE_FULFILLMENT_MATRIX pause=false single=true optional=3 startup_A=750 second_price_A=1950 modes=[13, 14] results=[(0, 750, 0, false), (2, 914, 1986, true)]
+2026-12-05T14:55:00.5522621Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(129)
+2026-12-05T14:55:00.5523276Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=4 payload={"a_available":1140,"capacity":262144,"used":8790}
+2026-12-05T14:55:00.5524160Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=13 prefix_A=940 expired_A=760 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T14:55:00.5524916Z S29_RESOURCE_FULFILLMENT_PHASE pause=true startup_A=1700 second_price_A=1950 fees_A=964 payload=[129,2126,262144,null]
+2026-12-05T14:55:00.5527750Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T14:55:00.5528635Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2121,"capacity":262144,"used":7959}
+2026-12-05T14:55:00.5532024Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1950 modes=[13, 14] results=[(2, 1015, 2075, true), (2, 914, 2092, true)]
+2026-12-05T14:55:00.5533524Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 179 filtered out; finished in 5.16s
+2026-12-05T14:55:00.5535859Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T14:55:00.5537313Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+2026-12-05T14:55:00.6003388Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=64 resume_at=Some(65)
+2026-12-05T14:55:00.6004148Z thread 'transform_escrow::autonomous_pilot::s29_resource_fulfillment_unknown_expiry_native' (2722) panicked at crates/world-kernel/src/transform_escrow/autonomous_pilot/resource_fulfillment.rs:308:69:
+2026-12-05T14:55:00.6004878Z called `Result::unwrap()` on an `Err` value: BadRequest
+2026-12-05T14:55:00.6006831Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 179 filtered out; finished in 0.01s
+2026-12-05T14:55:00.6029233Z ##[error]Process completed with exit code 101.

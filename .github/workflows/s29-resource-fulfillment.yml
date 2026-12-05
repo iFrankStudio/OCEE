@@ -1,4 +1,4 @@
-name: S29 B37n Unknown Expiry
+name: S29 B37n-r1 Genesis Fixture Expiry
 on:
   push:
     branches: [main]

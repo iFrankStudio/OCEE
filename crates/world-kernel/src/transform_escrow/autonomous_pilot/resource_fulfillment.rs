@@ -304,8 +304,22 @@
             for &mode in modes{
                 let observes=matches!(mode,0|3|4|7|8|11|13|14);
                 let consumer=if single{single_resource_fulfillment_root(mode,optional)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
-                let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length,a_gas_per_epoch:startup,..Config::default()},
+                let config=Config{seed:129,epoch_length,a_gas_per_epoch:startup,..Config::default()};
+                // B37n-r1: the production table constructor intentionally accepts
+                // only 128-tick epochs. Preserve that gate; vary the test fixture
+                // at genesis, before any grant, action, observation or snapshot.
+                // This is a development-only out-of-contract configuration.
+                if epoch_length!=128{
+                    assert!(matches!(epoch_length,64|256));
+                    assert!(matches!(World::with_carrying_table_escrow(config.clone(),
+                        vec![source.clone()],demands.clone(),endowment),Err(Code::BadRequest)));
+                }
+                let mut w=World::with_carrying_table_escrow(Config{epoch_length:128,..config},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
+                assert_eq!(w.state.step,0);
+                assert_eq!(w.state.last_granted_epoch,None);
+                assert!(w.audit.is_empty());
+                w.state.config.epoch_length=epoch_length;
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
                 let mut fees=0u64;let mut credit=0u64;let mut paid=0usize;let mut stop=None;
                 let installs=if single{vec![(format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),ch.as_bytes().to_vec())]}else{vec![(format!("/self/versions/{wh}"),writer.canonical_bytes()),
