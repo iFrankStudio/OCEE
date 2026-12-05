@@ -7163,7 +7163,12 @@ mod autonomous_pilot{
     }
 
     #[test]
-    fn s29_resource_history_handoff_native(){
+    fn s29_resource_history_handoff_native(){resource_history_handoff_matrix(false);}
+
+    #[test]
+    fn s29_resource_history_expiry_native(){resource_history_handoff_matrix(true);}
+
+    fn resource_history_handoff_matrix(crossing:bool){
         let writer=resource_history_writer_root();let consumer=resource_history_consumer_root();
         let wh=writer.content_hash().unwrap();let ch=consumer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
@@ -7174,7 +7179,7 @@ mod autonomous_pilot{
             let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:prior},
                 TableDemand{nonce:[1;16],tag:7,version:7,price:1000}];
             let mut matched_prefix=None;
-            for isolate in [false,true]{
+            for &isolate in if crossing{&[false][..]}else{&[false,true][..]}{
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),prior+1000).unwrap();
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -7186,6 +7191,7 @@ mod autonomous_pilot{
                 let mut fees=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
                 let setup=fees;let mut credit=0u64;let mut paid=0usize;
                 let mut record_writes=0;let mut record_reads=0;let mut observed=None;let mut switch_fee=0;
+                let mut expired=0u64;let mut paused=false;let mut fault_fee=None;
                 for phase in 0..2{
                     if phase==1{
                         if isolate{
@@ -7210,12 +7216,20 @@ mod autonomous_pilot{
                         assert!(host.vm_continuation.is_none()&&host.pending_feedback.is_none()&&host.last_return.is_none());
                         assert_eq!(host.active_program_hash.as_deref(),Some(ch.as_str()));
                     }
-                    while w.state.step<128{
+                    while w.state.step < (if crossing{256}else{128}){
                         let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                         fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
-                        assert!(fees<startup);assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup+credit-fees);
-                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                        let quota=if paused{0}else{assert!(fees<startup);startup-fees};
+                        let balance=startup+credit-fees-expired;
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,prior+1000-credit);
+                        if r.code==Code::InvalidCode{
+                            assert!(crossing&&paused&&phase==1&&paid==2&&observed.is_some());
+                            assert!(w.audit.last().unwrap().action.is_none());assert_eq!(r.a_credited,0);
+                            assert!(r.vm_gas_charged>0);fault_fee=Some(r.gas_charged+r.vm_gas_charged);
+                            break;
+                        }
                         match &w.audit.last().unwrap().action{
                             Some(Action::Write{key,bytes,expected_version,..}) if key==RESOURCE_HISTORY=>{
                                 assert_eq!(phase,0);assert_eq!(paid,1);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
@@ -7235,16 +7249,37 @@ mod autonomous_pilot{
                             Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
                                 assert_eq!(r.code,Code::Ok);assert!(!isolate);assert_eq!(paid,2);assert!(observed.is_none());
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
-                                assert_eq!(value["a_available"].as_u64(),Some(startup+credit-fees));
-                                observed=Some((startup-fees,fees));
+                                assert_eq!(value["a_available"].as_u64(),Some(balance));
+                                observed=Some((quota,fees));
+                                if crossing{assert!(paused);assert!(balance<credit);}
                             },
                             Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,source.bytes);},
                             Some(Action::Read{key,..})=>{assert_eq!(key,OFFER);assert_eq!(r.code,Code::Ok);},
                             None=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);},_=>panic!("unexpected history action")
                         }
+                        if crossing&&phase==1&&record_reads==1&&!paused{
+                            assert!(w.state.step<128);assert_eq!(paid,2);
+                            let h=&w.state.organisms[&ORGANISM_ID];
+                            let old_feedback=h.pending_feedback.clone();
+                            let old_cont=serde_json::to_vec(&h.vm_continuation).unwrap();
+                            assert!(old_feedback.is_some());
+                            expired=startup-fees;
+                            while w.state.step<=128{
+                                let idle=w.tick(None);assert_eq!(idle,replay.tick(None));assert_eq!(idle.code,Code::Ok);
+                                assert_eq!(idle.gas_charged+idle.vm_gas_charged+idle.a_credited,0);
+                            }
+                            let h=&w.state.organisms[&ORGANISM_ID];
+                            assert_eq!(old_feedback,h.pending_feedback);
+                            assert_eq!(old_cont,serde_json::to_vec(&h.vm_continuation).unwrap());
+                            assert_eq!(w.state.nodes[&NodeId::A].gas_available,credit);
+                            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                            paused=true;
+                        }
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
-                    assert!(w.state.step<128);assert_eq!(paid,phase+1);
+                    if crossing&&phase==1{assert!(paused&&fault_fee.is_some());assert!(w.state.step<256);}
+                    else{assert!(w.state.step<128);}
+                    assert_eq!(paid,phase+1);
                     if phase==0{
                         assert_eq!(record_writes,1);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![prior as u8])));
                         let prefix=(fees,w.state.step);
@@ -7253,18 +7288,25 @@ mod autonomous_pilot{
                 }
                 assert_eq!(record_reads,1);assert_eq!(credit,prior+1000);
                 let mut report=vec![];
-                if !isolate{
-                    let (quota,_)=observed.unwrap();
-                    report.extend((credit as u16).to_le_bytes());report.extend((quota as u16).to_le_bytes());
-                }else{assert!(observed.is_none());}
-                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
-                let expired=startup-fees;
-                while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
-                assert_eq!(w.state.nodes[&NodeId::A].gas_available,credit);
-                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
-                assert_eq!(startup+credit,fees+expired+credit);
+                if crossing{
+                    let (quota,at_read)=observed.unwrap();
+                    assert_eq!(quota,0);assert!(startup+credit-at_read-expired<credit);
+                    assert!(w.state.organisms[&ORGANISM_ID].last_return.is_none());
+                }else{
+                    if !isolate{
+                        let (quota,_)=observed.unwrap();
+                        report.extend((credit as u16).to_le_bytes());report.extend((quota as u16).to_le_bytes());
+                    }else{assert!(observed.is_none());}
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
+                    expired=startup-fees;
+                    while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
+                }
+                let final_a=startup+credit-fees-expired;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
+                assert_eq!(startup+credit,fees+expired+final_a);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={credit} writer={wh} consumer={ch} replay=true");
+                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
             }
         }
     }
