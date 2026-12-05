@@ -1,0 +1,35 @@
+name: OCEE Code Layout Regression
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/code-layout-regression.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compile workspace and all test targets
+        run: cargo test --workspace --no-run
+      - name: Verify historical test identities
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test -p ocee-world-kernel --lib -- --list > "$RUNNER_TEMP/kernel-tests"
+          grep -Fx 'transform_escrow::tests::s29_paid_price_contract_native: test' "$RUNNER_TEMP/kernel-tests"
+          grep -Fx 'transform_escrow::autonomous_pilot::s29_binary_read_feedback_native: test' "$RUNNER_TEMP/kernel-tests"
+          cargo test -p ocee-organism-seeds --test s29_reclaim_version -- --list > "$RUNNER_TEMP/reclaim-tests"
+          grep -Fx 's29_reclaim_version_native: test' "$RUNNER_TEMP/reclaim-tests"
+          cargo test -p ocee-organism-seeds --test s44_uncertain_outcome -- --list > "$RUNNER_TEMP/outcome-tests"
+          grep -Fx 's44_real_commit_and_inflight_are_wait_not_resend: test' "$RUNNER_TEMP/outcome-tests"
+      - name: Replay representative unchanged native tests
+        run: |
+          cargo test -p ocee-world-kernel --lib transform_escrow::tests::s29_paid_price_contract_native -- --exact
+          cargo test -p ocee-world-kernel --lib transform_escrow::autonomous_pilot::s29_binary_read_feedback_native -- --exact
+          cargo test -p ocee-organism-seeds --test s29_reclaim_version s29_reclaim_version_native -- --exact
+          cargo test -p ocee-organism-seeds --test s44_uncertain_outcome s44_real_commit_and_inflight_are_wait_not_resend -- --exact
