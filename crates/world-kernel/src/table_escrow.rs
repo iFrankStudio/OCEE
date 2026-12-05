@@ -567,6 +567,50 @@ mod tests{
         println!("S29_TIMED_TABLE credit_A={credit} fees_A={fees} expired_A={expired} earned_before_late_A={earned} payer_A=100 gap=true backlog=true early=false late=false replay=true");
     }
 
+    // B36a: equal single paid resource observations, unequal composition.
+    // Both worlds obtain income through a genuine independently verified
+    // settlement. Different trusted initial quota and price are explicit.
+    #[test]
+    fn s29_resource_observation_alias_native(){
+        let src=source(7,0);
+        let mut observations=Vec::new();
+        for (startup,price) in [(120u64,100u64),(20,200)]{
+            let demand=TableDemand{nonce:[1;16],tag:3,version:7,price};
+            let cfg=Config{epoch_length:128,a_gas_per_epoch:startup,..Config::default()};
+            let mut w=World::with_carrying_table_escrow(cfg,vec![src.clone()],vec![demand.clone()],price).unwrap();
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let tick=|w:&mut World,replay:&mut World,a:Option<Action>|{
+                let r=w.tick(a.clone());assert_eq!(r,replay.tick(a));r
+            };
+            let r=tick(&mut w,&mut replay,Some(write(key(&demand),expected(&demand,&src.bytes).unwrap(),None)));
+            assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,5);assert_eq!(r.vm_gas_charged,0);assert_eq!(r.a_credited,price);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,215);
+            let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+            assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
+            let first=r.payload;
+            let status:serde_json::Value=serde_json::from_slice(&first).unwrap();
+            assert_eq!(status["a_available"].as_u64(),Some(213));
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,213);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(price));
+            let expired=startup-7;assert_eq!(expired+price,213);
+            while w.state.step<=128{tick(&mut w,&mut replay,None);}
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,price);
+            let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+            assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
+            let status:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+            assert_eq!(status["a_available"].as_u64(),Some(price-2));
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(price-2));
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);
+            assert_eq!(startup+price,9+expired+price-2);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_RESOURCE_OBSERVATION_ALIAS startup_A={startup} payment_A={price} first={} expired_A={expired} second={} final_A={} replay=true",
+                String::from_utf8_lossy(&first),String::from_utf8_lossy(&r.payload),price-2);
+            observations.push((first,r.payload));
+        }
+        assert_eq!(observations[0].0,observations[1].0);
+        assert_ne!(observations[0].1,observations[1].1);
+    }
+
     #[test]
     fn s29_table_carry_contract_native(){
         let cfg=Config{epoch_length:128,a_gas_per_epoch:20,..Config::default()};
