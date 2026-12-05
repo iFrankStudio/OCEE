@@ -6920,6 +6920,124 @@ mod autonomous_pilot{
     #[test]
     fn s29_experience_refresh_payback_native(){experience_payback_matrix(false);}
 
+
+    // B35f: fixed policy, no experience, no extra installed helper, and
+    // no knowledge of future version boundaries.
+    fn turnover_fixed_root(cache:bool)->Program{
+        let mut root=measured_observation_root(Some(if cache{2}else{1}));
+        if cache{
+            let blocks=&mut root.functions[0].blocks;
+            let i=|id,op|Instruction{id,op};
+            let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+            let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+            let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+            let entry=blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+            entry.instructions.pop(); // old eager version read
+            entry.instructions.extend([i(84,literal(b"")),i(101,literal(b""))]);
+            entry.terminator=Terminator::Jump{target:"future_header".into(),args:vec![18,84,101,95,90]};
+            blocks.retain(|b|!b.id.starts_with("fixed_"));
+            let reply=blocks.iter_mut().find(|b|b.id=="future_version_reply").unwrap();
+            reply.instructions=vec![i(10,Op::Len(2)),i(11,Op::ConstU32(9)),i(12,Op::EqU32(10,11))];
+            reply.terminator=guard(12,"turnover_status",vec![18,84,101,95,90,81,85,2]);
+            let params=||vec![b(18),b(84),b(101),u(95),u(90),b(81),b(85),b(2)];
+            blocks.extend([
+                block("turnover_status",params(),vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                    guard(12,"turnover_match",vec![18,84,101,95,90,81,85,2])),
+                block("turnover_match",params(),vec![i(10,Op::EqBytes(84,2))],
+                    Terminator::Branch{condition:10,if_true:"future_lookup".into(),true_args:vec![18,84,101,95,90,81,85,101],
+                        if_false:"turnover_read".into(),false_args:vec![18,2,95,90,81,85]}),
+                block("turnover_read",vec![b(18),b(84),u(95),u(90),b(81),b(85)],
+                    vec![i(10,literal(b"/public/E001/compose"))],
+                    Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"turnover_source".into(),next_args:vec![18,84,95,90,81,85]}),
+                block("turnover_source",vec![b(18),b(84),u(95),u(90),b(81),b(85),b(2)],vec![],
+                    Terminator::Jump{target:"future_lookup".into(),args:vec![18,84,2,95,90,81,85,2]})
+            ]);
+        }
+        root.validate().expect("fixed turnover root");root
+    }
+
+    #[test]
+    fn s29_no_learning_turnover_native(){
+        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        let roots=[turnover_fixed_root(false),turnover_fixed_root(true)];
+        let hashes=roots.each_ref().map(|p|p.content_hash().unwrap());
+        let mut signs=[None,None];
+        for (case,per_version) in [12usize,2].into_iter().enumerate(){
+            let sources=(0..12/per_version).map(|g|TableSource{version:7+g as u64,
+                bytes:(0..64u8).flat_map(|j|{
+                    let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+                    let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,g as u8,tag,91])[..29]);row
+                }).collect::<Vec<_>>()}).collect::<Vec<_>>();
+            for pair in sources.windows(2){assert_ne!(pair[0].bytes,pair[1].bytes);}
+            let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
+                nonce:[(j+1) as u8;16],tag,version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
+            }).collect::<Vec<_>>();
+            let mut complete=[None,None];
+            for mode in 0..2{
+                let root=&roots[mode];let hash=&hashes[mode];
+                let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
+                    sources.clone(),demands.clone(),4300,8).unwrap();
+                w.tick(None);
+                for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                    assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+                }
+                let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                while w.state.step<96{w.tick(None);}
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let mut quota=12000-setup;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
+                let mut paid=0usize;let mut source_at=vec![];let mut version_at=vec![];let mut prefix=vec![];let mut gas_stop=false;
+                while w.state.step<400{
+                    let k=w.state.step;if k==128{expired=quota;quota=0;}
+                    let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                    let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
+                    let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
+                    assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
+                    assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,4300-credit);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
+                    assert_eq!(12000+credit,setup+fees+expired+quota+earned);
+                    if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
+                    assert_eq!(r.code,Code::Ok);
+                    match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
+                            assert_eq!(r.payload,sources[paid/per_version].bytes);source_at.push(paid);
+                        },
+                        Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{
+                            assert_eq!(r.payload,demands[paid].version.to_le_bytes());version_at.push(paid);
+                        },
+                        Some(Action::Read{key,..})=>{assert_eq!(key,OFFER);assert_eq!(r.a_credited,0);},
+                        Some(Action::Write{key,bytes,expected_version,..})=>{
+                            let d=&demands[paid];let mut expected=d.nonce.to_vec();
+                            expected.extend(&sources[paid/per_version].bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                            assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
+                            assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                            paid+=1;prefix.push(setup+fees);
+                        },
+                        None=>assert_eq!(r.a_credited,0),
+                        _=>panic!("unexpected fixed policy action")
+                    }
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                let finished=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished);
+                let full=!gas_stop&&finished&&paid==12;
+                if !gas_stop&&finished{assert_eq!(paid,12);}
+                if full{
+                    assert_eq!(credit,4300);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
+                    assert_eq!(source_at,if mode==0{(0..12).collect::<Vec<_>>()}else{(0..12).step_by(per_version).collect::<Vec<_>>()});
+                    assert_eq!(version_at,if mode==0{vec![]}else{(0..12).collect::<Vec<_>>()});
+                    complete[mode]=Some((setup+fees,earned));
+                }
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_NO_LEARNING_TURNOVER per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true",setup+fees);
+            }
+            if let [Some((direct,d_earned)),Some((cache,c_earned))]=complete{
+                let delta=direct as i64-cache as i64;signs[case]=Some(delta.signum());
+                println!("S29_NO_LEARNING_TURNOVER_PAIR per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={}",c_earned as i64-d_earned as i64);
+            }
+        }
+        let reversal=matches!(signs,[Some(a),Some(b)] if a*b<0);
+        println!("S29_NO_LEARNING_TURNOVER_SUMMARY signs={signs:?} strict_reversal={reversal}");
+    }
+
     #[test]
     fn s29_experience_transfer_native(){experience_payback_matrix(true);}
 

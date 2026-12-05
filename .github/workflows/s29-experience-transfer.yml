@@ -1,9 +1,5 @@
 name: S29 B35e Experience Transfer
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/s29-experience-transfer.yml'
   workflow_dispatch:
 permissions:
   contents: read
