@@ -7207,7 +7207,8 @@ mod autonomous_pilot{
         let i=|id,op|Instruction{id,op};
         let u=|id|Param{id,ty:Type::U32};
         let report=blocks.iter_mut().find(|b|b.id=="resource_infer_report").unwrap();
-        report.instructions.truncate(7); // extract a_available from the real response
+        let decoded=report.instructions.iter().position(|i|i.id==15).expect("decoded balance");
+        report.instructions.truncate(decoded+1); // retain through a_available extraction
         assert_eq!(report.instructions.last().unwrap().id,15);
         report.instructions.extend([i(16,Op::Sub(15,91)),i(17,Op::ConstU32(0x80000000)),
             i(19,Op::And(16,17)),i(20,Op::ConstU32(0)),i(21,Op::EqU32(19,20))]);
