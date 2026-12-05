@@ -1,5 +1,9 @@
-name: S29 B37e Single Root
+name: S29 B37f Scarce Single Root
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-resource-fulfillment.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,4 +15,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_single_root_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_equal_information_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_single_scarce_native -- --show-output
