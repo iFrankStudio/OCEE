@@ -6987,6 +6987,100 @@ mod autonomous_pilot{
         root.validate().expect("turnover abandonment root");root
     }
 
+    // B36b: known pre-expiry single-payment history; no new world sensor.
+    fn resource_credit_inference_root()->Program{
+        let mut root=turnover_fixed_root(false);
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let header=blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        header.terminator=Terminator::Jump{target:"future_offer".into(),args:vec![18,84,101,95,90]};
+        let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+        paid.instructions=vec![i(10,literal(b"a_credited")),i(11,Op::JsonFieldU32(2,10)),
+            i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))];
+        paid.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+            if_false:"resource_infer_read".into(),false_args:vec![11]};
+        blocks.extend([
+            Block{id:"resource_infer_read".into(),params:vec![u(91)],
+                instructions:vec![i(10,literal(b"/sys/resource-status"))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"resource_infer_status".into(),next_args:vec![91]}},
+            Block{id:"resource_infer_status".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"resource_infer_report".into(),true_args:vec![91,2],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"resource_infer_report".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),i(13,Op::Slice(2,11,12)),
+                    i(14,literal(b"a_available")),i(15,Op::JsonFieldU32(13,14)),i(16,Op::Sub(15,91)),
+                    i(17,Op::PackU16Le(91)),i(19,Op::PackU16Le(16)),i(18,Op::Concat(17,19))],
+                terminator:Terminator::Jump{target:"done".into(),args:vec![18]}}
+        ]);
+        root.validate().expect("resource inference root");root
+    }
+
+    #[test]
+    fn s29_resource_credit_inference_native(){
+        let root=resource_credit_inference_root();let hash=root.content_hash().unwrap();
+        let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
+            let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
+        }).collect::<Vec<_>>()};
+        let mut observations=vec![];
+        for (startup,price) in [(12000u64,1000u64),(11900,1100)]{
+            let demand=TableDemand{nonce:[1;16],tag:7,version:7,price};
+            let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
+                vec![source.clone()],vec![demand.clone()],price).unwrap();
+            w.tick(None);
+            for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
+            }
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+            let mut credit=0u64;let mut observed=None;let mut paid=0;
+            while w.state.step<128{
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                assert!(fees<startup);assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup+credit-fees);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        assert_eq!(paid,1);assert_eq!(r.gas_charged,2);assert!(observed.is_none());
+                        let status:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                        assert_eq!(status["a_available"].as_u64(),Some(startup+price-fees));
+                        observed=Some((r.payload.clone(),startup-fees,fees));
+                    },
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
+                    Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
+                    Some(Action::Write{key,bytes,expected_version,..})=>{
+                        let mut expected=demand.nonce.to_vec();
+                        expected.extend(&source.bytes.chunks_exact(32).find(|r|r[0]==demand.tag).unwrap()[3..]);
+                        assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,price);
+                        assert_eq!(key,&format!("/self/artifact-result/{}",demand.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                        paid+=1;
+                    },
+                    None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected action")
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert!(w.state.step<128);assert_eq!(paid,1);assert_eq!(credit,price);
+            let (payload,quota_at_read,read_fees)=observed.unwrap();
+            let mut expected_report=(price as u16).to_le_bytes().to_vec();expected_report.extend((quota_at_read as u16).to_le_bytes());
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected_report.clone())));
+            let expired=startup-fees;
+            while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,price);
+            let action=Action::Read{actor:ORGANISM_ID,key:"/sys/resource-status".into()};
+            let r=w.tick(Some(action.clone()));assert_eq!(r,replay.tick(Some(action)));
+            assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,price-2);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,0);
+            assert_eq!(startup+price,fees+expired+2+price-2);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("S29_RESOURCE_CREDIT_INFERENCE startup_A={startup} credit_A={credit} observed={} inferred_earned_A={price} inferred_quota_A={quota_at_read} report={expected_report:?} fees_at_read_A={read_fees} tail_A={} expired_A={expired} final_A={} root={hash} replay=true",String::from_utf8_lossy(&payload),fees-read_fees,price-2);
+            observations.push(payload);
+        }
+        assert_eq!(observations[0],observations[1]);
+    }
+
     #[test]
     fn s29_no_learning_turnover_native(){turnover_policy_matrix(false);}
 
