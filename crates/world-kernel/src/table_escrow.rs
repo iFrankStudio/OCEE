@@ -585,7 +585,7 @@ mod tests{
             let r=tick(&mut w,&mut replay,Some(write(key(&demand),expected(&demand,&src.bytes).unwrap(),None)));
             assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,5);assert_eq!(r.vm_gas_charged,0);assert_eq!(r.a_credited,price);
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,215);
-            let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+            let r=tick(&mut w,&mut replay,Some(Action::Read{actor:ORGANISM_ID,key:"/sys/resource-status".into()}));
             assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
             let first=r.payload;
             let status:serde_json::Value=serde_json::from_slice(&first).unwrap();
@@ -595,7 +595,7 @@ mod tests{
             let expired=startup-7;assert_eq!(expired+price,213);
             while w.state.step<=128{tick(&mut w,&mut replay,None);}
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,price);
-            let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+            let r=tick(&mut w,&mut replay,Some(Action::Read{actor:ORGANISM_ID,key:"/sys/resource-status".into()}));
             assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,2);assert_eq!(r.a_credited,0);
             let status:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
             assert_eq!(status["a_available"].as_u64(),Some(price-2));
