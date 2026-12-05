@@ -290,6 +290,17 @@
         }
     }
 
+    #[test]
+    fn s29_resource_fulfillment_expiry_observation_alias_native(){
+        // The 849A income difference is frozen from B37o's actual
+        // 2021A vs 1172A cheap-sensor readings, not a fitted policy.
+        let modes=[14,7,8,1,2,5,6];
+        for (expired_epoch,live_epoch,resume_at) in [(64,128,65),(128,256,129)]{
+            resource_fulfillment_matrix_timed(&[(1700,1849)],&modes,true,3,expired_epoch,Some(resume_at));
+            resource_fulfillment_matrix_timed(&[(1700,1000)],&modes,true,3,live_epoch,Some(resume_at));
+        }
+    }
+
     fn resource_fulfillment_matrix_timed(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize,epoch_length:u64,resume_at:Option<u64>){
         let pause=resume_at.is_some();
         assert!(optional==1||single);assert!(!pause||single);
