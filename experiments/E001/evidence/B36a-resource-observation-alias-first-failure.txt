@@ -1,0 +1,33 @@
+B36a first failure — 90ebd1ae68769cf5ddec84a73693b04dba9af870
+https://github.com/iFrankStudio/OCEE/actions/runs/47477602088/job/145540675500
+2026-12-05T04:15:05.0554415Z error[E0425]: cannot find function `read` in this scope
+2026-12-05T04:15:05.0578739Z    --> crates/world-kernel/src/table_escrow.rs:588:48
+2026-12-05T04:15:05.0579537Z     |
+2026-12-05T04:15:05.0580277Z 588 |             let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+2026-12-05T04:15:05.0581311Z     |                                                ^^^^ not found in this scope
+2026-12-05T04:15:05.0581958Z     |
+2026-12-05T04:15:05.0582431Z help: consider importing one of these functions
+2026-12-05T04:15:05.0582999Z     |
+2026-12-05T04:15:05.0583761Z 311 +     use std::fs::read;
+2026-12-05T04:15:05.0584267Z     |
+2026-12-05T04:15:05.0585166Z 311 +     use std::ptr::read;
+2026-12-05T04:15:05.0585677Z     |
+2026-12-05T04:15:05.0586195Z 311 +     use core::ptr::read;
+2026-12-05T04:15:05.0586700Z     |
+2026-12-05T04:15:05.0586888Z 
+2026-12-05T04:15:05.0723555Z error[E0425]: cannot find function `read` in this scope
+2026-12-05T04:15:05.0724868Z    --> crates/world-kernel/src/table_escrow.rs:598:48
+2026-12-05T04:15:05.0725911Z     |
+2026-12-05T04:15:05.0727150Z 598 |             let r=tick(&mut w,&mut replay,Some(read("/sys/resource-status")));
+2026-12-05T04:15:05.0728931Z     |                                                ^^^^ not found in this scope
+2026-12-05T04:15:05.0729955Z     |
+2026-12-05T04:15:05.0730766Z help: consider importing one of these functions
+2026-12-05T04:15:05.0731689Z     |
+2026-12-05T04:15:05.0732712Z 311 +     use std::fs::read;
+2026-12-05T04:15:05.0733530Z     |
+2026-12-05T04:15:05.0734467Z 311 +     use std::ptr::read;
+2026-12-05T04:15:05.0735393Z     |
+2026-12-05T04:15:05.0736340Z 311 +     use core::ptr::read;
+2026-12-05T04:15:05.0737241Z     |
+2026-12-05T04:15:05.0737930Z 
+Both native tests did not run.
