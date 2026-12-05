@@ -1,4 +1,4 @@
-name: S29 B36g Resource History Balance
+name: S29 B36g Resource History Balance Checked Prefix
 on:
   push:
     branches: [main]
