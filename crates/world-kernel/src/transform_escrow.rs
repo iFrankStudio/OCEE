@@ -7421,6 +7421,9 @@ mod autonomous_pilot{
         let blocks=&mut root.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
         let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let header=blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        header.terminator=Terminator::RepeatBounded{limit:2,body:"future_offer".into(),body_args:vec![18,84,101,95,90],
+            done:"fulfill_done".into(),done_args:vec![]};
         let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
         // Register 90 is carried by the original production path; entry
         // sets it to 0. Optional third task sets it to 1.
@@ -7449,7 +7452,7 @@ mod autonomous_pilot{
             blocks.push(Block{id:"fulfill_continue".into(),params:vec![],
                 instructions:vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b"")),
                     i(95,Op::ConstU32(0)),i(90,Op::ConstU32(1))],
-                terminator:Terminator::Jump{target:"future_offer".into(),args:vec![18,84,101,95,90]}});
+                terminator:Terminator::Jump{target:"future_header".into(),args:vec![18,84,101,95,90]}});
         }
         root.validate().expect("resource fulfillment root");root
     }
