@@ -1,5 +1,9 @@
-name: S29 B37l Phase Controls
+name: S29 B37m Combined and Compact
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-resource-fulfillment.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,4 +15,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_phase_controls_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_expiry_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_combined_compact_native -- --show-output
