@@ -7197,6 +7197,36 @@ mod autonomous_pilot{
         root.validate().expect("phase conditioned resource root");root
     }
 
+    // B36g: under the finite non-replenishing quota-first contract,
+    // positive temporary quota implies no earned A has ever been spent.
+    // Thus earned=min(total, cumulative_credit), quota=total-earned.
+    // No tick, expiry constant or additional world observation is needed.
+    fn resource_history_balance_root()->Program{
+        let mut root=resource_history_consumer_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let u=|id|Param{id,ty:Type::U32};
+        let report=blocks.iter_mut().find(|b|b.id=="resource_infer_report").unwrap();
+        report.instructions.truncate(7); // extract a_available from the real response
+        assert_eq!(report.instructions.last().unwrap().id,15);
+        report.instructions.extend([i(16,Op::Sub(15,91)),i(17,Op::ConstU32(0x80000000)),
+            i(19,Op::And(16,17)),i(20,Op::ConstU32(0)),i(21,Op::EqU32(19,20))]);
+        report.terminator=Terminator::Branch{condition:21,if_true:"balance_pack".into(),true_args:vec![91,16],
+            if_false:"balance_pack".into(),false_args:vec![15,20]};
+        blocks.push(Block{id:"balance_pack".into(),params:vec![u(91),u(26)],
+            instructions:vec![i(17,Op::PackU16Le(91)),i(19,Op::PackU16Le(26)),i(18,Op::Concat(17,19))],
+            terminator:Terminator::Jump{target:"done".into(),args:vec![18]}});
+        assert!(blocks.iter().all(|b|!matches!(&b.terminator,Terminator::Yield{call:WorldCall::Observe,..})));
+        assert!(blocks.iter().filter(|b|b.id.starts_with("resource_infer_")||b.id=="balance_pack")
+            .flat_map(|b|b.instructions.iter()).all(|i|!matches!(&i.op,Op::ConstU32(128))));
+        root.validate().expect("phase-free resource root");root
+    }
+
+    #[test]
+    fn s29_resource_history_balance_native(){
+        for crossing in [false,true]{resource_history_matrix(crossing,true,true);}
+    }
+
     #[test]
     fn s29_resource_history_phase_native(){
         for crossing in [false,true]{resource_history_handoff_matrix(crossing,true);}
@@ -7209,7 +7239,11 @@ mod autonomous_pilot{
     fn s29_resource_history_expiry_native(){resource_history_handoff_matrix(true,false);}
 
     fn resource_history_handoff_matrix(crossing:bool,phase_aware:bool){
-        let writer=resource_history_writer_root();let consumer=if phase_aware{resource_history_phase_root()}else{resource_history_consumer_root()};
+        resource_history_matrix(crossing,phase_aware,false);
+    }
+
+    fn resource_history_matrix(crossing:bool,phase_aware:bool,balance_only:bool){
+        let writer=resource_history_writer_root();let consumer=if balance_only{resource_history_balance_root()}else if phase_aware{resource_history_phase_root()}else{resource_history_consumer_root()};
         let wh=writer.content_hash().unwrap();let ch=consumer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7287,7 +7321,7 @@ mod autonomous_pilot{
                                 if isolate{assert_eq!(r.code,Code::NotFound);}else{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,vec![prior as u8]);}
                             },
                             Some(Action::Observe{..})=>{
-                                assert!(phase_aware&&!isolate);assert_eq!(paid,2);assert!(observed.is_none());
+                                assert!(phase_aware&&!balance_only&&!isolate);assert_eq!(paid,2);assert!(observed.is_none());
                                 assert_eq!(r.code,Code::Ok);assert_eq!(r.gas_charged,1);
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value[0].as_u64(),Some(w.state.step-1));
@@ -7358,7 +7392,7 @@ mod autonomous_pilot{
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
                 assert_eq!(startup+credit,fees+expired+final_a);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} phase_aware={phase_aware} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
+                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={final_a} crossing={crossing} phase_aware={phase_aware} balance_only={balance_only} fault_fee={fault_fee:?} writer={wh} consumer={ch} replay=true");
             }
         }
     }
