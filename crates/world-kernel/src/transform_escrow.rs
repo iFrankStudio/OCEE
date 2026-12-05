@@ -6993,12 +6993,29 @@ mod autonomous_pilot{
     #[test]
     fn s29_turnover_abandon_native(){turnover_policy_matrix(true);}
 
-    fn turnover_policy_matrix(adaptive:bool){
-        let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
-        let roots=[turnover_fixed_root(false),turnover_fixed_root(true),turnover_abandon_root()];
+    fn turnover_policy_matrix(adaptive:bool){turnover_policy_lifetime_matrix(adaptive,12);}
+
+    #[test]
+    fn s29_turnover_lifetime_native(){turnover_policy_lifetime_matrix(true,24);}
+
+    fn turnover_policy_lifetime_matrix(adaptive:bool,n:usize){
+        assert!(matches!(n,12|24));
+        let base_tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
+        let tags=base_tags.into_iter().cycle().take(n).collect::<Vec<_>>();
+        let endowment=1000+300*(n as u64-1);
+        let mut roots=[turnover_fixed_root(false),turnover_fixed_root(true),turnover_abandon_root()];
+        if n!=12{
+            for root in &mut roots{
+                let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+                if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=n as u32;}else{panic!("lifetime header");}
+                root.validate().unwrap();
+            }
+        }
         let hashes=roots.each_ref().map(|p|p.content_hash().unwrap());
         let mut signs=[None,None];
         for (case,&per_version) in (if adaptive{&[12usize,2,4][..]}else{&[12usize,2][..]}).iter().enumerate(){
+            // Keep the exact original 12-task version tape, then hold its last version.
+            let version_index=|slot:usize|slot.min(11)/per_version;
             let sources=(0..12/per_version).map(|g|TableSource{version:7+g as u64,
                 bytes:(0..64u8).flat_map(|j|{
                     let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7006,13 +7023,13 @@ mod autonomous_pilot{
                 }).collect::<Vec<_>>()}).collect::<Vec<_>>();
             for pair in sources.windows(2){assert_ne!(pair[0].bytes,pair[1].bytes);}
             let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
-                nonce:[(j+1) as u8;16],tag,version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
+                nonce:[(j+1) as u8;16],tag,version:7+version_index(j) as u64,price:if j==0{1000}else{300}
             }).collect::<Vec<_>>();
             let mut complete=[None,None,None];
             for mode in 0..if adaptive{3}else{2}{
                 let root=&roots[mode];let hash=&hashes[mode];
                 let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
-                    sources.clone(),demands.clone(),4300,8).unwrap();
+                    sources.clone(),demands.clone(),endowment,8).unwrap();
                 w.tick(None);
                 for (key,bytes) in [(format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
                     assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
@@ -7028,14 +7045,14 @@ mod autonomous_pilot{
                     let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
                     let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
                     assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(earned));
-                    assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,4300-credit);
+                    assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,quota+earned);
                     assert_eq!(12000+credit,setup+fees+expired+quota+earned);
                     if r.code==Code::Gas{gas_stop=true;assert_eq!(r.a_credited,0);break;}
                     assert_eq!(r.code,Code::Ok);
                     match &w.audit.last().unwrap().action{
                         Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{
-                            assert_eq!(r.payload,sources[paid/per_version].bytes);source_at.push(paid);
+                            assert_eq!(r.payload,sources[version_index(paid)].bytes);source_at.push(paid);
                         },
                         Some(Action::Read{key,..}) if key=="/sys/public-compose-version"=>{
                             assert_eq!(r.payload,demands[paid].version.to_le_bytes());version_at.push(paid);
@@ -7043,7 +7060,7 @@ mod autonomous_pilot{
                         Some(Action::Read{key,..})=>{assert_eq!(key,OFFER);assert_eq!(r.a_credited,0);},
                         Some(Action::Write{key,bytes,expected_version,..})=>{
                             let d=&demands[paid];let mut expected=d.nonce.to_vec();
-                            expected.extend(&sources[paid/per_version].bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                            expected.extend(&sources[version_index(paid)].bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
                             assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,d.price);
                             assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
                             paid+=1;prefix.push(setup+fees);
@@ -7054,30 +7071,30 @@ mod autonomous_pilot{
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                 }
                 let finished=w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished);
-                let full=!gas_stop&&finished&&paid==12;
-                if !gas_stop&&finished{assert_eq!(paid,12);}
+                let full=!gas_stop&&finished&&paid==n;
+                if !gas_stop&&finished{assert_eq!(paid,n);}
                 if full{
-                    assert_eq!(credit,4300);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
+                    assert_eq!(credit,endowment);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                     assert_eq!(source_at,match mode{
-                        0=>(0..12).collect::<Vec<_>>(),1=>(0..12).step_by(per_version).collect::<Vec<_>>(),
-                        2=>std::iter::once(0).chain(per_version..12).collect::<Vec<_>>(),_=>unreachable!()
+                        0=>(0..n).collect::<Vec<_>>(),1=>(0..12).step_by(per_version).collect::<Vec<_>>(),
+                        2=>std::iter::once(0).chain(if per_version==12{n}else{per_version}..n).collect::<Vec<_>>(),_=>unreachable!()
                     });
-                    assert_eq!(version_at,match mode{0=>vec![],1=>(0..12).collect::<Vec<_>>(),2=>(0..12.min(per_version+1)).collect::<Vec<_>>(),_=>unreachable!()});
+                    assert_eq!(version_at,match mode{0=>vec![],1=>(0..n).collect::<Vec<_>>(),2=>(0..if per_version==12{n}else{per_version+1}).collect::<Vec<_>>(),_=>unreachable!()});
                     complete[mode]=Some((setup+fees,earned));
                 }
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_NO_LEARNING_TURNOVER per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true",setup+fees);
+                println!("S29_NO_LEARNING_TURNOVER per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true n={n} final_step={}",setup+fees,w.state.step);
             }
             if let [Some((direct,d_earned)),Some((cache,c_earned)),abandon]=complete{
                 let delta=direct as i64-cache as i64;if case<2{signs[case]=Some(delta.signum());}
                 if let Some((changed,changed_earned))=abandon{
-                    println!("S29_TURNOVER_ABANDON_PAIR per_version={per_version} direct_A={direct} cache_A={cache} abandon_A={changed} vs_direct_A={} vs_cache_A={} vs_best_A={} earned_vs_best_A={}",direct as i64-changed as i64,cache as i64-changed as i64,direct.min(cache) as i64-changed as i64,changed_earned as i64-d_earned.max(c_earned) as i64);
+                    println!("S29_TURNOVER_ABANDON_PAIR per_version={per_version} direct_A={direct} cache_A={cache} abandon_A={changed} vs_direct_A={} vs_cache_A={} vs_best_A={} earned_vs_best_A={} n={n}",direct as i64-changed as i64,cache as i64-changed as i64,direct.min(cache) as i64-changed as i64,changed_earned as i64-d_earned.max(c_earned) as i64);
                 }
-                println!("S29_NO_LEARNING_TURNOVER_PAIR per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={}",c_earned as i64-d_earned as i64);
+                println!("S29_NO_LEARNING_TURNOVER_PAIR per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={} n={n}",c_earned as i64-d_earned as i64);
             }
         }
         let reversal=matches!(signs,[Some(a),Some(b)] if a*b<0);
-        println!("S29_NO_LEARNING_TURNOVER_SUMMARY signs={signs:?} strict_reversal={reversal}");
+        println!("S29_NO_LEARNING_TURNOVER_SUMMARY signs={signs:?} strict_reversal={reversal} n={n}");
     }
 
     #[test]
