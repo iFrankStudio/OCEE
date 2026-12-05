@@ -1,0 +1,7 @@
+B36a native evidence — cf296b2297cfbf353462385ceda04ce60ca3159d
+https://github.com/iFrankStudio/OCEE/actions/runs/47477686931/job/145540933828
+S29_RESOURCE_OBSERVATION_ALIAS startup_A=120 payment_A=100 first={"a_available":213,"capacity":262144,"used":45} expired_A=113 second={"a_available":98,"capacity":262144,"used":45} final_A=98 replay=true
+S29_RESOURCE_OBSERVATION_ALIAS startup_A=20 payment_A=200 first={"a_available":213,"capacity":262144,"used":45} expired_A=13 second={"a_available":198,"capacity":262144,"used":45} final_A=198 replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 158 filtered out; finished in 0.13s
+S29_TABLE_CARRY credit_A=200 expired_startup_A=14 earned_A=189 payer_A=100 no_refill=true deadline=true replay=true
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 158 filtered out; finished in 0.28s
