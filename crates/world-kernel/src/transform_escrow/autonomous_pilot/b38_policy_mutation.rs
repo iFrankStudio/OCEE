@@ -83,11 +83,65 @@
         root.validate().expect("B38a.2 runtime-generated policy revision");root
     }
 
+    // B38a.3: identical graph structure across causal arms, with only
+    // experiment gates changed. Missing feedback is not a fabricated zero.
+    fn b38_causal_revision_root(mode:u8)->Program{
+        assert!(mode<=2);
+        let mut root=b38_revision_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),
+            true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let end=blocks.iter_mut().find(|b|b.id=="b38_end_read").unwrap();
+        let mut actual=end.clone();actual.id="b38_end_read_actual".into();
+        end.instructions=vec![i(10,Op::ConstBool(mode!=2))];
+        end.terminator=Terminator::Branch{condition:10,if_true:"b38_end_read_actual".into(),
+            true_args:vec![95,91],if_false:"b38_no_evidence".into(),false_args:vec![]};
+        let report=blocks.iter_mut().find(|b|b.id=="b38_report").unwrap();
+        report.instructions.push(i(18,Op::ConstBool(mode!=1)));
+        report.terminator=Terminator::Branch{condition:18,if_true:"b38_edit_enabled".into(),
+            true_args:vec![16,96],if_false:"b38_use_registry".into(),false_args:vec![16]};
+        let done=blocks.iter_mut().find(|b|b.id=="b38_revision_done").unwrap();
+        done.terminator=Terminator::Jump{target:"b38_use_registry".into(),args:vec![16]};
+        blocks.extend([actual,
+            Block{id:"b38_no_evidence".into(),params:vec![],instructions:vec![i(16,literal(b""))],
+                terminator:Terminator::Jump{target:"b38_use_registry".into(),args:vec![16]}},
+            Block{id:"b38_edit_enabled".into(),params:vec![b(16),u(96)],
+                instructions:vec![i(10,literal(B38_POLICY_REG.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"b38_registry".into(),next_args:vec![16,96]}},
+            Block{id:"b38_use_registry".into(),params:vec![b(16)],
+                instructions:vec![i(10,literal(B38_POLICY_REG.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"b38_use_status".into(),next_args:vec![16]}},
+            Block{id:"b38_use_status".into(),params:vec![b(16),b(2)],
+                instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                terminator:guard(12,"b38_use_exec",vec![16,2])},
+            Block{id:"b38_use_exec".into(),params:vec![b(16),b(2)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::Len(2)),i(12,Op::Sub(11,10)),i(80,Op::Slice(2,10,12)),
+                i(17,literal(b"{\"q\":64}"))],
+                terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![80,17],next:"b38_use_reply".into(),next_args:vec![16]}},
+            Block{id:"b38_use_reply".into(),params:vec![b(16),b(2)],instructions:vec![
+                i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:guard(13,"b38_use_return",vec![16,2])},
+            Block{id:"b38_use_return".into(),params:vec![b(16),b(2)],instructions:vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,Op::Concat(16,11))],
+                terminator:Terminator::Return{value:12}}
+        ]);
+        root.validate().expect("B38a.3 feedback causal graph");root
+    }
+
     #[test]
-    fn s29_b38_paid_policy_revision_native(){
+    fn s29_b38_paid_policy_revision_native(){b38_revision_matrix(None);}
+
+    #[test]
+    fn s29_b38_feedback_causal_native(){
+        for mode in [0,1,2]{b38_revision_matrix(Some(mode));}
+    }
+
+    fn b38_revision_matrix(mode:Option<u8>){
         let old=b38_initial_policy();let old_hash=old.content_hash().unwrap();
         let old_key=format!("/self/versions/{old_hash}");
-        let root=b38_revision_root();let hash=root.content_hash().unwrap();
+        let root=mode.map_or_else(b38_revision_root,b38_causal_revision_root);let hash=root.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
@@ -101,6 +155,7 @@
             let mut fees=0u64;let mut credit=0u64;let mut stop=None;let mut paid=0;
             let mut obs=vec![];let mut registry_read=false;let mut old_read=false;
             let mut candidate=None::<String>;let mut verified=false;let mut adopted=false;
+            let mut used_registry=false;let mut used_decision=None;
             for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_POLICY_REG.into(),old_hash.as_bytes().to_vec()),
                 (format!("/self/versions/{hash}"),root.canonical_bytes()),("/self/active".into(),hash.as_bytes().to_vec())]{
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
@@ -123,7 +178,13 @@
                         assert_eq!(paid,obs.len());obs.push((w.state.step-1,balance,fees));
                     },
                     Some(Action::Read{key,..}) if key==B38_POLICY_REG=>{
-                        assert_eq!(obs.len(),2);assert!(!registry_read);assert_eq!(r.payload,old_hash.as_bytes());registry_read=true;
+                        if mode.is_some()&&(adopted||matches!(mode,Some(1|2))){
+                            assert!(!used_registry);
+                            assert_eq!(r.payload,if adopted{candidate.as_ref().unwrap().as_bytes()}else{old_hash.as_bytes()});
+                            used_registry=true;
+                        }else{
+                            assert_eq!(obs.len(),2);assert!(!registry_read);assert_eq!(r.payload,old_hash.as_bytes());registry_read=true;
+                        }
                     },
                     Some(Action::Read{key,..}) if key==&old_key=>{
                         assert!(registry_read&&!old_read);assert_eq!(r.payload,old.canonical_bytes());old_read=true;
@@ -139,9 +200,18 @@
                         candidate=Some(ch);
                     },
                     Some(Action::Exec{program_hash,input,..})=>{
-                        assert!(!verified);assert_eq!(Some(program_hash),candidate.as_ref());assert_eq!(input,b"{\"q\":64}");
-                        let threshold=(obs[1].2-obs[0].2).saturating_sub(price);
-                        assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bool(64>=threshold));verified=true;
+                        assert_eq!(input,b"{\"q\":64}");
+                        if used_registry{
+                            assert!(used_decision.is_none());
+                            assert_eq!(program_hash,if adopted{candidate.as_ref().unwrap()}else{&old_hash});
+                            let threshold=if adopted{(obs[1].2-obs[0].2).saturating_sub(price)}else{256};
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bool(64>=threshold));
+                            used_decision=Some(64>=threshold);
+                        }else{
+                            assert!(!verified);assert_eq!(Some(program_hash),candidate.as_ref());
+                            let threshold=(obs[1].2-obs[0].2).saturating_sub(price);
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bool(64>=threshold));verified=true;
+                        }
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key==B38_POLICY_REG=>{
                         assert!(verified&&!adopted);assert_eq!(*expected_version,Some(0));assert_eq!(bytes,candidate.as_ref().unwrap().as_bytes());
@@ -167,7 +237,22 @@
                 assert_eq!(d,w.audit.iter().filter(|a|a.step>s0&&a.step<=s1).map(|a|a.result.gas_charged+a.result.vm_gas_charged).sum::<u64>());
                 measured=Some((d,d.saturating_sub(price)));
             }
-            if adopted&&stop.is_none(){
+            if matches!(mode,Some(1|2)){assert!(candidate.is_none()&&!verified&&!adopted&&!old_read&&!registry_read);}
+            if mode==Some(2){assert!(obs.len()<=1);assert!(measured.is_none());}
+            if mode.is_some()&&stop.is_none(){
+                let Some(Value::Bytes(raw))=&w.state.organisms[&ORGANISM_ID].last_return else{panic!("causal return type")};
+                if let Some(decision)=used_decision{
+                    assert!(used_registry);assert_eq!(paid,1);
+                    let mut expected=vec![];
+                    if let Some((d,t))=measured{
+                        for n in [obs[0].1,obs[1].1,price,d,t]{expected.extend((n as u16).to_le_bytes());}
+                    }
+                    expected.extend(serde_json::to_vec(&Value::Bool(decision)).unwrap());
+                    assert_eq!(raw,&expected);
+                    assert_eq!(adopted,mode==Some(0));
+                }else{assert!(raw.is_empty());}
+            }
+            if mode.is_none()&&adopted&&stop.is_none(){
                 let (d,t)=measured.unwrap();
                 let Some(Value::Bytes(raw))=&w.state.organisms[&ORGANISM_ID].last_return else{panic!("revision report type")};
                 assert_eq!(raw.chunks_exact(2).map(|x|u16::from_le_bytes([x[0],x[1]]) as u64).collect::<Vec<_>>(),
@@ -182,6 +267,9 @@
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
             assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            if let Some(mode)=mode{
+                println!("B38_CAUSAL mode={mode} price_A={price} observations={} measured={measured:?} candidate={candidate:?} verified={verified} adopted={adopted} registry_used={used_registry} decision={used_decision:?} root={hash} fees_A={fees} setup_A={setup} final_A={final_a} stop={stop:?} replay=true",obs.len());
+            }
             println!("B38_POLICY_REVISION price_A={price} root={hash} old={old_hash} measured={measured:?} candidate={candidate:?} verified={verified} adopted={adopted} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
         }
     }

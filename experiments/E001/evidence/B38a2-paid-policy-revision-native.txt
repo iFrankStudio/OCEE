@@ -1,0 +1,16 @@
+source_sha=3ecf5a3fb8b59ca9c5d1586d6d638644c4d42e3f
+run_id=47536286125
+job_id=145724358031
+conclusion=success
+2026-12-05T15:27:44.2997539Z B38_CALIBRATION_INTERVAL price_A=100 first_step=4 last_step=8 B0=11464 B1=11355 D_A=209 threshold_A=109 audit_A=209 return=[11464, 11355, 100, 209, 109]
+2026-12-05T15:27:44.2998912Z B38_CALIBRATION_RESULT price_A=100 root=d507ccc32f49741b1f9b20638f3760cf04ac11b5fd9f567ed02b40a51b34be80 initial_policy=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 setup_A=530 paid=1 credit_A=100 fees_A=782 expired_A=11218 final_A=100 report=Some((209, 109)) stop=None replay=true
+2026-12-05T15:27:44.3000476Z B38_CALIBRATION_INTERVAL price_A=400 first_step=4 last_step=8 B0=11464 B1=11655 D_A=209 threshold_A=0 audit_A=209 return=[11464, 11655, 400, 209, 0]
+2026-12-05T15:27:44.3002963Z B38_CALIBRATION_RESULT price_A=400 root=d507ccc32f49741b1f9b20638f3760cf04ac11b5fd9f567ed02b40a51b34be80 initial_policy=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 setup_A=530 paid=1 credit_A=400 fees_A=782 expired_A=11218 final_A=400 report=Some((209, 0)) stop=None replay=true
+2026-12-05T15:27:44.3004966Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 1.36s
+2026-12-05T15:27:44.3013871Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:27:44.3027154Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+2026-12-05T15:27:46.8061925Z B38_POLICY_REVISION price_A=100 root=ab45e2cf983806843c5670510f033a07aca1825af015fc203eef7374e3f74f1b old=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 measured=Some((209, 109)) candidate=Some("1595c342707426eba59a874998f2a7b9cdc36d84af2c11beb884603a62ed6974") verified=true adopted=true paid=1 setup_A=986 fees_A=1696 expired_A=10304 final_A=100 stop=None replay=true
+2026-12-05T15:27:46.8064655Z B38_POLICY_REVISION price_A=400 root=ab45e2cf983806843c5670510f033a07aca1825af015fc203eef7374e3f74f1b old=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 measured=Some((209, 0)) candidate=Some("ed48ee59664fa6ba2efe8acc3e415e3d362b6013ff07d1e13e74f8634851307f") verified=true adopted=true paid=1 setup_A=986 fees_A=1696 expired_A=10304 final_A=400 stop=None replay=true
+2026-12-05T15:27:46.8066488Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 183 filtered out; finished in 2.46s
+2026-12-05T15:27:46.8076503Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:27:46.8088076Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s

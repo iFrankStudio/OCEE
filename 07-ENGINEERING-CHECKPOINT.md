@@ -1962,3 +1962,7 @@
 ### 2026-12-05 — B38a.1 验收及 B38a.2 候选实际生成（冻结与实现）
 - [CI #47535660465](https://github.com/iFrankStudio/OCEE/actions/runs/47535660465/job/145722358264) @27c4460：B38a.1原生1/1 (1.35s)，两轨迹精确复演，B37p回归1/1 (20.68s)。[证据](./experiments/E001/evidence/B38a1-paid-calibration-native.txt)。step4→8，B0=11464，B1=11355/11655A，真实支付100/400A，D=209A与独立审计完全相符，VM返回109/0阈值；安装530A、全费782A、失效11218A、最终100/400A。旧工具同hash，尚未改写。
 - [B38a.2协议](./experiments/E001/DEV-B38-POLICY-REVISION.md)：以同校准根的报告尾部扩展实际读取、VM十进制编码及RewriteOp、内容寻址写入、真实EXEC(q=64)验证及CAS工具登记；两价格不变，候选阈值由实测产生。单点核验、不含未来履约及完整消融，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-05 — B38a.2 验收及 B38a.3 反馈消融（冻结与实现）
+- [CI #47536286125](https://github.com/iFrankStudio/OCEE/actions/runs/47536286125/job/145724358031) @3ecf5a3：a.2原生1/1 (2.46s)，2轨迹精确复演，a.1回归1/1 (1.36s)。[证据](./experiments/E001/evidence/B38a2-paid-policy-revision-native.txt)。同根ab45e2c，D=209A；100/400支付真实生成1595c34/ed48ee5（109/0），验证及CAS均成功，安装986A，全费1696A，失效10304A，最终100/400A。较a.1多914A，尚无后续生产收益。真实反馈后执行工具改写成立，尚缺因果消融与实际登记后执行。
+- [B38a.3](./experiments/E001/DEV-B38-POLICY-REVISION.md)：完整、禁改写、缺末次观测三臂×两价格，保留旧根/历史测试。三臂均通过真实登记读后EXEC(q=64)，缺证据不伪造值，不新增世界能力。全成本及失败均保留；待原生。仍非后续实际履约或开放演化，G0 GO/G1,G2 NO-GO。
