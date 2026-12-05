@@ -1,0 +1,20 @@
+B36g first failure — c4defba1b150ef869e905cb2218f20a264224ff5
+https://github.com/iFrankStudio/OCEE/actions/runs/47496796512/job/145601641642
+2026-12-05T08:00:11.4122918Z 
+2026-12-05T08:00:11.4123682Z thread 'transform_escrow::autonomous_pilot::s29_resource_history_balance_native' (2923) panicked at crates/world-kernel/src/transform_escrow.rs:7211:9:
+2026-12-05T08:00:11.4124785Z assertion `left == right` failed
+2026-12-05T08:00:11.4125280Z   left: 16
+2026-12-05T08:00:11.4125703Z  right: 15
+2026-12-05T08:00:11.4126117Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-05T08:00:11.4123682Z thread 'transform_escrow::autonomous_pilot::s29_resource_history_balance_native' (2923) panicked at crates/world-kernel/src/transform_escrow.rs:7211:9:
+2026-12-05T08:00:11.4124785Z assertion `left == right` failed
+2026-12-05T08:00:11.4125280Z   left: 16
+2026-12-05T08:00:11.4125703Z  right: 15
+2026-12-05T08:00:11.4126117Z note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+2026-12-05T08:00:11.4126436Z 
+2026-12-05T08:00:11.4128002Z 
+2026-12-05T08:00:11.4128277Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 164 filtered out; finished in 0.01s
+2026-12-05T08:00:11.4128725Z 
+2026-12-05T08:00:11.4129147Z error: test failed, to rerun pass `-p ocee-world-kernel --lib`
+2026-12-05T08:00:11.4170917Z ##[error]Process completed with exit code 101.
+2026-12-05T08:00:11.4569367Z Post job cleanup.
