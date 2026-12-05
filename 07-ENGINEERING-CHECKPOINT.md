@@ -1822,3 +1822,8 @@
 
 ### 2026-12-05 — B36a 首轮编译失败与最小修复
 - [CI #47477602088](https://github.com/iFrankStudio/OCEE/actions/runs/47477602088/job/145540675500) @90ebd1a：E0425，两处read辅助函数不在测试作用域，两个原生测试均未运行。[失败证据](./experiments/E001/evidence/B36a-resource-observation-alias-first-failure.txt)。修复33e3ace仅改为显式普通Action::Read，未更改冻结条件、计费或断言；cf296b2重新触发CI。尚无B36a原生结论，G0 GO/G1,G2 NO-GO。
+
+
+### 2026-12-05 — B36a 验收与 B36b 已有反馈推断
+- [B36a CI #47477686931](https://github.com/iFrankStudio/OCEE/actions/runs/47477686931/job/145540933828) @cf296b2，原生1/1 (0.13s)，两轨迹精确复演，旧carrying契约1/1 (0.28s)。[证据](./experiments/E001/evidence/B36a-resource-observation-alias-native.txt)。两臂第一次完整JSON均为a_available213/capacity262144/used45，分别含113+100、13+200A；到期后付费读98/198A。单次传感器混叠成立，不代表完整历史混叠。
+- B36b：先不新增资源传感器。复用已验收固定直读生产图，唯一新尾部在真实正确任务支付后消费已有Write JSON中的a_credited，再用普通付费ReadBinary读取resource-status；以a_available−真实credit计算当前短期额度，返回持久收入/短期额度各u16LE（仅本夹具数值范围）。同一冻结活动根、单一64行真实源与真实单任务，初始额度12000/11900A、预承诺支付1000/1100A，均在128前完成；相同长度价格避免反馈表示成本差。实际费用必须全由尚未耗尽的启动额度承担，观察者独立核验真实支付、完整相同传感器字节、VM报告对应读取时刻的真实组成、尾部费用、空tick越过128后实际余额与付费读、账本及复演。无额外赠资、无宿主传入正确答案或未来信息，不改世界规则；同一根在受控单笔、已知前期条件下推断，不代表任意历史/重启/到期识别，非策略学习。若费用或观察不等则保留失败，不调整预算追求一致。待原生，G0 GO/G1,G2 NO-GO。
