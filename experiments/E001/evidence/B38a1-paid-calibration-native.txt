@@ -1,0 +1,18 @@
+source_sha=27c4460ef61a32acaa3ff4de222a11065202c1ed
+run_id=47535660465
+job_id=145722358264
+conclusion=success
+2026-12-05T15:21:18.0695959Z B38_CALIBRATION_INTERVAL price_A=100 first_step=4 last_step=8 B0=11464 B1=11355 D_A=209 threshold_A=109 audit_A=209 return=[11464, 11355, 100, 209, 109]
+2026-12-05T15:21:18.0697967Z B38_CALIBRATION_RESULT price_A=100 root=d507ccc32f49741b1f9b20638f3760cf04ac11b5fd9f567ed02b40a51b34be80 initial_policy=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 setup_A=530 paid=1 credit_A=100 fees_A=782 expired_A=11218 final_A=100 report=Some((209, 109)) stop=None replay=true
+2026-12-05T15:21:18.0699858Z B38_CALIBRATION_INTERVAL price_A=400 first_step=4 last_step=8 B0=11464 B1=11655 D_A=209 threshold_A=0 audit_A=209 return=[11464, 11655, 400, 209, 0]
+2026-12-05T15:21:18.0701454Z B38_CALIBRATION_RESULT price_A=400 root=d507ccc32f49741b1f9b20638f3760cf04ac11b5fd9f567ed02b40a51b34be80 initial_policy=a24f3533d2ba8634279fe57bd328f88b92ec9a20780d896cd2fefda74235a054 setup_A=530 paid=1 credit_A=400 fees_A=782 expired_A=11218 final_A=400 report=Some((209, 0)) stop=None replay=true
+2026-12-05T15:21:18.0703013Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 182 filtered out; finished in 1.35s
+2026-12-05T15:21:18.0712003Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:21:18.0724701Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+2026-12-05T15:21:38.9079572Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1849 modes=[14, 7, 8, 1, 2, 5, 6] results=[(2, 914, 1991, true), (5, 1487, 1713, true), (2, 907, 1993, true), (5, 1253, 1788, true), (2, 710, 2031, true), (3, 891, 1950, true), (4, 1072, 1869, true)]
+2026-12-05T15:21:38.9113276Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2, 5, 6] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true), (3, 891, 1300, true), (4, 1072, 1400, true)]
+2026-12-05T15:21:38.9137889Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1849 modes=[14, 7, 8, 1, 2, 5, 6] results=[(2, 914, 1991, true), (5, 1487, 1713, true), (2, 907, 1993, true), (5, 1253, 1788, true), (2, 710, 2031, true), (3, 891, 1950, true), (4, 1072, 1869, true)]
+2026-12-05T15:21:38.9161182Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2, 5, 6] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true), (3, 891, 1300, true), (4, 1072, 1400, true)]
+2026-12-05T15:21:38.9162706Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 182 filtered out; finished in 20.68s
+2026-12-05T15:21:38.9165385Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:21:38.9166272Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s

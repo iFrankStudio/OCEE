@@ -1,4 +1,4 @@
-name: S29 B38a Paid Calibration
+name: S29 B38a2 Feedback Policy Mutation
 on:
   push:
     branches: [main]
@@ -15,4 +15,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_b38_paid_calibration_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_expiry_observation_alias_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b38_paid_policy_revision_native -- --show-output
