@@ -7471,7 +7471,46 @@ mod autonomous_pilot{
     // B37e: single active graph; register 95 carries actual credited income
     // across the first two direct-production iterations, 90 counts payments.
     fn single_resource_fulfillment_root(mode:u8,optional:usize)->Program{
-        assert!(mode<=10);assert!(matches!(optional,1|3));assert!(mode<=4||optional==3);
+        assert!(mode<=11);assert!(matches!(optional,1|3));assert!(mode<=4||optional==3);
+        if mode==11{
+            let mut root=single_resource_fulfillment_root(1,optional);
+            let blocks=&mut root.functions[0].blocks;
+            let i=|id,op|Instruction{id,op};
+            let u=|id|Param{id,ty:Type::U32};
+            let b=|id|Param{id,ty:Type::Bytes};
+            let entry=blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+            entry.instructions=vec![i(10,literal(b"/sys/resource-status"))];
+            entry.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"early_status".into(),next_args:vec![]};
+            let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+            if let Terminator::Branch{if_false,false_args,..}=&mut paid.terminator{
+                *if_false="early_paid".into();*false_args=vec![18,84,101,95,91];
+            }else{panic!("early paid branch");}
+            blocks.extend([
+                Block{id:"early_status".into(),params:vec![b(2)],
+                    instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                    terminator:Terminator::Branch{condition:12,if_true:"early_report".into(),true_args:vec![2],
+                        if_false:"failed".into(),false_args:vec![]}},
+                Block{id:"early_report".into(),params:vec![b(2)],
+                    instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                        i(13,Op::Slice(2,11,12)),i(14,literal(b"a_available")),i(15,Op::JsonFieldU32(13,14)),
+                        i(16,Op::ConstU32(700)),i(17,Op::Sub(15,16)),i(19,Op::ConstU32(0x80000000)),
+                        i(20,Op::And(17,19)),i(21,Op::ConstU32(0)),i(22,Op::EqU32(20,21))],
+                    terminator:Terminator::Branch{condition:22,if_true:"early_init".into(),true_args:vec![11],
+                        if_false:"early_init".into(),false_args:vec![21]}},
+                Block{id:"early_init".into(),params:vec![u(95)],
+                    instructions:vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b"")),i(90,Op::ConstU32(0))],
+                    terminator:Terminator::Jump{target:"future_header".into(),args:vec![18,84,101,95,90]}},
+                Block{id:"early_paid".into(),params:vec![b(18),b(84),b(101),u(95),u(90)],
+                    instructions:vec![i(10,Op::ConstU32(2)),i(11,Op::EqU32(90,10))],
+                    terminator:Terminator::Branch{condition:11,if_true:"early_decide".into(),true_args:vec![18,84,101,95,90],
+                        if_false:"future_header".into(),false_args:vec![18,84,101,95,90]}},
+                Block{id:"early_decide".into(),params:vec![b(18),b(84),b(101),u(95),u(90)],
+                    instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::EqU32(95,10))],
+                    terminator:Terminator::Branch{condition:11,if_true:"future_header".into(),true_args:vec![18,84,101,95,90],
+                        if_false:"done".into(),false_args:vec![18]}}
+            ]);
+            root.validate().expect("early resource control");return root;
+        }
         if matches!(mode,1|2|5|6){
             let mut root=turnover_fixed_root(false);
             let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
@@ -7564,6 +7603,9 @@ mod autonomous_pilot{
     #[test]
     fn s29_resource_fulfillment_cheap_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[7,8,9,10],true,3);}
 
+    #[test]
+    fn s29_resource_fulfillment_early_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[11],true,3);}
+
     fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize){
         assert!(optional==1||single);
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
@@ -7579,7 +7621,7 @@ mod autonomous_pilot{
         if optional==3{demands.extend([TableDemand{nonce:[4;16],tag:5,version:7,price:100},TableDemand{nonce:[5;16],tag:9,version:7,price:100}]);}
             let mut results=vec![];
             for &mode in modes{
-                let observes=matches!(mode,0|3|4|7|8);
+                let observes=matches!(mode,0|3|4|7|8|11);
                 let consumer=if single{single_resource_fulfillment_root(mode,optional)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
@@ -7630,7 +7672,7 @@ mod autonomous_pilot{
                                 assert!(!single&&observes);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
                             },
                             Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
-                                assert!(observes);assert_eq!(paid,2);assert!(observed.is_none());
+                                assert!(observes);assert_eq!(paid,if mode==11{0}else{2});assert!(observed.is_none());
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,balance-quota,fees));
@@ -7649,7 +7691,7 @@ mod autonomous_pilot{
                 if stop.is_none(){
                     let expected=if observes{
                         assert_eq!(history_reads,usize::from(!single));let (q,e,_)=observed.expect("actual decision observation");
-                        2+optional*usize::from(match mode{0=>q>=256,3=>true,4=>false,7=>q+e>=1800,8=>q+e>=2400,_=>unreachable!()})
+                        2+optional*usize::from(match mode{0=>q>=256,3=>true,4=>false,7=>q+e>=1800,8=>q+e>=2400,11=>q+e>=700,_=>unreachable!()})
                     }else{assert_eq!(history_reads,0);assert!(observed.is_none());match mode{1=>2+optional,2=>2,5=>3,6=>4,9=>2+optional*usize::from(second_price+200>=1675),10=>2+optional*usize::from(second_price+200<1675),_=>unreachable!()}};
                     assert_eq!(paid,expected);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
