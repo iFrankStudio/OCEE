@@ -7524,6 +7524,9 @@ mod autonomous_pilot{
     #[test]
     fn s29_resource_fulfillment_single_root_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,1,2,3,4],true);}
 
+    #[test]
+    fn s29_resource_fulfillment_single_scarce_native(){resource_fulfillment_matrix(&[(1700,1000),(750,1950)],&[0,1,2,3,4],true);}
+
     fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool){
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
