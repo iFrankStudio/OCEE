@@ -7006,6 +7006,17 @@ mod autonomous_pilot{
     fn s29_turnover_timing_native(){turnover_policy_tape_matrix(true,24,true);}
 
     fn turnover_policy_tape_matrix(adaptive:bool,n:usize,timing:bool){
+        turnover_policy_phase_matrix(adaptive,n,timing,96);
+    }
+
+    #[test]
+    fn s29_turnover_start_phase_native(){
+        for start_step in [64,112]{
+            turnover_policy_phase_matrix(false,24,true,start_step);
+        }
+    }
+
+    fn turnover_policy_phase_matrix(adaptive:bool,n:usize,timing:bool,start_step:u64){
         assert!(matches!(n,12|24));
         let base_tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
         let tags=base_tags.into_iter().cycle().take(n).collect::<Vec<_>>();
@@ -7051,12 +7062,12 @@ mod autonomous_pilot{
                     assert_eq!(w.tick(Some(Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None})).code,Code::Ok);
                 }
                 let setup=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
-                while w.state.step<96{w.tick(None);}
+                while w.state.step<start_step{w.tick(None);}
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
                 let mut quota=12000-setup;let mut earned=0u64;let mut expired=0u64;let mut fees=0u64;let mut credit=0u64;
-                let mut paid=0usize;let mut source_at=vec![];let mut version_at=vec![];let mut prefix=vec![];let mut gas_stop=false;
+                let mut at_expiry=None;let mut paid=0usize;let mut source_at=vec![];let mut version_at=vec![];let mut prefix=vec![];let mut gas_stop=false;
                 while w.state.step<400{
-                    let k=w.state.step;if k==128{expired=quota;quota=0;}
+                    let k=w.state.step;if k==128{at_expiry=Some((setup+fees,paid,quota));expired=quota;quota=0;}
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     let fee=r.gas_charged+r.vm_gas_charged;fees+=fee;credit+=r.a_credited;
                     let debit=fee.min(quota);quota-=debit;earned=earned.checked_sub(fee-debit).unwrap()+r.a_credited;
@@ -7099,14 +7110,14 @@ mod autonomous_pilot{
                     complete[mode]=Some((setup+fees,earned));
                 }
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_NO_LEARNING_TURNOVER tape={tape} boundaries={boundaries:?} per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true n={n} final_step={}",setup+fees,w.state.step);
+                println!("S29_NO_LEARNING_TURNOVER tape={tape} boundaries={boundaries:?} per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true n={n} final_step={} start_step={start_step} at_expiry={at_expiry:?} remaining_quota_A={quota}",setup+fees,w.state.step);
             }
             if let [Some((direct,d_earned)),Some((cache,c_earned)),abandon]=complete{
                 let delta=direct as i64-cache as i64;if case<2{signs[case]=Some(delta.signum());}
                 if let Some((changed,changed_earned))=abandon{
-                    println!("S29_TURNOVER_ABANDON_PAIR tape={tape} boundaries={boundaries:?} per_version={per_version} direct_A={direct} cache_A={cache} abandon_A={changed} vs_direct_A={} vs_cache_A={} vs_best_A={} earned_vs_best_A={} n={n}",direct as i64-changed as i64,cache as i64-changed as i64,direct.min(cache) as i64-changed as i64,changed_earned as i64-d_earned.max(c_earned) as i64);
+                    println!("S29_TURNOVER_ABANDON_PAIR tape={tape} boundaries={boundaries:?} per_version={per_version} direct_A={direct} cache_A={cache} abandon_A={changed} vs_direct_A={} vs_cache_A={} vs_best_A={} earned_vs_best_A={} n={n} start_step={start_step}",direct as i64-changed as i64,cache as i64-changed as i64,direct.min(cache) as i64-changed as i64,changed_earned as i64-d_earned.max(c_earned) as i64);
                 }
-                println!("S29_NO_LEARNING_TURNOVER_PAIR tape={tape} boundaries={boundaries:?} per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={} n={n}",c_earned as i64-d_earned as i64);
+                println!("S29_NO_LEARNING_TURNOVER_PAIR tape={tape} boundaries={boundaries:?} per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={} n={n} start_step={start_step}",c_earned as i64-d_earned as i64);
             }
         }
         let reversal=matches!(signs,[Some(a),Some(b)] if a*b<0);
