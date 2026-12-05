@@ -1,0 +1,141 @@
+source_sha=4927cbb4cc248b757e290cf533ab990e5f29dcbd
+run_id=47534027623
+job_id=145717339129
+conclusion=success
+B37o regression and B37p native tests passed; 28 new trajectories exactly replayed.
+2026-12-05T15:04:22.6483208Z running 1 test
+2026-12-05T15:04:53.7687306Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=64 resume_at=Some(65)
+2026-12-05T15:04:53.7688334Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7689705Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":1171,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7694757Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7695805Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":1172,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7699610Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7701512Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":1172,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7706343Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7710600Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7714415Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2] results=[(2, 914, 1142, true), (2, 907, 1144, true), (2, 907, 1144, true), (5, 1253, 939, true), (2, 710, 1182, true)]
+2026-12-05T15:04:53.7716062Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7717080Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2121,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7720664Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7721650Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2122,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7726352Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7727849Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2122,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7733162Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7738395Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:04:53.7743969Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1950 modes=[14, 7, 8, 1, 2] results=[(2, 914, 2092, true), (5, 1487, 1814, true), (2, 907, 2094, true), (5, 1253, 1889, true), (2, 710, 2132, true)]
+2026-12-05T15:04:53.7745440Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(65)
+2026-12-05T15:04:53.7746778Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7748175Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7751816Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7752863Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7756522Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7757571Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7761233Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7764856Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7770067Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true)]
+2026-12-05T15:04:53.7771687Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7773286Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2965,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7778549Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7780001Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2971,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7785313Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7786898Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=66 payload={"a_available":2971,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7791599Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7796107Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:04:53.7799825Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1950 modes=[14, 7, 8, 1, 2] results=[(5, 1497, 2450, true), (5, 1487, 2450, true), (5, 1487, 2450, true), (5, 1253, 2450, true), (2, 710, 2150, true)]
+2026-12-05T15:04:53.7800807Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(129)
+2026-12-05T15:04:53.7801537Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7802651Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":1171,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7806412Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7807459Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":1172,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7811089Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7812097Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":1172,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7815796Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7819370Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7823003Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2] results=[(2, 914, 1142, true), (2, 907, 1144, true), (2, 907, 1144, true), (5, 1253, 939, true), (2, 710, 1182, true)]
+2026-12-05T15:04:53.7824174Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7825182Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2121,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7829338Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7830323Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2122,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7833920Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7834932Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2122,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7838743Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7842141Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:04:53.7845748Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1950 modes=[14, 7, 8, 1, 2] results=[(2, 914, 2092, true), (5, 1487, 1814, true), (2, 907, 2094, true), (5, 1253, 1889, true), (2, 710, 2132, true)]
+2026-12-05T15:04:53.7846852Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=256 resume_at=Some(129)
+2026-12-05T15:04:53.7847585Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7848573Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7852237Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7853243Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7856917Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7857974Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7861554Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7864937Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7868701Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true)]
+2026-12-05T15:04:53.7869896Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7870904Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2965,"capacity":262144,"used":7959}
+2026-12-05T15:04:53.7874579Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7875625Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2971,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7879288Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7880276Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1950 step=130 payload={"a_available":2971,"capacity":262144,"used":7898}
+2026-12-05T15:04:53.7883894Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7887411Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:04:53.7891106Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1950 modes=[14, 7, 8, 1, 2] results=[(5, 1497, 2450, true), (5, 1487, 2450, true), (5, 1487, 2450, true), (5, 1253, 2450, true), (2, 710, 2150, true)]
+2026-12-05T15:04:53.7893195Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 31.12s
+2026-12-05T15:04:53.7896144Z running 0 tests
+2026-12-05T15:04:53.7897292Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:04:53.7897795Z running 0 tests
+2026-12-05T15:04:53.7899022Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+2026-12-05T15:04:53.8308169Z running 1 test
+2026-12-05T15:05:14.8179853Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=64 resume_at=Some(65)
+2026-12-05T15:05:14.8180903Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8182297Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=66 payload={"a_available":2020,"capacity":262144,"used":7959}
+2026-12-05T15:05:14.8187655Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8189135Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8193257Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8194306Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8198143Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8202565Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8206694Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=5 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8210144Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=6 prefix_A=692 expired_A=1008 step=65 continuation_preserved=true epoch_length=64 expiry_applied=true
+2026-12-05T15:05:14.8215555Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1849 modes=[14, 7, 8, 1, 2, 5, 6] results=[(2, 914, 1991, true), (5, 1487, 1713, true), (2, 907, 1993, true), (5, 1253, 1788, true), (2, 710, 2031, true), (3, 891, 1950, true), (4, 1072, 1869, true)]
+2026-12-05T15:05:14.8217189Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(65)
+2026-12-05T15:05:14.8218256Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8219801Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T15:05:14.8223936Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8224957Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8228756Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8229842Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=66 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8234292Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8237961Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8241424Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=5 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8244802Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=6 prefix_A=692 expired_A=0 step=65 continuation_preserved=true epoch_length=128 expiry_applied=false
+2026-12-05T15:05:14.8248752Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2, 5, 6] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true), (3, 891, 1300, true), (4, 1072, 1400, true)]
+2026-12-05T15:05:14.8249802Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=128 resume_at=Some(129)
+2026-12-05T15:05:14.8250518Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=844 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8251504Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=130 payload={"a_available":2020,"capacity":262144,"used":7959}
+2026-12-05T15:05:14.8255140Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8256428Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8260039Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=849 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8261056Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1849 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8264658Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8268193Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8271581Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=5 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8275139Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=6 prefix_A=692 expired_A=1008 step=129 continuation_preserved=true epoch_length=128 expiry_applied=true
+2026-12-05T15:05:14.8279161Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1849 modes=[14, 7, 8, 1, 2, 5, 6] results=[(2, 914, 1991, true), (5, 1487, 1713, true), (2, 907, 1993, true), (5, 1253, 1788, true), (2, 710, 2031, true), (3, 891, 1950, true), (4, 1072, 1869, true)]
+2026-12-05T15:05:14.8280161Z S29_RESOURCE_FULFILLMENT_TIMING epoch_length=256 resume_at=Some(129)
+2026-12-05T15:05:14.8280992Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=14 prefix_A=856 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8281983Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2015,"capacity":262144,"used":7959}
+2026-12-05T15:05:14.8285530Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=7 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8286626Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8290257Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=8 prefix_A=851 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8291279Z S29_RESOURCE_FULFILLMENT_OBSERVATION pause=true single=true optional=3 startup_A=1700 second_price_A=1000 step=130 payload={"a_available":2021,"capacity":262144,"used":7898}
+2026-12-05T15:05:14.8295174Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=1 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8298876Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=2 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8302275Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=5 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8305759Z S29_RESOURCE_FULFILLMENT_EXPIRY mode=6 prefix_A=692 expired_A=0 step=129 continuation_preserved=true epoch_length=256 expiry_applied=false
+2026-12-05T15:05:14.8309647Z S29_RESOURCE_FULFILLMENT_MATRIX pause=true single=true optional=3 startup_A=1700 second_price_A=1000 modes=[14, 7, 8, 1, 2, 5, 6] results=[(5, 1497, 1500, true), (5, 1487, 1500, true), (2, 907, 1200, true), (5, 1253, 1500, true), (2, 710, 1200, true), (3, 891, 1300, true), (4, 1072, 1400, true)]
+2026-12-05T15:05:14.8311859Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 181 filtered out; finished in 20.99s
+2026-12-05T15:05:14.8314689Z running 0 tests
+2026-12-05T15:05:14.8315820Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-05T15:05:14.8316503Z running 0 tests
+2026-12-05T15:05:14.8317507Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
