@@ -7416,7 +7416,18 @@ mod autonomous_pilot{
     // B37a: an actual optional third fulfillment, not just a report.
     // mode 0 uses temporary quota, 1 always continues, 2 always stops.
     fn resource_fulfillment_root(mode:u8)->Program{
-        assert!(mode<=2);
+        assert!(mode<=4);
+        if mode>=3{
+            let mut root=resource_fulfillment_root(0);
+            let len=root.canonical_bytes().len();
+            let report=root.functions[0].blocks.iter_mut().find(|b|b.id=="balance_pack").unwrap();
+            let decision=report.instructions.last_mut().unwrap();
+            assert_eq!(decision.id,15);
+            decision.op=if mode==3{Op::EqU32(13,13)}else{Op::EqU32(10,12)};
+            assert_eq!(root.canonical_bytes().len(),len);
+            root.validate().expect("equal-information-cost ablation");
+            return root;
+        }
         let mut root=resource_history_balance_root();
         let blocks=&mut root.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
@@ -7458,15 +7469,18 @@ mod autonomous_pilot{
     }
 
     #[test]
-    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[(12000,1000),(1450,1000)]);}
+    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[(12000,1000),(1450,1000)],&[0,1,2]);}
 
     #[test]
-    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[(1200,1000),(1260,1000),(1320,1000)]);}
+    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[(1200,1000),(1260,1000),(1320,1000)],&[0,1,2]);}
 
     #[test]
-    fn s29_resource_fulfillment_matched_total_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)]);}
+    fn s29_resource_fulfillment_matched_total_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,1,2]);}
 
-    fn resource_fulfillment_matrix(environments:&[(u64,u64)]){
+    #[test]
+    fn s29_resource_fulfillment_equal_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,3,4]);}
+
+    fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8]){
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7478,7 +7492,8 @@ mod autonomous_pilot{
             TableDemand{nonce:[1;16],tag:7,version:7,price:second_price},
             TableDemand{nonce:[3;16],tag:3,version:7,price:100}];
             let mut results=vec![];
-            for mode in 0..=2u8{
+            for &mode in modes{
+                let observes=mode==0||mode>=3;
                 let consumer=resource_fulfillment_root(mode);let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
@@ -7525,10 +7540,10 @@ mod autonomous_pilot{
                                 paid+=1;if paid==2{end_paid_prefix=Some(fees);}
                             },
                             Some(Action::Read{key,..}) if key==RESOURCE_HISTORY=>{
-                                assert_eq!(mode,0);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
+                                assert!(observes);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
                             },
                             Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
-                                assert_eq!(mode,0);assert_eq!(paid,2);assert!(observed.is_none());
+                                assert!(observes);assert_eq!(paid,2);assert!(observed.is_none());
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,balance-quota,fees));
@@ -7545,9 +7560,9 @@ mod autonomous_pilot{
                     if phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
                 }
                 if stop.is_none(){
-                    let expected=if mode==0{
+                    let expected=if observes{
                         assert_eq!(history_reads,1);let (q,_,_)=observed.expect("actual decision observation");
-                        2+usize::from(q>=256)
+                        2+usize::from(mode==3||(mode==0&&q>=256))
                     }else{assert_eq!(history_reads,0);assert!(observed.is_none());if mode==1{3}else{2}};
                     assert_eq!(paid,expected);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
