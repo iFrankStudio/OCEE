@@ -7471,11 +7471,11 @@ mod autonomous_pilot{
     // B37e: single active graph; register 95 carries actual credited income
     // across the first two direct-production iterations, 90 counts payments.
     fn single_resource_fulfillment_root(mode:u8,optional:usize)->Program{
-        assert!(mode<=4);assert!(matches!(optional,1|3));
-        if mode==1||mode==2{
+        assert!(mode<=6);assert!(matches!(optional,1|3));assert!(mode<=4||optional==3);
+        if matches!(mode,1|2|5|6){
             let mut root=turnover_fixed_root(false);
             let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
-            if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=if mode==1{(2+optional) as u32}else{2};}else{panic!("single fixed header");}
+            if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=match mode{1=>(2+optional) as u32,2=>2,5=>3,6=>4,_=>unreachable!()};}else{panic!("single fixed header");}
             root.validate().unwrap();return root;
         }
         let mut root=resource_fulfillment_root(if mode==0{0}else{mode});
@@ -7530,6 +7530,9 @@ mod autonomous_pilot{
     #[test]
     fn s29_resource_fulfillment_batch_native(){resource_fulfillment_matrix(&[(1700,1000),(750,1950)],&[0,1,2,3,4],true,3);}
 
+    #[test]
+    fn s29_resource_fulfillment_factorial_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[0,1,2,3,4,5,6],true,3);}
+
     fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize){
         assert!(optional==1||single);
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
@@ -7545,7 +7548,7 @@ mod autonomous_pilot{
         if optional==3{demands.extend([TableDemand{nonce:[4;16],tag:5,version:7,price:100},TableDemand{nonce:[5;16],tag:9,version:7,price:100}]);}
             let mut results=vec![];
             for &mode in modes{
-                let observes=mode==0||mode>=3;
+                let observes=matches!(mode,0|3|4);
                 let consumer=if single{single_resource_fulfillment_root(mode,optional)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
@@ -7616,7 +7619,7 @@ mod autonomous_pilot{
                     let expected=if observes{
                         assert_eq!(history_reads,usize::from(!single));let (q,_,_)=observed.expect("actual decision observation");
                         2+optional*usize::from(mode==3||(mode==0&&q>=256))
-                    }else{assert_eq!(history_reads,0);assert!(observed.is_none());if mode==1{2+optional}else{2}};
+                    }else{assert_eq!(history_reads,0);assert!(observed.is_none());match mode{1=>2+optional,2=>2,5=>3,6=>4,_=>unreachable!()}};
                     assert_eq!(paid,expected);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 }
