@@ -1,0 +1,18 @@
+name: S29 B35i Turnover Lifetime
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-turnover-lifetime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_turnover_lifetime_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_turnover_abandon_native -- --show-output
