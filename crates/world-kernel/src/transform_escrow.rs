@@ -7468,19 +7468,63 @@ mod autonomous_pilot{
         root.validate().expect("resource fulfillment root");root
     }
 
-    #[test]
-    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[(12000,1000),(1450,1000)],&[0,1,2]);}
+    // B37e: single active graph; register 95 carries actual credited income
+    // across the first two direct-production iterations, 90 counts payments.
+    fn single_resource_fulfillment_root(mode:u8)->Program{
+        assert!(mode<=4);
+        if mode==1||mode==2{
+            let mut root=turnover_fixed_root(false);
+            let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+            if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=if mode==1{3}else{2};}else{panic!("single fixed header");}
+            root.validate().unwrap();return root;
+        }
+        let mut root=resource_fulfillment_root(if mode==0{0}else{mode});
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let u=|id|Param{id,ty:Type::U32};
+        blocks.retain(|b|!b.id.starts_with("history_")&&b.id!="fulfill_paid");
+        let header=blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=3;}else{panic!("single adaptive header");}
+        let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+        paid.instructions.truncate(4); // true a_credited and nonzero guard
+        paid.instructions.extend([i(14,Op::ConstU32(1)),i(92,Op::Add(90,14)),i(93,Op::Add(95,11))]);
+        paid.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+            if_false:"single_paid".into(),false_args:vec![92,93]};
+        blocks.extend([
+            Block{id:"single_paid".into(),params:vec![u(90),u(95)],
+                instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::EqU32(90,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"single_next".into(),true_args:vec![90,95],
+                    if_false:"single_decide".into(),false_args:vec![90,95]}},
+            Block{id:"single_next".into(),params:vec![u(90),u(95)],
+                instructions:vec![i(18,literal(b"")),i(84,literal(b"")),i(101,literal(b""))],
+                terminator:Terminator::Jump{target:"future_header".into(),args:vec![18,84,101,95,90]}},
+            Block{id:"single_decide".into(),params:vec![u(90),u(95)],
+                instructions:vec![i(10,Op::ConstU32(2)),i(11,Op::EqU32(90,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"resource_infer_read".into(),true_args:vec![95],
+                    if_false:"fulfill_done".into(),false_args:vec![]}}
+        ]);
+        let next=blocks.iter_mut().find(|b|b.id=="fulfill_continue").unwrap();
+        // The final third task needs no subsequent income decision.
+        next.instructions.iter_mut().find(|i|i.id==90).unwrap().op=Op::ConstU32(2);
+        root.validate().expect("single continuous fulfillment");root
+    }
 
     #[test]
-    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[(1200,1000),(1260,1000),(1320,1000)],&[0,1,2]);}
+    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[(12000,1000),(1450,1000)],&[0,1,2],false);}
 
     #[test]
-    fn s29_resource_fulfillment_matched_total_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,1,2]);}
+    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[(1200,1000),(1260,1000),(1320,1000)],&[0,1,2],false);}
 
     #[test]
-    fn s29_resource_fulfillment_equal_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,3,4]);}
+    fn s29_resource_fulfillment_matched_total_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,1,2],false);}
 
-    fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8]){
+    #[test]
+    fn s29_resource_fulfillment_equal_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,3,4],false);}
+
+    #[test]
+    fn s29_resource_fulfillment_single_root_native(){resource_fulfillment_matrix(&[(1700,1000),(1200,1500)],&[0,1,2,3,4],true);}
+
+    fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool){
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7494,13 +7538,14 @@ mod autonomous_pilot{
             let mut results=vec![];
             for &mode in modes{
                 let observes=mode==0||mode>=3;
-                let consumer=resource_fulfillment_root(mode);let ch=consumer.content_hash().unwrap();
+                let consumer=if single{single_resource_fulfillment_root(mode)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
                 let mut fees=0u64;let mut credit=0u64;let mut paid=0usize;let mut stop=None;
-                for (key,bytes) in [(format!("/self/versions/{wh}"),writer.canonical_bytes()),
-                    (format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),wh.as_bytes().to_vec())]{
+                let installs=if single{vec![(format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),ch.as_bytes().to_vec())]}else{vec![(format!("/self/versions/{wh}"),writer.canonical_bytes()),
+                    (format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),wh.as_bytes().to_vec())]};
+                for (key,bytes) in installs{
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
                     fees+=r.gas_charged+r.vm_gas_charged;
@@ -7508,7 +7553,7 @@ mod autonomous_pilot{
                 }
                 let setup=fees;let mut observed=None;let mut history_writes=0;let mut history_reads=0;
                 let mut switch_fee=0;let mut end_paid_prefix=None;
-                for phase in 0..2{
+                for phase in 0..if single{1}else{2}{
                     if stop.is_some(){break;}
                     if phase==1{
                         let a=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:ch.as_bytes().to_vec(),
@@ -7529,7 +7574,7 @@ mod autonomous_pilot{
                         if r.code!=Code::Ok{stop=Some(r.code);break;}
                         match &w.audit.last().unwrap().action{
                             Some(Action::Write{key,bytes,expected_version,..}) if key==RESOURCE_HISTORY=>{
-                                assert_eq!(phase,0);assert_eq!(paid,1);assert_eq!(bytes,&vec![200]);assert_eq!(*expected_version,None);
+                                assert!(!single);assert_eq!(phase,0);assert_eq!(paid,1);assert_eq!(bytes,&vec![200]);assert_eq!(*expected_version,None);
                                 assert_eq!(r.a_credited,0);history_writes+=1;
                             },
                             Some(Action::Write{key,bytes,expected_version,..})=>{
@@ -7540,14 +7585,14 @@ mod autonomous_pilot{
                                 paid+=1;if paid==2{end_paid_prefix=Some(fees);}
                             },
                             Some(Action::Read{key,..}) if key==RESOURCE_HISTORY=>{
-                                assert!(observes);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
+                                assert!(!single&&observes);assert_eq!(paid,2);assert_eq!(r.payload,vec![200]);history_reads+=1;
                             },
                             Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
                                 assert!(observes);assert_eq!(paid,2);assert!(observed.is_none());
                                 let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
                                 assert_eq!(value["a_available"].as_u64(),Some(balance));
                                 observed=Some((quota,balance-quota,fees));
-                                println!("S29_RESOURCE_FULFILLMENT_OBSERVATION startup_A={startup} second_price_A={second_price} step={} payload={}",w.state.step,String::from_utf8_lossy(&r.payload));
+                                println!("S29_RESOURCE_FULFILLMENT_OBSERVATION single={single} startup_A={startup} second_price_A={second_price} step={} payload={}",w.state.step,String::from_utf8_lossy(&r.payload));
                             },
                             Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
                             Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
@@ -7557,16 +7602,17 @@ mod autonomous_pilot{
                     }
                     if stop.is_some(){break;}
                     if w.state.step>=128{stop=Some(Code::Gas);break;}
-                    if phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
+                    if !single&&phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
                 }
                 if stop.is_none(){
                     let expected=if observes{
-                        assert_eq!(history_reads,1);let (q,_,_)=observed.expect("actual decision observation");
+                        assert_eq!(history_reads,usize::from(!single));let (q,_,_)=observed.expect("actual decision observation");
                         2+usize::from(mode==3||(mode==0&&q>=256))
                     }else{assert_eq!(history_reads,0);assert!(observed.is_none());if mode==1{3}else{2}};
                     assert_eq!(paid,expected);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 }
+                if single{assert_eq!(switch_fee,0);assert_eq!(history_writes,0);assert_eq!(history_reads,0);}
                 let expired=startup.saturating_sub(fees);
                 while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
                 let final_a=startup+credit-fees-expired;
@@ -7574,10 +7620,10 @@ mod autonomous_pilot{
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("S29_RESOURCE_FULFILLMENT startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
+                println!("S29_RESOURCE_FULFILLMENT single={single} startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
                 results.push((paid,fees,final_a,stop.is_none()));
             }
-            println!("S29_RESOURCE_FULFILLMENT_PAIR startup_A={startup} second_price_A={second_price} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
+            println!("S29_RESOURCE_FULFILLMENT_PAIR single={single} startup_A={startup} second_price_A={second_price} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
         }
     }
 
