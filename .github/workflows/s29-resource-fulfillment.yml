@@ -1,5 +1,9 @@
-name: S29 B37h Factorial Controls
+name: S29 B37i Cheap Information Controls
 on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/s29-resource-fulfillment.yml'
   workflow_dispatch:
 permissions:
   contents: read
@@ -10,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_batch_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_cheap_information_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_resource_fulfillment_factorial_native -- --show-output
