@@ -7107,6 +7107,168 @@ mod autonomous_pilot{
         if missing_history{assert_eq!(reports[0],reports[1]);}else{assert_ne!(reports[0],reports[1]);}
     }
 
+    const RESOURCE_HISTORY:&str="/self/resource-history";
+    const RESOURCE_HISTORY_ISOLATED:&str="/self/resource-historx";
+
+    fn resource_history_writer_root()->Program{
+        let mut root=resource_credit_inference_root();
+        let blocks=&mut root.functions[0].blocks;
+        blocks.retain(|b|!b.id.starts_with("resource_infer_"));
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+        paid.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+            if_false:"history_range".into(),false_args:vec![11]};
+        // Check the value really fits the deliberately bounded one-byte record.
+        blocks.extend([
+            Block{id:"history_range".into(),params:vec![u(91)],
+                instructions:vec![i(10,Op::ConstU32(255)),i(11,Op::And(91,10)),i(12,Op::EqU32(91,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"history_save".into(),true_args:vec![91],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"history_save".into(),params:vec![u(91)],
+                instructions:vec![i(10,literal(RESOURCE_HISTORY.as_bytes())),i(18,Op::PackByte(91)),i(12,Op::ConstU32(u32::MAX))],
+                terminator:Terminator::Yield{call:WorldCall::Write,args:vec![10,18,12],next:"history_saved".into(),next_args:vec![18]}},
+            Block{id:"history_saved".into(),params:vec![b(18),b(2)],
+                instructions:vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"done".into(),true_args:vec![18],if_false:"failed".into(),false_args:vec![]}}
+        ]);
+        root.validate().expect("resource history writer");root
+    }
+
+    fn resource_history_consumer_root()->Program{
+        let mut root=resource_credit_inference_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+        paid.terminator=Terminator::Branch{condition:13,if_true:"failed".into(),true_args:vec![],
+            if_false:"history_read".into(),false_args:vec![11]};
+        blocks.extend([
+            Block{id:"history_read".into(),params:vec![u(91)],
+                instructions:vec![i(10,literal(RESOURCE_HISTORY.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"history_length".into(),next_args:vec![91]}},
+            Block{id:"history_length".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(2)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"history_status".into(),true_args:vec![91,2],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"history_status".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"history_add".into(),true_args:vec![91,2],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"history_add".into(),params:vec![u(91),b(2)],
+                instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::ByteAt(2,10)),i(12,Op::Add(91,11))],
+                terminator:Terminator::Jump{target:"resource_infer_read".into(),args:vec![12]}}
+        ]);
+        root.validate().expect("resource history consumer");root
+    }
+
+    #[test]
+    fn s29_resource_history_handoff_native(){
+        let writer=resource_history_writer_root();let consumer=resource_history_consumer_root();
+        let wh=writer.content_hash().unwrap();let ch=consumer.content_hash().unwrap();
+        let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
+            let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
+        }).collect::<Vec<_>>()};
+        for (startup,prior) in [(12000u64,100u64),(11900,200)]{
+            let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:prior},
+                TableDemand{nonce:[1;16],tag:7,version:7,price:1000}];
+            let mut matched_prefix=None;
+            for isolate in [false,true]{
+                let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
+                    vec![source.clone()],demands.clone(),prior+1000).unwrap();
+                w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                for (key,bytes) in [(format!("/self/versions/{wh}"),writer.canonical_bytes()),
+                    (format!("/self/versions/{ch}"),consumer.canonical_bytes()),("/self/active".into(),wh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                }
+                let mut fees=w.audit.iter().map(|e|e.result.gas_charged+e.result.vm_gas_charged).sum::<u64>();
+                let setup=fees;let mut credit=0u64;let mut paid=0usize;
+                let mut record_writes=0;let mut record_reads=0;let mut observed=None;let mut switch_fee=0;
+                for phase in 0..2{
+                    if phase==1{
+                        if isolate{
+                            for world in [&mut w,&mut replay]{
+                                let gas=world.state.nodes[&NodeId::A].gas_available;
+                                let space=world.state.organisms[&ORGANISM_ID].storage_used;
+                                let payer=world.state.table_escrow.as_ref().unwrap().remaining_a;
+                                let obj=world.state.objects.remove(RESOURCE_HISTORY).expect("paid history record");
+                                assert_eq!(obj.owner,ORGANISM_ID);assert_eq!(obj.bytes,vec![prior as u8]);assert_eq!(obj.version,0);
+                                assert!(world.state.objects.insert(RESOURCE_HISTORY_ISOLATED.into(),obj).is_none());
+                                world.state.version_ref_index=None;
+                                assert_eq!(world.state.nodes[&NodeId::A].gas_available,gas);
+                                assert_eq!(world.state.organisms[&ORGANISM_ID].storage_used,space);
+                                assert_eq!(world.state.table_escrow.as_ref().unwrap().remaining_a,payer);
+                            }
+                        }
+                        let a=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:ch.as_bytes().to_vec(),
+                            expected_version:Some(w.state.objects["/self/active"].version)};
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                        switch_fee=r.gas_charged+r.vm_gas_charged;fees+=switch_fee;
+                        let host=&w.state.organisms[&ORGANISM_ID];
+                        assert!(host.vm_continuation.is_none()&&host.pending_feedback.is_none()&&host.last_return.is_none());
+                        assert_eq!(host.active_program_hash.as_deref(),Some(ch.as_str()));
+                    }
+                    while w.state.step<128{
+                        let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                        fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                        assert!(fees<startup);assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup+credit-fees);
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                        assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,prior+1000-credit);
+                        match &w.audit.last().unwrap().action{
+                            Some(Action::Write{key,bytes,expected_version,..}) if key==RESOURCE_HISTORY=>{
+                                assert_eq!(phase,0);assert_eq!(paid,1);assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                                assert_eq!(bytes,&vec![prior as u8]);assert_eq!(*expected_version,None);record_writes+=1;
+                            },
+                            Some(Action::Write{key,bytes,expected_version,..})=>{
+                                let d=&demands[paid];let mut expected=d.nonce.to_vec();
+                                expected.extend(&source.bytes.chunks_exact(32).find(|r|r[0]==d.tag).unwrap()[3..]);
+                                assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,d.price);assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);
+                                assert_eq!(key,&format!("/self/artifact-result/{}",d.nonce.iter().map(|v|format!("{v:02x}")).collect::<String>()));
+                                paid+=1;
+                            },
+                            Some(Action::Read{key,..}) if key==RESOURCE_HISTORY=>{
+                                assert_eq!(phase,1);assert_eq!(paid,2);record_reads+=1;
+                                if isolate{assert_eq!(r.code,Code::NotFound);}else{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,vec![prior as u8]);}
+                            },
+                            Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                                assert_eq!(r.code,Code::Ok);assert!(!isolate);assert_eq!(paid,2);assert!(observed.is_none());
+                                let value:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                                assert_eq!(value["a_available"].as_u64(),Some(startup+credit-fees));
+                                observed=Some((startup-fees,fees));
+                            },
+                            Some(Action::Read{key,..}) if key=="/public/E001/compose"=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.payload,source.bytes);},
+                            Some(Action::Read{key,..})=>{assert_eq!(key,OFFER);assert_eq!(r.code,Code::Ok);},
+                            None=>{assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);},_=>panic!("unexpected history action")
+                        }
+                        if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    }
+                    assert!(w.state.step<128);assert_eq!(paid,phase+1);
+                    if phase==0{
+                        assert_eq!(record_writes,1);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![prior as u8])));
+                        let prefix=(fees,w.state.step);
+                        if let Some(old)=matched_prefix{assert_eq!(prefix,old);}else{matched_prefix=Some(prefix);}
+                    }
+                }
+                assert_eq!(record_reads,1);assert_eq!(credit,prior+1000);
+                let mut report=vec![];
+                if !isolate{
+                    let (quota,_)=observed.unwrap();
+                    report.extend((credit as u16).to_le_bytes());report.extend((quota as u16).to_le_bytes());
+                }else{assert!(observed.is_none());}
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(report.clone())));
+                let expired=startup-fees;
+                while w.state.step<=128{assert_eq!(w.tick(None),replay.tick(None));}
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,credit);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                assert_eq!(startup+credit,fees+expired+credit);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("S29_RESOURCE_HISTORY_HANDOFF startup_A={startup} prior_A={prior} isolate={isolate} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} observed={observed:?} report={report:?} expired_A={expired} final_A={credit} writer={wh} consumer={ch} replay=true");
+            }
+        }
+    }
+
     #[test]
     fn s29_no_learning_turnover_native(){turnover_policy_matrix(false);}
 
