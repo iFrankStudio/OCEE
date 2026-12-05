@@ -7471,14 +7471,14 @@ mod autonomous_pilot{
     // B37e: single active graph; register 95 carries actual credited income
     // across the first two direct-production iterations, 90 counts payments.
     fn single_resource_fulfillment_root(mode:u8,optional:usize)->Program{
-        assert!(mode<=6);assert!(matches!(optional,1|3));assert!(mode<=4||optional==3);
+        assert!(mode<=10);assert!(matches!(optional,1|3));assert!(mode<=4||optional==3);
         if matches!(mode,1|2|5|6){
             let mut root=turnover_fixed_root(false);
             let header=root.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
             if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{*limit=match mode{1=>(2+optional) as u32,2=>2,5=>3,6=>4,_=>unreachable!()};}else{panic!("single fixed header");}
             root.validate().unwrap();return root;
         }
-        let mut root=resource_fulfillment_root(if mode==0{0}else{mode});
+        let mut root=resource_fulfillment_root(if mode>=7{0}else{mode});
         let blocks=&mut root.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
         let u=|id|Param{id,ty:Type::U32};
@@ -7506,6 +7506,34 @@ mod autonomous_pilot{
         let next=blocks.iter_mut().find(|b|b.id=="fulfill_continue").unwrap();
         // The final third task needs no subsequent income decision.
         next.instructions.iter_mut().find(|i|i.id==90).unwrap().op=Op::ConstU32(2);
+        // B37i: remove rather than merely ignore costly information.
+        if matches!(mode,7|8){
+            let paid=blocks.iter_mut().find(|b|b.id=="future_paid").unwrap();
+            assert_eq!(paid.instructions.pop().unwrap().id,93);
+            if let Terminator::Branch{false_args,..}=&mut paid.terminator{*false_args=vec![92,95];}
+            else{panic!("paid branch");}
+            blocks.retain(|b|b.id!="balance_pack");
+            let report=blocks.iter_mut().find(|b|b.id=="resource_infer_report").unwrap();
+            let decoded=report.instructions.iter().position(|i|i.id==15).unwrap();
+            report.instructions.truncate(decoded+1);
+            report.instructions.extend([i(16,Op::ConstU32(if mode==7{1800}else{2400})),
+                i(17,Op::Sub(15,16)),i(19,Op::ConstU32(0x80000000)),i(20,Op::And(17,19)),
+                i(21,Op::ConstU32(0)),i(22,Op::EqU32(20,21))]);
+            report.terminator=Terminator::Branch{condition:22,if_true:"fulfill_continue".into(),true_args:vec![],
+                if_false:"fulfill_done".into(),false_args:vec![]};
+        }
+        if matches!(mode,9|10){
+            blocks.retain(|b|!b.id.starts_with("resource_infer_")&&b.id!="balance_pack");
+            let decide=blocks.iter_mut().find(|b|b.id=="single_decide").unwrap();
+            if let Terminator::Branch{if_true,..}=&mut decide.terminator{*if_true="income_compare".into();}
+            else{panic!("income branch");}
+            blocks.push(Block{id:"income_compare".into(),params:vec![u(91)],
+                instructions:vec![i(10,Op::ConstU32(1675)),i(11,Op::Sub(91,10)),i(12,Op::ConstU32(0x80000000)),
+                    i(13,Op::And(11,12)),i(14,Op::ConstU32(0)),i(15,Op::EqU32(13,14))],
+                terminator:Terminator::Branch{condition:15,
+                    if_true:if mode==9{"fulfill_continue"}else{"fulfill_done"}.into(),true_args:vec![],
+                    if_false:if mode==9{"fulfill_done"}else{"fulfill_continue"}.into(),false_args:vec![]}});
+        }
         root.validate().expect("single continuous fulfillment");root
     }
 
@@ -7533,6 +7561,9 @@ mod autonomous_pilot{
     #[test]
     fn s29_resource_fulfillment_factorial_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[0,1,2,3,4,5,6],true,3);}
 
+    #[test]
+    fn s29_resource_fulfillment_cheap_information_native(){resource_fulfillment_matrix(&[(1700,1000),(1700,1950),(750,1000),(750,1950)],&[7,8,9,10],true,3);}
+
     fn resource_fulfillment_matrix(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize){
         assert!(optional==1||single);
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
@@ -7548,7 +7579,7 @@ mod autonomous_pilot{
         if optional==3{demands.extend([TableDemand{nonce:[4;16],tag:5,version:7,price:100},TableDemand{nonce:[5;16],tag:9,version:7,price:100}]);}
             let mut results=vec![];
             for &mode in modes{
-                let observes=matches!(mode,0|3|4);
+                let observes=matches!(mode,0|3|4|7|8);
                 let consumer=if single{single_resource_fulfillment_root(mode,optional)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
                 let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
@@ -7617,9 +7648,9 @@ mod autonomous_pilot{
                 }
                 if stop.is_none(){
                     let expected=if observes{
-                        assert_eq!(history_reads,usize::from(!single));let (q,_,_)=observed.expect("actual decision observation");
-                        2+optional*usize::from(mode==3||(mode==0&&q>=256))
-                    }else{assert_eq!(history_reads,0);assert!(observed.is_none());match mode{1=>2+optional,2=>2,5=>3,6=>4,_=>unreachable!()}};
+                        assert_eq!(history_reads,usize::from(!single));let (q,e,_)=observed.expect("actual decision observation");
+                        2+optional*usize::from(match mode{0=>q>=256,3=>true,4=>false,7=>q+e>=1800,8=>q+e>=2400,_=>unreachable!()})
+                    }else{assert_eq!(history_reads,0);assert!(observed.is_none());match mode{1=>2+optional,2=>2,5=>3,6=>4,9=>2+optional*usize::from(second_price+200>=1675),10=>2+optional*usize::from(second_price+200<1675),_=>unreachable!()}};
                     assert_eq!(paid,expected);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 }
@@ -7634,7 +7665,7 @@ mod autonomous_pilot{
                 println!("S29_RESOURCE_FULFILLMENT single={single} optional={optional} startup_A={startup} second_price_A={second_price} mode={mode} paid={paid} credit_A={credit} setup_A={setup} switch_A={switch_fee} fees_A={fees} paid2_prefix_A={end_paid_prefix:?} observed={observed:?} expired_A={expired} final_A={final_a} payer_A={} stop={stop:?} writer={wh} consumer={ch} replay=true",endowment-credit);
                 results.push((paid,fees,final_a,stop.is_none()));
             }
-            println!("S29_RESOURCE_FULFILLMENT_PAIR single={single} optional={optional} startup_A={startup} second_price_A={second_price} adaptive={:?} always={:?} never={:?}",results[0],results[1],results[2]);
+            println!("S29_RESOURCE_FULFILLMENT_MATRIX single={single} optional={optional} startup_A={startup} second_price_A={second_price} modes={modes:?} results={results:?}");
         }
     }
 
