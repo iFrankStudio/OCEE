@@ -6956,13 +6956,49 @@ mod autonomous_pilot{
         root.validate().expect("fixed turnover root");root
     }
 
+
+    // B35g: one-way abandonment of caching on the first actual turnover.
+    // No extra observation, counterfactual result or future schedule input.
+    fn turnover_abandon_root()->Program{
+        let mut root=turnover_fixed_root(true);
+        let direct=turnover_fixed_root(false);
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let bind=blocks.iter_mut().find(|b|b.id=="future_bind").unwrap();
+        bind.instructions.extend([i(13,Op::ConstU32(1)),i(14,Op::EqU32(95,13))]);
+        bind.terminator=Terminator::Branch{condition:14,if_true:"future_version".into(),
+            true_args:vec![18,84,101,95,90,81,85],if_false:"future_source".into(),
+            false_args:vec![18,84,101,95,90,81,85]};
+        blocks.push(direct.functions[0].blocks.iter().find(|b|b.id=="future_source").unwrap().clone());
+        let m=blocks.iter_mut().find(|b|b.id=="turnover_match").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut m.terminator{
+            *if_false="turnover_decide".into();*false_args=vec![18,84,95,90,81,85,2];
+        }else{panic!("turnover match branch");}
+        blocks.push(Block{id:"turnover_decide".into(),
+            params:vec![b(18),b(84),u(95),u(90),b(81),b(85),b(2)],
+            instructions:vec![i(10,Op::Len(84)),i(11,Op::ConstU32(0)),i(12,Op::EqU32(10,11)),i(13,literal(b""))],
+            // Empty prior binding is ordinary cold start, not a turnover.
+            // On actual mismatch clear the binding and cache, set policy=0,
+            // and produce this and subsequent tasks from fresh reads.
+            terminator:Terminator::Branch{condition:12,if_true:"turnover_read".into(),
+                true_args:vec![18,2,95,90,81,85],if_false:"future_source".into(),
+                false_args:vec![18,13,13,11,90,81,85]}});
+        root.validate().expect("turnover abandonment root");root
+    }
+
     #[test]
-    fn s29_no_learning_turnover_native(){
+    fn s29_no_learning_turnover_native(){turnover_policy_matrix(false);}
+
+    #[test]
+    fn s29_turnover_abandon_native(){turnover_policy_matrix(true);}
+
+    fn turnover_policy_matrix(adaptive:bool){
         let tags=[7u8,11,3,12,0,6,15,2,8,4,13,1];
-        let roots=[turnover_fixed_root(false),turnover_fixed_root(true)];
+        let roots=[turnover_fixed_root(false),turnover_fixed_root(true),turnover_abandon_root()];
         let hashes=roots.each_ref().map(|p|p.content_hash().unwrap());
         let mut signs=[None,None];
-        for (case,per_version) in [12usize,2].into_iter().enumerate(){
+        for (case,&per_version) in (if adaptive{&[12usize,2,4][..]}else{&[12usize,2][..]}).iter().enumerate(){
             let sources=(0..12/per_version).map(|g|TableSource{version:7+g as u64,
                 bytes:(0..64u8).flat_map(|j|{
                     let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -6972,8 +7008,8 @@ mod autonomous_pilot{
             let demands=tags.iter().enumerate().map(|(j,&tag)|TableDemand{
                 nonce:[(j+1) as u8;16],tag,version:7+(j/per_version) as u64,price:if j==0{1000}else{300}
             }).collect::<Vec<_>>();
-            let mut complete=[None,None];
-            for mode in 0..2{
+            let mut complete=[None,None,None];
+            for mode in 0..if adaptive{3}else{2}{
                 let root=&roots[mode];let hash=&hashes[mode];
                 let mut w=World::with_committed_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:12000,..Config::default()},
                     sources.clone(),demands.clone(),4300,8).unwrap();
@@ -7022,15 +7058,21 @@ mod autonomous_pilot{
                 if !gas_stop&&finished{assert_eq!(paid,12);}
                 if full{
                     assert_eq!(credit,4300);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
-                    assert_eq!(source_at,if mode==0{(0..12).collect::<Vec<_>>()}else{(0..12).step_by(per_version).collect::<Vec<_>>()});
-                    assert_eq!(version_at,if mode==0{vec![]}else{(0..12).collect::<Vec<_>>()});
+                    assert_eq!(source_at,match mode{
+                        0=>(0..12).collect::<Vec<_>>(),1=>(0..12).step_by(per_version).collect::<Vec<_>>(),
+                        2=>std::iter::once(0).chain(per_version..12).collect::<Vec<_>>(),_=>unreachable!()
+                    });
+                    assert_eq!(version_at,match mode{0=>vec![],1=>(0..12).collect::<Vec<_>>(),2=>(0..12.min(per_version+1)).collect::<Vec<_>>(),_=>unreachable!()});
                     complete[mode]=Some((setup+fees,earned));
                 }
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 println!("S29_NO_LEARNING_TURNOVER per_version={per_version} mode={mode} paid={paid} source_at={source_at:?} version_at={version_at:?} prefix_A={prefix:?} install_A={setup} runtime_A={fees} full_A={} credit_A={credit} expired_A={expired} earned_A={earned} gas_stop={gas_stop} complete={full} root={hash} replay=true",setup+fees);
             }
-            if let [Some((direct,d_earned)),Some((cache,c_earned))]=complete{
-                let delta=direct as i64-cache as i64;signs[case]=Some(delta.signum());
+            if let [Some((direct,d_earned)),Some((cache,c_earned)),abandon]=complete{
+                let delta=direct as i64-cache as i64;if case<2{signs[case]=Some(delta.signum());}
+                if let Some((changed,changed_earned))=abandon{
+                    println!("S29_TURNOVER_ABANDON_PAIR per_version={per_version} direct_A={direct} cache_A={cache} abandon_A={changed} vs_direct_A={} vs_cache_A={} vs_best_A={} earned_vs_best_A={}",direct as i64-changed as i64,cache as i64-changed as i64,direct.min(cache) as i64-changed as i64,changed_earned as i64-d_earned.max(c_earned) as i64);
+                }
                 println!("S29_NO_LEARNING_TURNOVER_PAIR per_version={per_version} direct_A={direct} cache_A={cache} cache_saving_A={delta} cache_earned_delta_A={}",c_earned as i64-d_earned as i64);
             }
         }
