@@ -7458,7 +7458,12 @@ mod autonomous_pilot{
     }
 
     #[test]
-    fn s29_resource_fulfillment_native(){
+    fn s29_resource_fulfillment_native(){resource_fulfillment_matrix(&[12000,1450]);}
+
+    #[test]
+    fn s29_resource_fulfillment_crossover_native(){resource_fulfillment_matrix(&[1200,1260,1320]);}
+
+    fn resource_fulfillment_matrix(startups:&[u64]){
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -7467,7 +7472,7 @@ mod autonomous_pilot{
         let demands=vec![TableDemand{nonce:[2;16],tag:11,version:7,price:200},
             TableDemand{nonce:[1;16],tag:7,version:7,price:1000},
             TableDemand{nonce:[3;16],tag:3,version:7,price:100}];
-        for startup in [12000u64,1450]{
+        for &startup in startups{
             let mut results=vec![];
             for mode in 0..=2u8{
                 let consumer=resource_fulfillment_root(mode);let ch=consumer.content_hash().unwrap();
