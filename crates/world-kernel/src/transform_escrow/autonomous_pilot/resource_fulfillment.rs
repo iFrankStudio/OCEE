@@ -273,7 +273,22 @@
     }
 
     fn resource_fulfillment_matrix_intervention(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize,pause:bool){
+        resource_fulfillment_matrix_timed(environments,modes,single,optional,128,pause.then_some(129));
+    }
+
+    #[test]
+    fn s29_resource_fulfillment_unknown_expiry_native(){
+        for (epoch_length,resume_at) in [(64,65),(128,65),(128,129),(256,129)]{
+            resource_fulfillment_matrix_timed(&[(1700,1000)],&[14,13,12,1,2],true,3,epoch_length,Some(resume_at));
+        }
+    }
+
+    fn resource_fulfillment_matrix_timed(environments:&[(u64,u64)],modes:&[u8],single:bool,optional:usize,epoch_length:u64,resume_at:Option<u64>){
+        let pause=resume_at.is_some();
         assert!(optional==1||single);assert!(!pause||single);
+        assert!(epoch_length>0);
+        if let Some(resume)=resume_at{assert!(resume<2*epoch_length);}
+        println!("S29_RESOURCE_FULFILLMENT_TIMING epoch_length={epoch_length} resume_at={resume_at:?}");
         let writer=resource_history_writer_root();let wh=writer.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
@@ -289,7 +304,7 @@
             for &mode in modes{
                 let observes=matches!(mode,0|3|4|7|8|11|13|14);
                 let consumer=if single{single_resource_fulfillment_root(mode,optional)}else{resource_fulfillment_root(mode)};let ch=consumer.content_hash().unwrap();
-                let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
+                let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length,a_gas_per_epoch:startup,..Config::default()},
                     vec![source.clone()],demands.clone(),endowment).unwrap();
                 w.tick(None);let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
                 let mut fees=0u64;let mut credit=0u64;let mut paid=0usize;let mut stop=None;
@@ -302,7 +317,7 @@
                     if r.code!=Code::Ok{stop=Some(r.code);break;}
                 }
                 let setup=fees;let mut observed=None;let mut history_writes=0;let mut history_reads=0;
-                let mut phase_seen=None;let mut switch_fee=0;let mut end_paid_prefix=None;let mut expired_mid=0u64;let mut paused=false;
+                let mut phase_seen=None;let mut switch_fee=0;let mut end_paid_prefix=None;let mut expired_mid=0u64;let mut expired=false;let mut paused=false;
                 for phase in 0..if single{1}else{2}{
                     if stop.is_some(){break;}
                     if phase==1{
@@ -314,10 +329,15 @@
                         let h=&w.state.organisms[&ORGANISM_ID];
                         assert!(h.vm_continuation.is_none()&&h.pending_feedback.is_none()&&h.last_return.is_none());
                     }
-                    while w.state.step<if paused{256}else{128}{
+                    while w.state.step<if paused{2*epoch_length}else{epoch_length}{
+                        // The expiry debit belongs to the first actual epoch transition,
+                        // before the autonomous action's charges, not the pause itself.
+                        if !expired&&w.state.step>=epoch_length{
+                            expired_mid=startup.saturating_sub(fees);expired=true;
+                        }
                         let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                         fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
-                        let quota=if paused{0}else{startup.saturating_sub(fees)};let balance=startup+credit-fees-expired_mid;
+                        let quota=if expired{0}else{startup.saturating_sub(fees)};let balance=startup+credit-fees-expired_mid;
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-quota));
                         assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,endowment-credit);
@@ -362,8 +382,12 @@
                             let returned=org.last_return.clone();
                             let objects=w.state.objects.clone();
                             let escrow=w.state.table_escrow.clone();
-                            expired_mid=startup.saturating_sub(fees);
-                            while w.state.step<129{
+                            let resume=resume_at.expect("configured intervention");
+                            assert!(w.state.step<=resume,"second payment must precede frozen resume step");
+                            while w.state.step<resume{
+                                if !expired&&w.state.step>=epoch_length{
+                                    expired_mid=startup.saturating_sub(fees);expired=true;
+                                }
                                 let empty=w.tick(None);assert_eq!(empty,replay.tick(None));
                                 assert_eq!(empty.gas_charged+empty.vm_gas_charged+empty.a_credited,0);
                             }
@@ -374,14 +398,15 @@
                             assert_eq!(w.state.objects,objects);
                             assert_eq!(w.state.table_escrow,escrow);
                             assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup+credit-fees-expired_mid);
-                            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(credit));
+                            let remaining_quota=if expired{0}else{startup.saturating_sub(fees)};
+                            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(startup+credit-fees-expired_mid-remaining_quota));
                             paused=true;
-                            println!("S29_RESOURCE_FULFILLMENT_EXPIRY mode={mode} prefix_A={fees} expired_A={expired_mid} step={} continuation_preserved=true",w.state.step);
+                            println!("S29_RESOURCE_FULFILLMENT_EXPIRY mode={mode} prefix_A={fees} expired_A={expired_mid} step={} continuation_preserved=true epoch_length={epoch_length} expiry_applied={expired}",w.state.step);
                         }
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
                     if stop.is_some(){break;}
-                    if w.state.step>=if paused{256}else{128}{stop=Some(Code::Gas);break;}
+                    if w.state.step>=if paused{2*epoch_length}else{epoch_length}{stop=Some(Code::Gas);break;}
                     if !single&&phase==0{assert_eq!(paid,1);assert_eq!(history_writes,1);}
                 }
                 if stop.is_none(){
@@ -393,8 +418,14 @@
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(vec![])));
                 }
                 if single{assert_eq!(switch_fee,0);assert_eq!(history_writes,0);assert_eq!(history_reads,0);}
-                let expired=if paused{expired_mid}else{startup.saturating_sub(fees)};
-                while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
+                while w.state.step<=epoch_length{
+                    if !expired&&w.state.step>=epoch_length{
+                        expired_mid=startup.saturating_sub(fees);expired=true;
+                    }
+                    let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);
+                }
+                assert!(expired);
+                let expired=expired_mid;
                 let final_a=startup+credit-fees-expired;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
