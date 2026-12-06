@@ -1,4 +1,4 @@
-name: S29 B39d4 Query Order Boundary
+name: S29 B39d5 Query Cost
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_generated_query_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_order_boundary_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_query_cost_native -- --show-output
