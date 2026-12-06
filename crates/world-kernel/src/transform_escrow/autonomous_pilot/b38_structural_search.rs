@@ -142,16 +142,75 @@
         root.validate().expect("B38 two-sample structural search");root
     }
 
+    // B38c.3: cache the actual reference within this immutable pure-tool
+    // search and avoid testing a candidate that cannot win the strict fee
+    // ordering. Keep the same two-sample acceptance rule for every winner.
+    fn b38_economic_search_root()->Program{
+        let mut root=b38_alias_search_root(true);
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let cache=||Param{id:85,ty:Type::Bytes};
+        let names=["b38_search_header","b38_search_mutate","b38_search_written","b38_search_trial",
+            "b38_search_trial_status","b38_search_check","b38_search_cost","b38_search_next",
+            "b38_alias_gate","b38_alias_ref","b38_alias_ref_ok","b38_alias_trial",
+            "b38_alias_trial_ok","b38_alias_check"];
+        let init=blocks.iter_mut().find(|b|b.id=="b38_search_ref_decode").unwrap();
+        init.instructions.push(i(85,literal(b"")));
+        if let Terminator::Jump{args,..}=&mut init.terminator{args.push(85);}else{panic!("search init");}
+        for b in blocks.iter_mut().filter(|b|names.contains(&b.id.as_str())){
+            let n=b.params.len();
+            // Feedback is appended by the VM at a yield target; keep it last.
+            let index=if b.params.last().is_some_and(|p|p.id==2){n-1}else{n};
+            b.params.insert(index,cache());
+            let forward=|target:&str,args:&mut Vec<u32>|{if names.contains(&target){args.push(85);}};
+            match &mut b.terminator{
+                Terminator::Jump{target,args}=>forward(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    forward(if_true,true_args);forward(if_false,false_args);},
+                Terminator::Yield{next,next_args,..}=>forward(next,next_args),
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{
+                    forward(body,body_args);forward(done,done_args);},
+                _=>panic!("search cache propagation")
+            }
+        }
+        let gate=blocks.iter_mut().find(|b|b.id=="b38_alias_gate").unwrap();
+        let params=gate.params.clone();
+        let ctx=vec![80,81,82,83,90,61,62,85];
+        gate.instructions=vec![i(10,Op::Sub(62,82)),i(11,Op::ConstU32(0x80000000)),
+            i(12,Op::And(10,11)),i(13,Op::EqU32(11,12))];
+        gate.terminator=Terminator::Branch{condition:13,if_true:"b38_economic_cache".into(),true_args:ctx.clone(),
+            if_false:"b38_search_next".into(),false_args:vec![80,81,82,83,90,85]};
+        let fresh=blocks.iter_mut().find(|b|b.id=="b38_alias_trial").unwrap();
+        if let Terminator::Yield{next_args,..}=&mut fresh.terminator{
+            assert_eq!(next_args.last(),Some(&85));*next_args.last_mut().unwrap()=64;
+        }else{panic!("cache actual reference feedback");}
+        blocks.extend([
+            Block{id:"b38_economic_cache".into(),params:params.clone(),instructions:vec![
+                i(10,Op::Len(85)),i(11,Op::ConstU32(0)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"b38_alias_ref".into(),true_args:ctx.clone(),
+                    if_false:"b38_economic_cached_trial".into(),false_args:ctx}},
+            Block{id:"b38_economic_cached_trial".into(),params,instructions:vec![i(14,literal(&[0x73;128]))],
+                terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![61,14],
+                    next:"b38_alias_trial_ok".into(),next_args:vec![80,81,82,83,90,61,62,85,85]}}
+        ]);
+        root.validate().expect("B38 fee-pruned cached verification");root
+    }
+
     #[test]
-    fn s29_b38_structural_search_native(){b38_search_matrix(None);}
+    fn s29_b38_structural_search_native(){b38_search_matrix(None,false);}
 
     #[test]
     fn s29_b38_structural_alias_native(){
-        for multi in [false,true]{b38_search_matrix(Some(multi));}
+        for multi in [false,true]{b38_search_matrix(Some(multi),false);}
     }
 
-    fn b38_search_matrix(multi:Option<bool>){
-        let root=multi.map_or_else(b38_structural_search_root,b38_alias_search_root);let rh=root.content_hash().unwrap();
+    #[test]
+    fn s29_b38_economic_search_native(){b38_search_matrix(Some(true),true);}
+
+    fn b38_search_matrix(multi:Option<bool>,economical:bool){
+        assert!(!economical||multi==Some(true));
+        let root=if economical{b38_economic_search_root()}else{multi.map_or_else(b38_structural_search_root,b38_alias_search_root)};
+        let rh=root.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
@@ -167,6 +226,7 @@
             let mut candidates:Vec<String>=vec![];let mut trials:Vec<(bool,u64)>=vec![];let mut reference=None;
             let mut best=None::<String>;let mut best_fee=0u64;let mut adopted=false;let mut read_count=0;let mut used=false;
             let mut second_reference=None;let mut second_trials=vec![];let mut final_correct=None;
+            let mut second_reference_count=0usize;let mut second_indices=vec![];
             for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_SEARCH_REG.into(),oh.as_bytes().to_vec()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
@@ -217,12 +277,16 @@
                             let idx=trials.len()-1;
                             if program_hash==&oh{
                                 assert!(second_reference.is_none());assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));
-                                second_reference=Some(output);
+                                if economical{assert_eq!(second_reference_count,0);}
+                                second_reference_count+=1;second_reference=Some(output);
                             }else{
                                 assert_eq!(program_hash,&candidates[idx]);
-                                let valid=output==second_reference.take().expect("actual second reference");
+                                let valid=if economical{
+                                    assert!(trials[idx].1<best_fee);
+                                    Some(&output)==second_reference.as_ref()
+                                }else{output==second_reference.take().expect("actual second reference")};
                                 assert_eq!(valid,(layout==8&&idx==1)||(layout==9&&idx==0));
-                                second_trials.push((valid,r.gas_charged));
+                                second_trials.push((valid,r.gas_charged));second_indices.push(idx);
                                 let fee=trials[idx].1;
                                 if valid&&fee<best_fee{best_fee=fee;best=Some(program_hash.clone());}
                             }
@@ -255,7 +319,14 @@
                 let correct=serde_json::from_slice::<Value>(raw).unwrap()==Value::Bytes(Sha256::digest([expected_byte;128]).to_vec());
                 assert_eq!(final_correct,Some(correct));
                 if let Some(multi)=multi{
-                    assert_eq!(second_trials.len(),if multi{2}else{0});
+                    if economical{
+                        assert_eq!(second_reference_count,1);
+                        assert_eq!(second_indices,if layout==9{vec![0]}else{vec![0,1]});
+                        assert_eq!(second_trials.len(),second_indices.len());
+                    }else{
+                        assert_eq!(second_trials.len(),if multi{2}else{0});
+                        assert_eq!(second_reference_count,second_trials.len());
+                    }
                     // Single-sample chooses first on equal fees; the alias
                     // can win despite matching only the training sample.
                     assert_eq!(correct,multi||layout==9);
@@ -271,7 +342,9 @@
             assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let reference_fee=w.audit.iter().find(|a|matches!(&a.action,Some(Action::Exec{program_hash,..}) if program_hash==&oh)).map(|a|a.result.gas_charged);
-            if let Some(multi)=multi{
+            if economical{
+                println!("B38_ECONOMIC_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_reference_count={second_reference_count} second_indices={second_indices:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
+            }else if let Some(multi)=multi{
                 println!("B38_ALIAS multi={multi} layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
             }else{println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
         }
