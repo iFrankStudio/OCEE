@@ -93,23 +93,29 @@
     #[test]
     fn s29_b39_heldout_learning_native(){b39_learning_matrix(6);}
 
+    #[test]
+    fn s29_b39_shared_filter_native(){b39_learning_matrix(7);}
+
     fn b39_learning_matrix(variant:u8){
-        let heldout=variant==6;
+        let shared_matrix=variant==7;
+        let heldout=variant==6||shared_matrix;
         let budget_matrix=variant==5||heldout;
         let hybrid_matrix=variant==4||budget_matrix;
         let factoring=variant==3||hybrid_matrix;
         let workload=variant==1||variant==2;
         let measured=variant==2;
-        let filter=if factoring{Some(b39_sample_filter())}else{None};
-        let fh=filter.as_ref().map(|p|p.content_hash().unwrap());
+        let original_filter=if factoring{Some(b39_sample_filter())}else{None};
+        let shared_filter=if shared_matrix{Some(b39_sample_filter_shared(true))}else{None};
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if heldout{&[0u8,1,2,5][..]}else if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
-            let factored=factoring&&mode==1;
-            let hybrid=hybrid_matrix&&(mode==2||mode==5);
-            let prefix=if mode==5{2usize}else{4usize};
-            let root=if mode==5&&budget_matrix{b39_hybrid_prefix_root(&ih,fh.as_ref().unwrap(),prefix as u32)}
+        for &mode in if shared_matrix{&[1u8,5,6,7][..]}else if heldout{&[0u8,1,2,5][..]}else if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let filter=if shared_matrix&&(mode==6||mode==7){shared_filter.as_ref()}else{original_filter.as_ref()};
+            let fh=filter.map(|p|p.content_hash().unwrap());
+            let factored=factoring&&(mode==1||mode==6);
+            let hybrid=hybrid_matrix&&(mode==2||mode==5||mode==7);
+            let prefix=if mode==5||mode==7{2usize}else{4usize};
+            let root=if (mode==5||mode==7)&&budget_matrix{b39_hybrid_prefix_root(&ih,fh.as_ref().unwrap(),prefix as u32)}
                 else if hybrid{b39_hybrid_learning_root(&ih,fh.as_ref().unwrap())}
                 else if factoring{b39_factored_learning_root(factored,&ih,fh.as_ref().unwrap())}
                 else if measured{b39_measured_workload_root(mode,&ih)}else if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
