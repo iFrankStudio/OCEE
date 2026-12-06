@@ -1,4 +1,4 @@
-name: S29 B39d3 Generated Query
+name: S29 B39d4 Query Order Boundary
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_query_choice_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_generated_query_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_query_order_boundary_native -- --show-output
