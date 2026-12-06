@@ -2110,3 +2110,7 @@
 ### 2026-12-06 — B39c.8 验收及 B39c.9 连续调度
 - B39c.8 [CI #47641558348](https://github.com/iFrankStudio/OCEE/actions/runs/47641558348/job/146056867339) @741685c：原生1/1 (99.08s)，8轨迹精确复演，c.7回归1/1 (81.22s)。新根befb43a共128块，6500A正例8/20/50均世界调用Gas后成功修复，费用11140/11245/11544A；7000A正例8/20世界调用Gas、50 VM耗尽，均成功，费用11263/11370/11302A。六正例均CAS v2、各24正确产出；两个无解环境空v1、全7筛选、无新产出（8062/7821A）。原根2/6可修复任务成功，新根6/6；安装差异改变耗尽点，仍依赖宿主NOOP暂停调度。 [证据](./experiments/E001/evidence/B39c8-gas-retry-native.txt)。
 - [B39c.9协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原128块重试根、四矛盾环境×双预算8新增轨迹，去除Gas后的宿主NOOP暂停，连续自主tick，正常epoch补给；核验重复失败、费用、知识版本、正确产出和精确复演，c.8回归。允许正例拒绝，不假设成功；非自主资源获取，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39c.9 验收及 B39d.1 证据辨识力
+- B39c.9 [CI #47642117721](https://github.com/iFrankStudio/OCEE/actions/runs/47642117721/job/146058631228) @c15f81e：原生1/1 (145.17s)，8轨迹精确复演，c.8回归1/1 (58.08s)。连续自主tick，无宿主NOOP；六正例均CAS v2各24正确产出，两无解空v1；枯竭期额外A费用全0，全部费用及余额与c.8一致。正常VM约束保留续体，非主动休眠或自主获能。[证据](./experiments/E001/evidence/B39c9-continuous-schedule-native.txt)。
+- [B39d.1协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原四标签根，六正环境×第四输入[4]/[21,3]共12轨迹，真实等数量标签；弱证据预期未缩小交集并在3环境产生各24错误输出，强证据正确；实际掩码、复验、产出及费用、精确复演，c.9回归。负证据为主动取证研究前置，不宣称已自主取证。待原生，G0 GO/G1,G2 NO-GO。
