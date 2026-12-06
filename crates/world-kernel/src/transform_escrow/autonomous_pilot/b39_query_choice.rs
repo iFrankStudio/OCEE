@@ -1,0 +1,202 @@
+
+    const B39_QUERY_MENU:&str="/self/b39-query-menu";
+    const B39_QUERY_REQUEST:&str="/self/b39-query-request";
+
+    // B39d.2: nonzero iff at least two surviving candidate predictions
+    // differ at the offered input. The score is a disagreement bitmask,
+    // not entropy or a probability. No true label is supplied to this tool.
+    fn b39_disagreement_tool()->Program{
+        let mut ins=vec![];let mut next=1u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(Instruction{id,op});id};
+        let zero=emit(Op::ConstU32(0));let one=emit(Op::ConstU32(1));
+        let all=emit(Op::ConstU32(u32::MAX));let offset=emit(Op::ConstU32(21));
+        let len=emit(Op::Len(0));let n=emit(Op::Sub(len,offset));let raw=emit(Op::Slice(0,offset,n));
+        let features=[emit(Op::Len(raw)),emit(Op::XorFold(raw)),emit(Op::ByteAt(raw,zero))];
+        let mut masks=vec![];
+        for k in 0..7u32{
+            let a=emit(Op::ConstU32(k));let b=emit(Op::ConstU32(k+7));let c=emit(Op::ConstU32(k+14));
+            let a=emit(Op::ByteAt(0,a));let b=emit(Op::ByteAt(0,b));let c=emit(Op::ByteAt(0,c));
+            let ab=emit(Op::And(a,b));masks.push(emit(Op::And(ab,c)));
+        }
+        let bits=(0..8).map(|k|emit(Op::ConstU32(1u32<<k))).collect::<Vec<_>>();
+        let mut predictions=vec![];let mut union=zero;let mut intersection=all;
+        for j in 0..54{
+            let r=b39_ordinal_rule(j);
+            let pred=if r[3]>0{emit(Op::Add(predictions[j-18],features[0]))}
+                else if r[0]<r[1]{predictions[usize::from(r[1])+3*usize::from(r[0])+9*usize::from(r[2])]}
+                else{let a=features[r[0] as usize];let b=features[r[1] as usize];
+                    emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)})};
+            predictions.push(pred);
+            let bit=emit(Op::And(masks[j/8],bits[j%8]));let flag=emit(Op::Div(bit,bits[j%8]));
+            let mask=emit(Op::Sub(zero,flag));let masked=emit(Op::And(pred,mask));
+            let inverse=emit(Op::Sub(all,mask));let neutral=emit(Op::Add(masked,inverse));
+            let xor=emit(Op::Xor(union,masked));let overlap=emit(Op::And(union,masked));
+            union=emit(Op::Add(xor,overlap));intersection=emit(Op::And(intersection,neutral));
+        }
+        let _=one;
+        let out=emit(Op::Xor(union,intersection));
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks:vec![Block{
+                id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],instructions:ins,
+                terminator:Terminator::Return{value:out}}]}]};
+        p.validate().expect("B39 disagreement tool");p
+    }
+
+    fn b39_query_choice_root(active:bool,ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_four_mask_root(ih,fh);let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let base=||vec![b(70),b(100),b(101),b(102)];
+        let ids=||vec![70,100,101,102];
+        let mut menu=base();menu.push(b(2));
+        let mut choices=base();choices.extend([b(80),b(81)]);
+        let mut score0=choices.clone();score0.push(b(2));
+        let mut score1=choices.clone();score1.extend([u(82),b(2)]);
+        let mut chosen=base();chosen.push(b(83));
+        let mut chosen_fb=chosen.clone();chosen_fb.push(b(2));
+        let old=blocks.iter_mut().find(|q|q.id=="filter_nonempty_2").unwrap();
+        match &mut old.terminator{Terminator::Branch{if_false,..}=>*if_false="query_menu".into(),_=>unreachable!()}
+        blocks.extend([
+            block("query_menu",base(),vec![i(10,literal(B39_QUERY_MENU.as_bytes()))],
+                Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"query_menu_ok".into(),next_args:ids()}),
+            block("query_menu_ok",menu.clone(),vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                guard(12,"query_choices",vec![70,100,101,102,2])),
+            block("query_choices",menu,vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                i(13,Op::Slice(2,11,12)),i(14,Op::ConstU32(0)),i(15,Op::JsonIndex(13,14)),i(16,Op::JsonIndex(13,11)),
+                i(17,literal(b"input")),i(80,Op::JsonFieldBytes(15,17)),i(81,Op::JsonFieldBytes(16,17))],
+                if active{jump("query_score0",vec![70,100,101,102,80,81])}
+                else{jump("query_request",vec![70,100,101,102,80])}),
+            block("query_score0",choices.clone(),vec![i(10,Op::Concat4(100,101,102,80)),i(11,literal(dh.as_bytes()))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![11,10],next:"query_score0_ok".into(),next_args:vec![70,100,101,102,80,81]}),
+            block("query_score0_ok",score0.clone(),ok(),guard(13,"query_score1",vec![70,100,101,102,80,81,2])),
+            block("query_score1",score0,vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
+                i(82,Op::JsonFieldU32(11,12)),i(13,Op::Concat4(100,101,102,81)),i(14,literal(dh.as_bytes()))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![14,13],next:"query_score1_ok".into(),next_args:vec![70,100,101,102,80,81,82]}),
+            block("query_score1_ok",score1.clone(),ok(),guard(13,"query_select",vec![70,100,101,102,80,81,82,2])),
+            block("query_select",score1,vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
+                i(13,Op::JsonFieldU32(11,12)),i(14,Op::ConstU32(0)),i(15,Op::EqU32(82,14)),i(16,Op::EqU32(13,14))],
+                Terminator::Branch{condition:15,if_true:"query_second".into(),true_args:vec![70,100,101,102,80,81,16],
+                    if_false:"query_request".into(),false_args:vec![70,100,101,102,80]}),
+            block("query_second",{let mut p=choices;p.push(Param{id:16,ty:Type::Bool});p},vec![],
+                Terminator::Branch{condition:16,if_true:"query_request".into(),true_args:vec![70,100,101,102,80],
+                    if_false:"query_request".into(),false_args:vec![70,100,101,102,81]}),
+            block("query_request",chosen.clone(),vec![i(10,literal(B39_QUERY_REQUEST.as_bytes())),i(11,Op::ConstU32(u32::MAX))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![10,83,11],next:"query_written".into(),next_args:vec![70,100,101,102,83]}),
+            block("query_written",chosen_fb.clone(),ok(),guard(13,"query_read_label",vec![70,100,101,102,83])),
+            block("query_read_label",chosen,vec![i(10,literal(B39_EXAMPLES.as_bytes()))],
+                Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"query_label_ok".into(),next_args:vec![70,100,101,102,83]}),
+            block("query_label_ok",chosen_fb.clone(),vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                guard(12,"query_label_check",vec![70,100,101,102,83,2])),
+            block("query_label_check",chosen_fb,vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                i(84,Op::Slice(2,11,12)),i(13,Op::ConstU32(3)),i(14,Op::JsonIndex(84,13)),i(15,literal(b"input")),
+                i(16,Op::JsonFieldBytes(14,15)),i(17,Op::EqBytes(16,83))],
+                guard(17,"filter_sample_3",vec![84,100,101,102]))
+        ]);
+        p.validate().expect("B39 query choice");p
+    }
+
+    #[test]
+    fn s29_b39_query_choice_native(){
+        let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
+        let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
+        let disagreement=b39_disagreement_tool();let dh=disagreement.content_hash().unwrap();
+        for active in [false,true]{
+            let root=b39_query_choice_root(active,&ih,&fh,&dh);let rh=root.content_hash().unwrap();
+            for target_j in [0usize,4,8,20,50,32]{
+                for reverse in [false,true]{
+                    let target=b39_ordinal_rule(target_j);
+                    let inputs=if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
+                        else{vec![vec![1],vec![2],vec![3]]};
+                    let mut examples=inputs.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
+                    let candidates=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
+                    let mut menu=[vec![4u8],vec![21,3]];if reverse{menu.swap(0,1);}
+                    let scores=menu.iter().map(|input|{
+                        let values=candidates.iter().map(|&j|b39_rule_value(b39_ordinal_rule(j),input)).collect::<Vec<_>>();
+                        values.iter().fold(0,|a,&v|a|v)^values.iter().fold(u32::MAX,|a,&v|a&v)
+                    }).collect::<Vec<_>>();
+                    let pick=if active&&scores[0]==0&&scores[1]!=0{1}else{0};
+                    let query=menu[pick].clone();
+                    let initial=serde_json::to_vec(&examples).unwrap();
+                    let menu_bytes=serde_json::to_vec(&menu.iter().map(|input|serde_json::json!({"input":input})).collect::<Vec<_>>()).unwrap();
+                    examples.push(TransformExample{input:query.clone(),output:b39_rule_value(target,&query)});
+                    let revised=serde_json::to_vec(&examples).unwrap();
+                    let survivors=candidates.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&query)==examples[3].output).collect::<Vec<_>>();
+                    let selected=b39_ordinal_rule(survivors[0]);
+                    let startup=30000u64;let mut fees=0u64;
+                    let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
+                    let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                    let mut installs=vec![(format!("/self/versions/{ih}"),interp.canonical_bytes()),
+                        (format!("/self/versions/{fh}"),filter.canonical_bytes()),(B39_EXAMPLES.into(),initial.clone()),
+                        (B39_QUERY_MENU.into(),menu_bytes.clone()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                        ("/self/active".into(),rh.as_bytes().to_vec())];
+                    if active{installs.insert(2,(format!("/self/versions/{dh}"),disagreement.canonical_bytes()));}
+                    for (key,bytes) in installs{
+                        let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;
+                    }
+                    let setup=fees;let mut reads=0;let mut filters=0usize;let mut mask_bytes=vec![];
+                    let mut scored=0usize;let mut requested=false;let mut saved=false;let mut loaded=false;
+                    let mut trials=0usize;let mut execs=0usize;let mut wrong=0usize;let mut response_a=0u64;
+                    while w.state.step<256{
+                        let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                        assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);fees+=r.gas_charged+r.vm_gas_charged;
+                        match w.audit.last().unwrap().action.clone(){
+                            Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
+                                assert_eq!(r.payload,if reads==0{initial.clone()}else{assert!(requested);revised.clone()});reads+=1;
+                            },
+                            Some(Action::Read{key,..}) if key==B39_QUERY_MENU=>{assert_eq!(filters,3);assert_eq!(r.payload,menu_bytes);},
+                            Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
+                                assert!(filters<4);if filters==3{assert!(requested);}
+                                let e=&examples[filters];assert_eq!(serde_json::from_slice::<TransformExample>(&input).unwrap(),*e);
+                                let mut mask=vec![0u8;7];
+                                for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{mask[j/8]|=1<<(j%8);}}
+                                assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(mask.clone()));
+                                if filters<3{mask_bytes.extend(mask);}filters+=1;
+                            },
+                            Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{
+                                assert!(active&&!requested&&filters==3&&scored<2);
+                                let mut expected=mask_bytes.clone();expected.extend(&menu[scored]);assert_eq!(input,expected);
+                                assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(scores[scored]));scored+=1;
+                            },
+                            Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST=>{
+                                assert!(!requested&&!saved);assert_eq!(scored,if active{2}else{0});assert_eq!(filters,3);
+                                assert_eq!(bytes,query);assert_eq!(expected_version,None);requested=true;
+                                // Paid, deterministic fixture response. No true label is visible before the request.
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                                response_a=r.gas_charged+r.vm_gas_charged;fees+=response_a;
+                            },
+                            Some(Action::Exec{program_hash,input,..}) if !saved=>{
+                                assert_eq!(program_hash,ih);assert_eq!(filters,4);assert!(trials<4);
+                                let e=&examples[trials];let mut expected=selected.to_vec();expected.extend(&e.input);assert_eq!(input,expected);
+                                assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(e.output));trials+=1;
+                            },
+                            Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
+                                assert!(!saved&&requested&&trials==4);assert_eq!(expected_version,None);assert_eq!(bytes,selected);saved=true;
+                            },
+                            Some(Action::Read{key,..}) if key==B39_RULE=>{assert!(saved&&!loaded);assert_eq!(r.payload,selected);loaded=true;},
+                            Some(Action::Exec{program_hash,input,..})=>{
+                                assert!(loaded&&execs<24);assert_eq!(program_hash,ih);
+                                let raw=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                                let mut expected=selected.to_vec();expected.extend(&raw);assert_eq!(input,expected);
+                                let value=b39_rule_value(selected,&raw);assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));
+                                if value!=b39_rule_value(target,&raw){wrong+=1;}execs+=1;
+                            },
+                            None=>{},_=>panic!("unexpected B39 query choice action")
+                        }
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                        if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                    }
+                    assert_eq!((reads,filters,trials,execs),(2,4,4,24));assert!(requested&&saved&&loaded);
+                    assert_eq!(wrong,if query==vec![4]&&matches!(target_j,8|20|50){24}else{0});
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
+                    assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                    println!("B39_QUERY active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                }
+            }
+        }
+    }
