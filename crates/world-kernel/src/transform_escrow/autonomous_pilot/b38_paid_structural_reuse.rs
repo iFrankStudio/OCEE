@@ -75,13 +75,61 @@
         p.validate().expect("B38 lean paid production");p
     }
 
-    #[test]
-    fn s29_b38_paid_structural_amortization_native(){b38_paid_reuse_matrix(false);}
+    // B38d.3: the existing trusted contract serializes a one-letter
+    // ASCII task_id. Inspect the actual prefix and closing quote, then
+    // extract that field without reparsing the large input array twice.
+    // A different field order uses the original generic parser instead.
+    fn b38_prefix_direct_root(force_fallback:bool)->Program{
+        let mut p=b38_lean_paid_root(3);
+        let f=&mut p.functions[0];
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};
+        let ctx=||vec![b(99),b(11)];
+        let decode=f.blocks.iter_mut().find(|b|b.id=="b38_lean_offer_decode").unwrap();
+        let mut tail=decode.instructions.split_off(4);
+        assert_eq!(tail[0].id,12);
+        assert_eq!(tail[1].id,13);
+        assert!(matches!(tail[1].op,Op::JsonFieldString(11,12)));
+        tail.drain(0..2);
+        let output=decode.terminator.clone();
+        // Every valid offer is longer than the 14-byte header under the
+        // existing contract. No claim about arbitrary malformed JSON.
+        let expected=if force_fallback{b"{\"task_ID\":\""}else{b"{\"task_id\":\""};
+        assert_eq!(expected.len(),12);
+        decode.instructions.extend([
+            i(40,Op::ConstU32(0)),i(41,Op::ConstU32(12)),i(42,Op::Slice(11,40,41)),
+            i(43,literal(expected)),i(44,Op::EqBytes(42,43))]);
+        decode.terminator=Terminator::Branch{condition:44,if_true:"b38_prefix_close".into(),true_args:vec![99,11],
+            if_false:"b38_prefix_generic".into(),false_args:vec![99,11]};
+        f.blocks.extend([
+            Block{id:"b38_prefix_close".into(),params:ctx(),instructions:vec![
+                i(40,Op::ConstU32(13)),i(41,Op::ByteAt(11,40)),i(42,Op::ConstU32(34)),i(43,Op::EqU32(41,42))],
+                terminator:Terminator::Branch{condition:43,if_true:"b38_prefix_id".into(),true_args:vec![99,11],
+                    if_false:"b38_prefix_generic".into(),false_args:vec![99,11]}},
+            Block{id:"b38_prefix_id".into(),params:ctx(),instructions:vec![
+                i(40,Op::ConstU32(12)),i(41,Op::ConstU32(1)),i(13,Op::Slice(11,40,41))],
+                terminator:Terminator::Jump{target:"b38_prefix_produce".into(),args:vec![99,11,13]}},
+            Block{id:"b38_prefix_generic".into(),params:ctx(),instructions:vec![
+                i(12,literal(b"task_id")),i(13,Op::JsonFieldString(11,12))],
+                terminator:Terminator::Jump{target:"b38_prefix_produce".into(),args:vec![99,11,13]}},
+            Block{id:"b38_prefix_produce".into(),params:vec![b(99),b(11),b(13)],instructions:tail,terminator:output}
+        ]);
+        p.validate().expect("B38 guarded offer prefix");p
+    }
 
     #[test]
-    fn s29_b38_lean_paid_production_native(){b38_paid_reuse_matrix(true);}
+    fn s29_b38_paid_structural_amortization_native(){b38_paid_reuse_matrix(0);}
 
-    fn b38_paid_reuse_matrix(lean:bool){
+    #[test]
+    fn s29_b38_lean_paid_production_native(){b38_paid_reuse_matrix(1);}
+
+    #[test]
+    fn s29_b38_guarded_prefix_production_native(){b38_paid_reuse_matrix(2);}
+
+    fn b38_paid_reuse_matrix(variant:u8){
+        assert!(variant<=2);
+        let lean=variant!=0;
+        let prefix=variant==2;
         let tasks=(0..24usize).map(|j|{
             let input=if j==0{vec![44,7,2]}else{
                 (0..128usize).map(|k|((k*31+j*17+k/10)%256) as u8).collect()
@@ -92,12 +140,13 @@
         let endowment=8060u64;
         assert_eq!(tasks.iter().map(|t|t.1).sum::<u64>(),endowment);
         let mut outcomes=vec![];
-        for &mode in if lean{&[1u8,2,3][..]}else{&[0u8,2][..]}{
+        for &mode in if prefix{&[4u8,5][..]}else if lean{&[1u8,2,3][..]}else{&[0u8,2][..]}{
         let search=mode==2;
-        let direct=mode==3;
-        let root=if lean{b38_lean_paid_root(mode)}else{b38_paid_search_reuse_root(search)};
+        let direct=mode>=3;
+        let root=if prefix{b38_prefix_direct_root(mode==5)}
+            else if lean{b38_lean_paid_root(mode)}else{b38_paid_search_reuse_root(search)};
         let rh=root.content_hash().unwrap();
-        for layout in if lean{&[8u32,10][..]}else{&[8u32,9,10][..]}{
+        for layout in if prefix{&[8u32][..]}else if lean{&[8u32,10][..]}else{&[8u32,9,10][..]}{
             let layout=*layout;
             let old=b38_alias_search_old(layout);let oh=old.content_hash().unwrap();let old_key=format!("/self/versions/{oh}");
             let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
@@ -146,7 +195,14 @@
                     Some(Action::Read{key,..}) if key==&old_key=>{
                         assert!(search&&!production_ready&&k>=32);assert_eq!(r.payload,old.canonical_bytes());
                     },
-                    Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
+                    Some(Action::Read{key,..})=>{
+                        assert_eq!(key,OFFER);
+                        if prefix&&paid>0{
+                            assert!(r.payload.starts_with(b"{\"task_id\":\""));
+                            assert_eq!(r.payload[12],tasks[paid].0.task_id.as_bytes()[0]);
+                            assert_eq!(r.payload[13],b'"');
+                        }
+                    },
                     Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
                         assert!(search&&!production_ready&&first_ref.is_some()&&k>=32);
                         assert_eq!(candidates.len(),trials.len());assert!(candidates.len()<2);
@@ -214,7 +270,9 @@
             assert_eq!(w.state.objects[B38_SEARCH_REG].bytes,if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            if lean{println!("B38_LEAN_PAID mode={mode} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));}
+            if prefix{
+                println!("B38_PREFIX_PAID mode={mode} layout={layout} root={rh} paid={paid} install_A={install} at32_A={at32} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));
+            }else if lean{println!("B38_LEAN_PAID mode={mode} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));}
             else{println!("B38_PAID_REUSE search={search} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));}
             outcomes.push((mode,layout,stop,paid,production_execs,adopted,registry_reads,at32,second_indices));
         }
@@ -222,12 +280,14 @@
         // The original d.1 all-complete prediction was falsified.
         // Retain its original root and reproduce the archived negative
         // result as a regression, not as successful amortization.
-        assert_eq!(outcomes.len(),6);
+        assert_eq!(outcomes.len(),if prefix{2}else{6});
         for (mode,layout,stop,paid,execs,adopted,reads,at32,indices) in outcomes{
-            let search=mode==2;let direct=mode==3;
+            let search=mode==2;let direct=mode>=3;
             assert_eq!((adopted,reads,at32),(search&&layout!=10,if direct{0}else if search{2}else{1},3000));
             assert_eq!(indices,if !search{vec![]}else if layout==9{vec![0]}else{vec![0,1]});
-            if lean{
+            if prefix{
+                assert_eq!((stop,paid,execs),(None,24,0),"guarded direct production and fallback must complete");
+            }else if lean{
                 assert!(paid>1&&paid<=24);
                 assert!(matches!(stop,None|Some(Code::Gas)));
                 if stop.is_none(){assert_eq!(paid,24);}
