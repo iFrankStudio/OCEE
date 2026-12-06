@@ -50,7 +50,19 @@
         }).collect::<Vec<_>>()};
         // 0 direct feedback, 1 fixed continue, 2 fixed stop.
         for mode in [0u8,1,2]{
-        let root=if mode==0{b38_direct_feedback_root()}else{single_resource_fulfillment_root(mode,1)};
+        let root=if mode==0{b38_direct_feedback_root()}else{
+            // B38a.6-r1: the B37 root assumes TWO mandatory tasks.
+            // This experiment has ONE mandatory task and one optional.
+            // Preserve the fixed direct production path, correct only
+            // its task count before execution, and keep old roots intact.
+            let mut p=single_resource_fulfillment_root(mode,1);
+            let header=p.functions[0].blocks.iter_mut().find(|b|b.id=="future_header").unwrap();
+            if let Terminator::RepeatBounded{limit,..}=&mut header.terminator{
+                assert_eq!(*limit,if mode==1{3}else{2});
+                *limit=if mode==1{2}else{1};
+            }else{panic!("fixed baseline task bound");}
+            p.validate().expect("one mandatory one optional fixed policy");p
+        };
         let hash=root.content_hash().unwrap();
         for price in [100u64,400]{
         for pause in [false,true]{

@@ -1,4 +1,4 @@
-name: S29 B38a6 Strong Economic Baselines
+name: S29 B38a6-r1 Correct Fixed Task Bounds
 on:
   push:
     branches: [main]
