@@ -204,29 +204,80 @@
         root.validate().expect("B38 fee-pruned cached verification");root
     }
 
-    #[test]
-    fn s29_b38_structural_search_native(){b38_search_matrix(None,false);}
-
-    #[test]
-    fn s29_b38_structural_alias_native(){
-        for multi in [false,true]{b38_search_matrix(Some(multi),false);}
+    // B38c.4: reserve gate on earned rather than total resources.
+    // The 2200A reserve is a frozen experiment allowance, not a learned
+    // cost estimator. No host-supplied balance or earned-account oracle.
+    const B38_SEARCH_RESERVE:u32=2200;
+    fn b38_financed_search_root(enforce:bool)->Program{
+        let mut root=b38_economic_search_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let report=blocks.iter_mut().find(|b|b.id=="b38_report").unwrap();
+        report.instructions=vec![i(10,literal(b"/sys/resource-status"))];
+        report.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
+            next:"b38_finance_status".into(),next_args:vec![91]};
+        blocks.extend([
+            Block{id:"b38_finance_status".into(),params:vec![u(91),b(2)],instructions:vec![
+                i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"b38_finance_budget".into(),true_args:vec![91,2],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"b38_finance_budget".into(),params:vec![u(91),b(2)],instructions:vec![
+                i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),i(13,Op::Slice(2,11,12)),
+                i(14,literal(b"a_available")),i(15,Op::JsonFieldU32(13,14)),i(16,Op::ConstU32(B38_SEARCH_RESERVE)),
+                i(17,Op::Sub(15,16)),i(18,Op::Sub(91,16)),i(19,Op::ConstU32(0x80000000)),
+                i(20,Op::And(17,19)),i(21,Op::And(18,19)),i(22,Op::Add(20,21)),
+                i(23,Op::ConstBool(enforce))],
+                terminator:Terminator::Branch{condition:23,if_true:"b38_finance_balance_gate".into(),true_args:vec![20,21],
+                    if_false:"b38_finance_begin".into(),false_args:vec![]}},
+            Block{id:"b38_finance_balance_gate".into(),params:vec![u(20),u(21)],instructions:vec![
+                i(10,Op::ConstU32(0)),i(11,Op::EqU32(20,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"b38_finance_credit_gate".into(),true_args:vec![21],
+                    if_false:"b38_finance_defer".into(),false_args:vec![]}},
+            Block{id:"b38_finance_credit_gate".into(),params:vec![u(21)],instructions:vec![
+                i(10,Op::ConstU32(0)),i(11,Op::EqU32(21,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"b38_finance_begin".into(),true_args:vec![],
+                    if_false:"b38_finance_defer".into(),false_args:vec![]}},
+            Block{id:"b38_finance_begin".into(),params:vec![],instructions:vec![i(10,literal(B38_SEARCH_REG.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"b38_search_registry".into(),next_args:vec![]}},
+            Block{id:"b38_finance_defer".into(),params:vec![],instructions:vec![i(10,literal(b"deferred"))],
+                terminator:Terminator::Return{value:10}}
+        ]);
+        root.validate().expect("B38 earned reserve search");root
     }
 
     #[test]
-    fn s29_b38_economic_search_native(){b38_search_matrix(Some(true),true);}
+    fn s29_b38_structural_search_native(){b38_search_matrix(None,false,None);}
 
-    fn b38_search_matrix(multi:Option<bool>,economical:bool){
+    #[test]
+    fn s29_b38_structural_alias_native(){
+        for multi in [false,true]{b38_search_matrix(Some(multi),false,None);}
+    }
+
+    #[test]
+    fn s29_b38_economic_search_native(){b38_search_matrix(Some(true),true,None);}
+
+    #[test]
+    fn s29_b38_earned_search_finance_native(){
+        for enforce in [false,true]{b38_search_matrix(Some(true),true,Some(enforce));}
+    }
+
+    fn b38_search_matrix(multi:Option<bool>,economical:bool,finance:Option<bool>){
         assert!(!economical||multi==Some(true));
-        let root=if economical{b38_economic_search_root()}else{multi.map_or_else(b38_structural_search_root,b38_alias_search_root)};
+        assert!(finance.is_none()||economical);
+        let root=if let Some(enforce)=finance{b38_financed_search_root(enforce)}
+            else if economical{b38_economic_search_root()}else{multi.map_or_else(b38_structural_search_root,b38_alias_search_root)};
         let rh=root.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
         let mut economic_outcomes=vec![];
+        let mut finance_outcomes=vec![];
+        let prices=if finance.is_some(){&[400u64,3000][..]}else{&[400u64][..]};
+        for &price in prices{
         for layout in if multi.is_some(){[8u32,9,10]}else{[2,7,0]}{
             let old=if multi.is_some(){b38_alias_search_old(layout)}else{b38_search_old(layout)};let oh=old.content_hash().unwrap();
-            let old_key=format!("/self/versions/{oh}");let startup=12000u64;let price=400u64;
+            let old_key=format!("/self/versions/{oh}");let startup=12000u64;
             let demand=TableDemand{nonce:[2;16],tag:11,version:7,price};
             let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
                 vec![source.clone()],vec![demand.clone()],price).unwrap();
@@ -236,6 +287,7 @@
             let mut best=None::<String>;let mut best_fee=0u64;let mut adopted=false;let mut read_count=0;let mut used=false;
             let mut second_reference=None;let mut second_trials=vec![];let mut final_correct=None;
             let mut second_reference_count=0usize;let mut second_indices=vec![];
+            let mut expired=None;let mut observations=0usize;let mut gate_balance=None;let mut phase_prefix=0u64;
             for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_SEARCH_REG.into(),oh.as_bytes().to_vec()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
@@ -243,10 +295,11 @@
                 fees+=r.gas_charged+r.vm_gas_charged;if r.code!=Code::Ok{stop=Some(r.code);break;}
             }
             let setup=fees;
-            while stop.is_none()&&w.state.step<128{
+            while stop.is_none()&&w.state.step<if finance.is_some(){256}else{128}{
                 let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                 fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
-                let q=startup.saturating_sub(fees);let balance=startup+credit-fees;
+                let q=if expired.is_some(){0}else{startup.saturating_sub(fees)};
+                let balance=startup+credit-fees-expired.unwrap_or(0);
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-q));
                 assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,price-credit);
@@ -254,12 +307,23 @@
                 match &w.audit.last().unwrap().action{
                     Some(Action::Read{key,..}) if key==B38_SEARCH_REG=>{
                         assert_eq!(paid,1);assert!(read_count<2);
+                        if finance==Some(true){assert!(gate_balance.unwrap().min(credit)>=B38_SEARCH_RESERVE as u64);}
                         assert_eq!(r.payload,if read_count==0{oh.as_bytes()}else if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
                         read_count+=1;
                     },
                     Some(Action::Read{key,..}) if key==&old_key=>assert_eq!(r.payload,old.canonical_bytes()),
                     Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
-                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{},
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{
+                        observations+=1;
+                        if finance.is_some(){
+                            let v:serde_json::Value=serde_json::from_slice(&r.payload).unwrap();
+                            assert_eq!(v["a_available"].as_u64(),Some(balance));
+                            if observations==3{
+                                assert!(expired.is_some());assert_eq!(paid,1);assert_eq!(q,0);
+                                gate_balance=Some(balance);
+                            }else{assert!(observations<=2&&expired.is_none());}
+                        }
+                    },
                     Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
                     Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
                         assert!(reference.is_some());assert_eq!(candidates.len(),trials.len());assert!(candidates.len()<2);
@@ -318,9 +382,24 @@
                     },
                     None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected structural search action")
                 }
+                if finance.is_some()&&observations==2&&expired.is_none(){
+                    assert_eq!(paid,1);assert!(w.state.step<128);
+                    assert!(candidates.is_empty()&&reference.is_none());
+                    let org=w.state.organisms[&ORGANISM_ID].clone();let objects=w.state.objects.clone();let escrow=w.state.table_escrow.clone();
+                    phase_prefix=fees;expired=Some(startup.saturating_sub(fees));
+                    while w.state.step<129{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
+                    let now=&w.state.organisms[&ORGANISM_ID];assert_eq!(now.vm_continuation,org.vm_continuation);
+                    assert_eq!(now.pending_feedback,org.pending_feedback);assert_eq!(w.state.objects,objects);assert_eq!(w.state.table_escrow,escrow);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,price);
+                }
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
             if stop.is_none()&&!w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){stop=Some(Code::Gas);}
+            let deferred=finance.is_some()&&stop.is_none()&&w.state.organisms[&ORGANISM_ID].last_return==Some(Value::Bytes(b"deferred".to_vec()));
+            if deferred{
+                assert_eq!(finance,Some(true));assert!(gate_balance.unwrap().min(credit)<B38_SEARCH_RESERVE as u64);
+                assert_eq!(read_count,0);assert!(candidates.is_empty()&&!adopted&&!used);
+            }
             if stop.is_none()&&used{
                 assert_eq!(paid,1);assert_eq!(trials.len(),2);assert_eq!(adopted,best.is_some());
                 let Some(Value::Bytes(raw))=&w.state.organisms[&ORGANISM_ID].last_return else{panic!("search return")};
@@ -344,23 +423,42 @@
             }
             assert_eq!(w.state.objects[&old_key].bytes,old.canonical_bytes());
             assert_eq!(w.state.objects[B38_SEARCH_REG].bytes,if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
-            let expired=startup.saturating_sub(fees);
+            let expired=expired.unwrap_or_else(||startup.saturating_sub(fees));
             while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
             let final_a=startup+credit-fees-expired;
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
             assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let reference_fee=w.audit.iter().find(|a|matches!(&a.action,Some(Action::Exec{program_hash,..}) if program_hash==&oh)).map(|a|a.result.gas_charged);
-            if economical{
+            if let Some(enforce)=finance{
+                finance_outcomes.push((price,layout,stop,deferred,used,final_correct,adopted,final_a));
+                println!("B38_FINANCE enforce={enforce} price_A={price} layout={layout} root={rh} gate_balance={gate_balance:?} deferred={deferred} candidates={candidates:?} trials={trials:?} second_reference_count={second_reference_count} second_trials={second_trials:?} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} prefix_A={phase_prefix} post_expiry_A={} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true",fees.saturating_sub(phase_prefix));
+            }else if economical{
                 economic_outcomes.push((layout,stop,used,final_correct,adopted,second_reference_count,second_indices.clone()));
                 println!("B38_ECONOMIC_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_reference_count={second_reference_count} second_indices={second_indices:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
             }else if let Some(multi)=multi{
                 println!("B38_ALIAS multi={multi} layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
             }else{println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
         }
+        }
         // Keep all genuine failed trajectories in the log, then distinguish
         // successful execution of the test harness from mechanism acceptance.
-        if economical{
+        if let Some(enforce)=finance{
+            assert_eq!(finance_outcomes.len(),6);
+            for (price,layout,stop,deferred,used,correct,adopted,final_a) in finance_outcomes{
+                if price==3000{
+                    assert_eq!((stop,deferred,used,correct,adopted),(None,false,true,Some(true),layout!=10));
+                    assert!(final_a>0);
+                }else if enforce{
+                    assert_eq!((stop,deferred,used,correct,adopted),(None,true,false,None,false));
+                    assert!(final_a>0);
+                }else{
+                    // Low-income ungated outcome is a measurement, not a
+                    // mandated failure. Never rescue or change its budget.
+                    assert!(!deferred);
+                }
+            }
+        }else if economical{
             assert_eq!(economic_outcomes,vec![
                 (8,None,true,Some(true),true,1,vec![0,1]),
                 (9,None,true,Some(true),true,1,vec![0]),

@@ -1,4 +1,4 @@
-name: S29 B38c3-r1 Cache Argument Slots
+name: S29 B38c4 Earned Search Finance
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b38_structural_alias_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b38_economic_search_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b38_earned_search_finance_native -- --show-output
