@@ -1,4 +1,4 @@
-name: S29 B39c5 Used Knowledge Revision
+name: S29 B39c5 Used Knowledge Revision Retry
 on:
   push:
     branches: [main]
