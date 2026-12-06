@@ -99,8 +99,12 @@
     #[test]
     fn s29_b39_empty_mask_native(){b39_learning_matrix(8);}
 
+    #[test]
+    fn s29_b39_packed_mask_native(){b39_learning_matrix(9);}
+
     fn b39_learning_matrix(variant:u8){
-        let empty_matrix=variant==8;
+        let packed_matrix=variant==9;
+        let empty_matrix=variant==8||packed_matrix;
         let shared_matrix=variant==7||empty_matrix;
         let heldout=variant==6||shared_matrix;
         let budget_matrix=variant==5||heldout;
@@ -110,17 +114,20 @@
         let measured=variant==2;
         let original_filter=if factoring{Some(b39_sample_filter())}else{None};
         let shared_filter=if shared_matrix{Some(b39_sample_filter_shared(true))}else{None};
+        let packed_filter=if packed_matrix{Some(b39_sample_filter_format(true,true))}else{None};
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if empty_matrix{&[6u8,7,8,9][..]}else if shared_matrix{&[1u8,5,6,7][..]}else if heldout{&[0u8,1,2,5][..]}else if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
-            let filter=if shared_matrix&&(6..=9).contains(&mode){shared_filter.as_ref()}else{original_filter.as_ref()};
+        for &mode in if packed_matrix{&[8u8,9,10,11][..]}else if empty_matrix{&[6u8,7,8,9][..]}else if shared_matrix{&[1u8,5,6,7][..]}else if heldout{&[0u8,1,2,5][..]}else if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let packed=packed_matrix&&(mode==10||mode==11);
+            let filter=if packed{packed_filter.as_ref()}else if shared_matrix&&(6..=9).contains(&mode){shared_filter.as_ref()}else{original_filter.as_ref()};
             let fh=filter.map(|p|p.content_hash().unwrap());
-            let early=empty_matrix&&(mode==8||mode==9);
-            let factored=factoring&&(mode==1||mode==6||mode==8);
-            let hybrid=hybrid_matrix&&(mode==2||mode==5||mode==7||mode==9);
-            let prefix=if mode==5||mode==7||mode==9{2usize}else{4usize};
-            let root=if early{b39_empty_mask_root(hybrid,&ih,fh.as_ref().unwrap())}
+            let early=empty_matrix&&(mode==8||mode==9||packed);
+            let factored=factoring&&(mode==1||mode==6||mode==8||mode==10);
+            let hybrid=hybrid_matrix&&(mode==2||mode==5||mode==7||mode==9||mode==11);
+            let prefix=if mode==5||mode==7||mode==9||mode==11{2usize}else{4usize};
+            let root=if packed{b39_packed_mask_root(hybrid,&ih,fh.as_ref().unwrap())}
+                else if early{b39_empty_mask_root(hybrid,&ih,fh.as_ref().unwrap())}
                 else if (mode==5||mode==7)&&budget_matrix{b39_hybrid_prefix_root(&ih,fh.as_ref().unwrap(),prefix as u32)}
                 else if hybrid{b39_hybrid_learning_root(&ih,fh.as_ref().unwrap())}
                 else if factoring{b39_factored_learning_root(factored,&ih,fh.as_ref().unwrap())}
@@ -151,7 +158,8 @@
                         [0,1,1,1]=>28,[1,1,0,2]=>40,[2,1,1,2]=>50,_=>unreachable!()})});
                 }else{assert_eq!(winner,if negative{None}else{Some(match target[3]{0=>1,1=>32,_=>41})});}
                 let empty_at=examples.iter().position(|e|!(0..54).any(|j|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
-                let expected_filters=if early{empty_at.map_or(3,|k|k+1)}else{3};
+                let expected_filters=if packed{(1..=3).find(|&n|!(0..54).any(|j|examples[..n].iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output))).unwrap_or(3)}
+                    else if early{empty_at.map_or(3,|k|k+1)}else{3};
                 let selected=winner.map(b39_ordinal_rule);
                 let specialized=selected.map(b39_specialized_rule);let sh=specialized.as_ref().map(|p|p.content_hash().unwrap());
                 let startup=30000u64;
@@ -190,7 +198,8 @@
                             let e=&examples[filters];
                             assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),*e);
                             let flags=(0..54).map(|j|u8::from(b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
-                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(flags));
+                            let expected=if packed{flags.chunks(8).map(|chunk|chunk.iter().enumerate().fold(0u8,|a,(k,&v)|a|(v<<k))).collect()}else{flags};
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(expected));
                             filters+=1;
                             if filters==expected_filters{ordinal=winner.unwrap_or(54);}
                         },
