@@ -1,4 +1,4 @@
-name: S29 B39b7 Packed Bitmap Intersection
+name: S29 B39c1 Ambiguous Labels
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_empty_mask_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_packed_mask_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_ambiguous_labels_native -- --show-output
