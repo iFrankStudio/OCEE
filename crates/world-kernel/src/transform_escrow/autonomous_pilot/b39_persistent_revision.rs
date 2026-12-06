@@ -108,6 +108,56 @@
         p.validate().expect("B39 persistent revision");p
     }
 
+
+    // B39c.8: only the four read-only relearning filters may retry, once,
+    // and only on the actual Gas receipt. No retry for a CAS or bad payload.
+    fn b39_revision_retry_root(ih:&str,fh:&str)->Program{
+        let mut p=b39_persistent_revision_root_with_use(true,true,ih,fh);
+        let blocks=&mut p.functions[0].blocks;
+        // Both roots always select the factored path. Remove the dead
+        // sequential header and redirect its fail-only successor.
+        for prefix in ["","r_"]{
+            let load=blocks.iter_mut().find(|q|q.id==format!("{prefix}learn_load")).unwrap();
+            let (target,args)=match &load.terminator{
+                Terminator::Branch{if_true,true_args,..}=>(if_true.clone(),true_args.clone()),
+                _=>unreachable!()
+            };
+            load.terminator=Terminator::Jump{target,args};
+            for k in 0..(if prefix.is_empty(){3}else{4}){
+                let compare=blocks.iter_mut().find(|q|q.id==format!("{prefix}learn_compare_{k}")).unwrap();
+                match &mut compare.terminator{
+                    Terminator::Branch{if_false,false_args,..}=>{
+                        *if_false=format!("{prefix}failed");false_args.clear();
+                    },_=>unreachable!()
+                }
+            }
+        }
+        blocks.retain(|q|!matches!(q.id.as_str(),"learn_header"|"r_learn_header"|"learn_next"|"r_learn_next"));
+        for k in 0..4{
+            let name=format!("r_filter_sample_{k}");let attempt=format!("r_filter_attempt_{k}");
+            let checked=format!("r_filter_checked_{k}");let retry=format!("r_filter_retry_{k}");
+            let sample=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            let mut body=sample.clone();body.id=attempt.clone();
+            let params=sample.params.clone();let args=params.iter().map(|p|p.id).collect::<Vec<_>>();
+            sample.instructions.clear();
+            sample.terminator=Terminator::RepeatBounded{limit:2,body:attempt,body_args:args.clone(),
+                done:"r_failed".into(),done_args:vec![]};
+            let check=blocks.iter_mut().find(|q|q.id==checked).unwrap();
+            match &mut check.terminator{
+                Terminator::Branch{if_false,false_args,..}=>{
+                    *if_false=retry.clone();*false_args=args.clone();false_args.push(11);
+                },_=>unreachable!()
+            }
+            let mut retry_params=params;retry_params.push(Param{id:11,ty:Type::Bytes});
+            blocks.extend([body,Block{id:retry,params:retry_params,instructions:vec![
+                Instruction{id:10,op:literal(b"Gas")},Instruction{id:12,op:Op::EqBytes(11,10)}],
+                terminator:Terminator::Branch{condition:12,if_true:name,true_args:args,
+                    if_false:"r_failed".into(),false_args:vec![]}}]);
+        }
+        println!("B39_RETRY_ROOT_BLOCKS count={}",blocks.len());
+        p.validate().expect("B39 bounded Gas retry");p
+    }
+
     #[test]
     fn s29_b39_persistent_revision_native(){b39_persistent_revision_matrix(false);}
 
@@ -116,21 +166,26 @@
 
     #[test]
     fn s29_b39_revision_budget_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),false);}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),false,false);}
     }
 
     #[test]
     fn s29_b39_revision_epoch_resume_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true);}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,false);}
     }
 
-    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None,false);}
+    #[test]
+    fn s29_b39_revision_gas_retry_native(){
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,true);}
+    }
 
-    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>,resume:bool){
+    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None,false,false);}
+
+    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>,resume:bool,retry:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         for &repair in if limit.is_some(){&[true][..]}else{&[false,true][..]}{
-            let root=if used{b39_persistent_revision_root_with_use(repair,true,&ih,&fh)}else{b39_persistent_revision_root(repair,&ih,&fh)};let rh=root.content_hash().unwrap();
+            let root=if retry{b39_revision_retry_root(&ih,&fh)}else if used{b39_persistent_revision_root_with_use(repair,true,&ih,&fh)}else{b39_persistent_revision_root(repair,&ih,&fh)};let rh=root.content_hash().unwrap();
             for &target_j in if limit.is_some(){&[8usize,20,50,54][..]}else{&[0usize,4,8,20,50,32,54][..]}{
                 let negative=target_j==54;let target=b39_ordinal_rule(if negative{0}else{target_j});
                 let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
@@ -174,6 +229,14 @@
                         if !resume{break;}
                         interrupted_step=w.state.step;interrupted_filters=filters;
                         gas_action=w.audit.last().unwrap().action.is_some();
+                        if retry&&gas_action{
+                            match &w.audit.last().unwrap().action{
+                                Some(Action::Exec{program_hash,input,..})=>{
+                                    assert_eq!(program_hash,&fh);assert!(filters>=3&&filters<7);
+                                    assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),examples[filters-3]);
+                                },_=>panic!("Gas outside retryable filter")
+                            }
+                        }
                         expired=w.state.nodes[&NodeId::A].gas_available;
                         let saved_host=w.state.organisms[&ORGANISM_ID].clone();
                         let saved_rule=w.state.objects[B39_RULE].clone();
@@ -278,19 +341,19 @@
                     let object=&w.state.objects[B39_RULE];
                     // VM exhaustion preserves the next microstep; an actual failed
                     // world call instead delivers a failure receipt to the existing guard.
-                    let completed=!gas_action&&!negative;
+                    let completed=(!gas_action||retry)&&!negative;
                     if completed{
                         assert_eq!((writes,filters,trials,execs),(3,7,7,24));
                         assert_eq!(object.version,2);assert_eq!(object.bytes,final_rule.unwrap().to_vec());
                     }else{
                         assert_eq!(writes,2);assert_eq!(execs,0);assert_eq!(object.version,1);assert!(object.bytes.is_empty());
-                        assert_eq!(trials,3);assert_eq!(filters,if gas_action{interrupted_filters}else{7});
+                        assert_eq!(trials,3);assert_eq!(filters,if gas_action&&!retry{interrupted_filters}else{7});
                     }
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if completed{24}else{u32::MAX})));
                     assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_REVISION_RESUME target={target_j} root={rh} budget={startup} gas_action={gas_action} interrupted_step={interrupted_step} interrupted_filters={interrupted_filters} idle_ticks={idle_ticks} expired_A={expired} completed={completed} version={} writes={writes} filters={filters} trials={trials} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,ledger-fees);
+                    println!("B39_REVISION_RESUME retry={retry} target={target_j} root={rh} budget={startup} gas_action={gas_action} interrupted_step={interrupted_step} interrupted_filters={interrupted_filters} idle_ticks={idle_ticks} expired_A={expired} completed={completed} version={} writes={writes} filters={filters} trials={trials} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,ledger-fees);
                     continue;
                 }
                 if limit.is_some(){
