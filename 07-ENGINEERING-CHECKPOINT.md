@@ -2026,3 +2026,7 @@
 ### 2026-12-06 — B38d.3 验收、摘要链收束与 B39a.1 组合表示基准
 - [CI #47605096098](https://github.com/iFrankStudio/OCEE/actions/runs/47605096098/job/145941786972) @0409ff4：d.3原生1/1 (4.21s)，两轨迹精确复演，d.2回归1/1 (14.19s)。[证据](./experiments/E001/evidence/B38d3-guarded-prefix-native.txt)。两臂24项，原直接费用5493A、最终2717A；前缀快路径5092A、最终3118A，首款后净+118A，后续稳定214A/项（首项216A），真实220A收入；强制回退5700A、最终2510A；两臂安装1855A。正增长仅首款后有限链，安装临时额度、研究者路径优化，不证明开放演化或完整自筹生命周期。单一原语摘要链不再作结构创新主线。
 - [B39a.1 协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：继承S34/S36有限组合语法，三规则×代码专用图/四字节数据解释器，真实安装/加载/24次隔离EXEC、独立参考、全费用及精确复演；同等先验知识，不含学习/生产收入，宿主组装输入，明确是表示基准。原d.3回归，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39a.1 验收及 B39a.2 活动VM编译（冻结与实现）
+- [CI #47605466967](https://github.com/iFrankStudio/OCEE/actions/runs/47605466967/job/145942943903) @8922a99：a.1原生1/1 (1.39s)，6轨迹精确复演，d.3回归1/1 (6.60s)。[证据](./experiments/E001/evidence/B39a1-composition-representation-native.txt)。解释器/专用三规则隔离24次1212/282、1404/330、1428/378A，总1566/313、1758/365、1782/416A。解释器5540B，专用328/387/439B；共享解释器一次安装，宿主生成专用图，不证明真实编译净收益。
+- [B39a.2协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：同样规则和共享解释器，活动VM实际读规则、RewriteOp三次/AppendInstructions、hash、付费版本/登记及重新读取，随后共同24次执行循环，数据臂VM付费拼接描述符。三规则×两臂6轨迹，独立输出/全账/复演，原a.1回归，非学习/持久收入，待原生。G0 GO/G1,G2 NO-GO。
