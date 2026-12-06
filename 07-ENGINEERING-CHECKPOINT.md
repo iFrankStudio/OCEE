@@ -2042,3 +2042,7 @@
 ### 2026-12-06 — B39a.4 验收及 B39a.5 真实费用观察（冻结与实现）
 - [CI #47609445408](https://github.com/iFrankStudio/OCEE/actions/runs/47609445408/job/145955506902) @7ab7844：a.4原生1/1 (31.42s)，12轨迹精确复演，a.3回归1/1 (19.21s)。[证据](./experiments/E001/evidence/B39a4-workload-choice-native.txt)。等权四环境全运行19232/18664/17990A，安装各6596A，16门节1242/674A。短解释长编译均正确完成；门人为冻结。
 - [B39a.5协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：最后匹配学习EXEC实际gas_charged保存/加载，F及深度驱动人为成本模型T=ceil((550+40d)/(F-(6+2d)+8))；6/14/24需求、两规则、固定16/观察/固定14三臂18轨迹，计观察及安装费、真实选择/复演；原a.4回归。非自主完整成本学习，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39a.5 验收与负收益、B39b.1 共享特征学习（冻结与实现）
+- [CI #47610451057](https://github.com/iFrankStudio/OCEE/actions/runs/47610451057/job/145958677972) @71202db：a.5原生1/1 (49.70s)，18轨迹精确复演，a.4回归1/1 (31.65s)。[证据](./experiments/E001/evidence/B39a5-measured-workload-native.txt)。实测39/48A均得14门，固定16/观察/固定14运行27200/27498/27102A、安装9894/10812/9894A，观察每轨迹多66运行+153安装，未改善决定；保留负结果。
+- [B39b.1协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：针对474/4402/5568A学习费，三样例真实执行共享特征筛选器，每次返回54位匹配字节，VM交集选择后原解释器3次复验；同样预装/读写与24次解释，三正及无解×两臂8轨迹，原a.5回归。实际mask/账本/复演，非自主发明优化、非收入，待原生。G0 GO/G1,G2 NO-GO。

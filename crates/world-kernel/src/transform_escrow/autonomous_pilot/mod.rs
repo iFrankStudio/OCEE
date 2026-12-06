@@ -49,3 +49,4 @@ include!("b39_runtime_compilation.rs");
 include!("b39_label_learning.rs");
 include!("b39_workload_choice.rs");
 include!("b39_measured_workload.rs");
+include!("b39_factored_learning.rs");

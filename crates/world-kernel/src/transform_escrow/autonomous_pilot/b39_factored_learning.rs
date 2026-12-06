@@ -1,0 +1,88 @@
+
+    // B39b.1: factor the finite grammar across candidates. Every sample
+    // gets a real, metered vector of 54 match flags. The three primitive
+    // features are computed once, not once per descriptor.
+    fn b39_sample_filter()->Program{
+        let i=|id,op|Instruction{id,op};
+        let mut ins=vec![
+            i(1,literal(b"input")),i(2,Op::JsonFieldBytes(0,1)),i(3,literal(b"output")),
+            i(4,Op::JsonFieldU32(0,3)),i(5,Op::ConstU32(0)),
+            i(6,Op::Len(2)),i(7,Op::XorFold(2)),i(8,Op::ByteAt(2,5)),
+            i(9,Op::ConstU32(1)),i(10,Op::ConstU32(0x80000000))];
+        let mut next=20u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let features=[6,7,8];
+        let mut flags=vec![];
+        for j in 0..54{
+            let r=b39_ordinal_rule(j);
+            let a=features[usize::from(r[0])];let b=features[usize::from(r[1])];
+            let mut result=emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)});
+            for _ in 0..r[3]{result=emit(Op::Add(result,6));}
+            // For the frozen nonnegative labels < 2^31, xor is also
+            // < 2^31. Its decrement has the sign bit iff xor == 0.
+            let diff=emit(Op::Xor(result,4));let minus=emit(Op::Sub(diff,9));
+            let bit=emit(Op::And(minus,10));let flag=emit(Op::Div(bit,10));
+            flags.push(emit(Op::PackByte(flag)));
+        }
+        // Balanced concatenation avoids repeatedly copying a growing vector.
+        while flags.len()>1{
+            flags=flags.chunks(2).map(|pair|if pair.len()==2{emit(Op::Concat(pair[0],pair[1]))}else{pair[0]}).collect();
+        }
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![Block{
+                id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],instructions:ins,
+                terminator:Terminator::Return{value:flags[0]}}]}]};
+        p.validate().expect("B39 factored sample filter");p
+    }
+
+    fn b39_factored_learning_root(factored:bool,ih:&str,fh:&str)->Program{
+        let mut p=b39_learning_root(false,ih);
+        let f=&mut p.functions[0];
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let load=f.blocks.iter_mut().find(|b|b.id=="learn_load").unwrap();
+        load.instructions.push(i(90,Op::ConstBool(factored)));
+        load.terminator=Terminator::Branch{condition:90,if_true:"filter_sample_0".into(),true_args:vec![70],
+            if_false:"learn_header".into(),false_args:vec![70,71]};
+        for k in 0..3u32{
+            let name=format!("filter_sample_{k}");let checked=format!("filter_checked_{k}");
+            let decode=format!("filter_decode_{k}");let next=if k==2{"filter_start".into()}else{format!("filter_sample_{}",k+1)};
+            let mut params=vec![b(70)];for j in 0..k{params.push(b(100+j));}
+            let args=params.iter().map(|p|p.id).collect::<Vec<_>>();
+            f.blocks.push(block(&name,params.clone(),vec![
+                i(10,Op::ConstU32(k)),i(11,Op::JsonIndex(70,10)),i(12,literal(fh.as_bytes()))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![12,11],next:checked.clone(),next_args:args.clone()}));
+            params.push(b(2));let mut with_fb=args.clone();with_fb.push(2);
+            f.blocks.push(block(&checked,params.clone(),vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),
+                i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],guard(13,&decode,with_fb)));
+            let mut next_args=args;next_args.push(100+k);
+            f.blocks.push(block(&decode,params,vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),
+                i(100+k,Op::JsonFieldBytes(11,12)),i(13,Op::Len(100+k)),i(14,Op::ConstU32(54)),i(15,Op::EqU32(13,14))],
+                guard(15,&next,next_args)));
+        }
+        let ctx=||vec![b(70),b(100),b(101),b(102),u(71)];
+        f.blocks.extend([
+            block("filter_start",vec![b(70),b(100),b(101),b(102)],vec![i(71,Op::ConstU32(0))],
+                jump("filter_header",vec![70,100,101,102,71])),
+            block("filter_header",ctx(),vec![],Terminator::RepeatBounded{limit:54,body:"filter_try".into(),
+                body_args:vec![70,100,101,102,71],done:"failed".into(),done_args:vec![]}),
+            block("filter_try",ctx(),vec![i(10,Op::ByteAt(100,71)),i(11,Op::ByteAt(101,71)),i(12,Op::ByteAt(102,71)),
+                i(13,Op::And(10,11)),i(14,Op::And(13,12)),i(15,Op::ConstU32(1)),i(16,Op::EqU32(14,15))],
+                Terminator::Branch{condition:16,if_true:"learn_candidate".into(),true_args:vec![70,71],
+                    if_false:"filter_next".into(),false_args:vec![70,100,101,102,71]}),
+            block("filter_next",ctx(),vec![i(10,Op::ConstU32(1)),i(72,Op::Add(71,10))],
+                jump("filter_header",vec![70,100,101,102,72]))
+        ]);
+        // Independently verify the chosen descriptor on all original
+        // labels using the already-installed interpreter. No silent
+        // publication if the filter disagrees; fail closed.
+        if factored{
+            let next=f.blocks.iter_mut().find(|b|b.id=="learn_next").unwrap();
+            next.instructions.clear();next.terminator=jump("failed",vec![]);
+        }
+        p.validate().expect("B39 factored learning root");p
+    }
