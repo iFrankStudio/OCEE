@@ -134,3 +134,24 @@
         // Filter verification mismatch at >=4 fails closed.
         p.validate().expect("B39 hybrid finite learning");p
     }
+
+    // B39b.6: an empty per-sample mask is a proof of inconsistency.
+    // No change to the filter, candidate ordering, or positive verification.
+    fn b39_empty_mask_root(hybrid:bool,ih:&str,fh:&str)->Program{
+        let mut p=if hybrid{b39_hybrid_prefix_root(ih,fh,2)}else{b39_factored_learning_root(true,ih,fh)};
+        let blocks=&mut p.functions[0].blocks;
+        for k in 0..3u32{
+            let name=format!("filter_decode_{k}");
+            let check=format!("filter_nonempty_{k}");
+            let decode=blocks.iter_mut().find(|b|b.id==name).unwrap();
+            let (next,args)=match &mut decode.terminator{
+                Terminator::Branch{if_true,true_args,..}=>{
+                    let next=std::mem::replace(if_true,check.clone());(next,true_args.clone())
+                },_=>unreachable!()
+            };
+            blocks.push(Block{id:check,params:args.iter().map(|&id|Param{id,ty:Type::Bytes}).collect(),
+                instructions:vec![Instruction{id:10,op:literal(&[0u8;54])},Instruction{id:11,op:Op::EqBytes(100+k,10)}],
+                terminator:Terminator::Branch{condition:11,if_true:"failed".into(),true_args:vec![],if_false:next,false_args:args}});
+        }
+        p.validate().expect("B39 empty-mask early rejection");p
+    }
