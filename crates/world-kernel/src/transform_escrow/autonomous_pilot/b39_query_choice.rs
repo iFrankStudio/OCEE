@@ -9,7 +9,12 @@
 
     // Group only algebraically identical predictions, never candidates by
     // observed labels. A group is active iff any of its ordinals survives.
-    fn b39_disagreement_tool_grouped(grouped:bool)->Program{
+    fn b39_disagreement_tool_grouped(grouped:bool)->Program{b39_disagreement_tool_bitmap(grouped,false)}
+
+    // B39d.6: group membership is tested by intersecting the live
+    // bitmap with fixed algebraic-group membership masks per byte.
+    fn b39_disagreement_tool_bitmap(grouped:bool,compact:bool)->Program{
+        assert!(!compact||grouped);
         let mut ins=vec![];let mut next=1u32;
         let mut emit=|op:Op|{let id=next;next+=1;ins.push(Instruction{id,op});id};
         let zero=emit(Op::ConstU32(0));let one=emit(Op::ConstU32(1));
@@ -33,6 +38,7 @@
                 else{let a=features[r[0] as usize];let b=features[r[1] as usize];
                     emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)})};
             predictions.push(pred);
+            if compact{groups.entry(pred).or_default().push(j as u32);continue;}
             let bit=emit(Op::And(masks[j/8],bits[j%8]));let flag=emit(Op::Div(bit,bits[j%8]));
             if grouped{groups.entry(pred).or_default().push(flag);continue;}
             let mask=emit(Op::Sub(zero,flag));let masked=emit(Op::And(pred,mask));
@@ -43,10 +49,26 @@
         if grouped{
             let high=emit(Op::ConstU32(0x80000000));
             for (pred,flags) in groups{
-                let mut count=flags[0];
-                for &flag in &flags[1..]{count=emit(Op::Add(count,flag));}
-                let flag=if flags.len()==1{count}else{
-                    let neg=emit(Op::Sub(zero,count));let bit=emit(Op::And(neg,high));emit(Op::Div(bit,high))
+                let flag=if compact{
+                    let mut membership=[0u32;7];
+                    for &j in &flags{membership[(j/8) as usize]|=1u32<<(j%8);}
+                    let mut live=vec![];
+                    for (k,&m) in membership.iter().enumerate(){
+                        if m!=0{
+                            let mask=if m.is_power_of_two(){bits[m.trailing_zeros() as usize]}else{emit(Op::ConstU32(m))};
+                            live.push(emit(Op::And(masks[k],mask)));
+                        }
+                    }
+                    let mut count=live[0];
+                    for &v in &live[1..]{count=emit(Op::Add(count,v));}
+                    if flags.len()==1{emit(Op::Div(count,bits[(flags[0]%8) as usize]))}
+                    else{let neg=emit(Op::Sub(zero,count));let bit=emit(Op::And(neg,high));emit(Op::Div(bit,high))}
+                }else{
+                    let mut count=flags[0];
+                    for &flag in &flags[1..]{count=emit(Op::Add(count,flag));}
+                    if flags.len()==1{count}else{
+                        let neg=emit(Op::Sub(zero,count));let bit=emit(Op::And(neg,high));emit(Op::Div(bit,high))
+                    }
                 };
                 let mask=emit(Op::Sub(zero,flag));let masked=emit(Op::And(pred,mask));
                 let inverse=emit(Op::Sub(all,mask));let neutral=emit(Op::Add(masked,inverse));
@@ -163,21 +185,24 @@
     }
 
     #[test]
-    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false);}
+    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false,false);}
 
     #[test]
-    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false);}
+    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false);}
+    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false,false);}
 
     #[test]
-    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true);}
+    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true,false);}
 
-    fn b39_query_matrix(generated:bool,order:bool,cost:bool){
+    #[test]
+    fn s29_b39_query_bitmap_native(){b39_query_matrix(true,true,true,true);}
+
+    fn b39_query_matrix(generated:bool,order:bool,cost:bool,compact:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let disagreement=if cost{b39_disagreement_tool_grouped(true)}else{b39_disagreement_tool()};let dh=disagreement.content_hash().unwrap();
+        let disagreement=if compact{b39_disagreement_tool_bitmap(true,true)}else if cost{b39_disagreement_tool_grouped(true)}else{b39_disagreement_tool()};let dh=disagreement.content_hash().unwrap();
         for &mode in if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
             let active=mode==1||mode==3;
             let root=if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
@@ -276,7 +301,7 @@
                     assert_eq!(wrong,if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_QUERY cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                    println!("B39_QUERY compact={compact} cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
                 }
             }
         }
