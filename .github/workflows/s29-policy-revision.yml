@@ -1,4 +1,4 @@
-name: S29 B39a2 Runtime Compilation
+name: S29 B39a3 Learn Then Compile
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_composition_representation_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_runtime_compilation_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_learn_then_compile_native -- --show-output

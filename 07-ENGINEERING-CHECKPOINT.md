@@ -2030,3 +2030,7 @@
 ### 2026-12-06 — B39a.1 验收及 B39a.2 活动VM编译（冻结与实现）
 - [CI #47605466967](https://github.com/iFrankStudio/OCEE/actions/runs/47605466967/job/145942943903) @8922a99：a.1原生1/1 (1.39s)，6轨迹精确复演，d.3回归1/1 (6.60s)。[证据](./experiments/E001/evidence/B39a1-composition-representation-native.txt)。解释器/专用三规则隔离24次1212/282、1404/330、1428/378A，总1566/313、1758/365、1782/416A。解释器5540B，专用328/387/439B；共享解释器一次安装，宿主生成专用图，不证明真实编译净收益。
 - [B39a.2协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：同样规则和共享解释器，活动VM实际读规则、RewriteOp三次/AppendInstructions、hash、付费版本/登记及重新读取，随后共同24次执行循环，数据臂VM付费拼接描述符。三规则×两臂6轨迹，独立输出/全账/复演，原a.1回归，非学习/持久收入，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39a.2 验收及 B39a.3 同知识获取后编译（冻结与实现）
+- [CI #47608732822](https://github.com/iFrankStudio/OCEE/actions/runs/47608732822/job/145953260922) @0124907：a.2原生1/1 (4.54s)，6轨迹精确复演，a.1回归1/1 (1.32s)。[证据](./experiments/E001/evidence/B39a2-runtime-compilation-native.txt)。三规则实际生成/登记/再读，准备555/596/628 vs5A、完整运行2035/2124/2204 vs2632/2824/2848A，等安装944A，净节597/700/644A，调用前缀交叉13/12/13次。预置规则，无收入或学习。
+- [B39a.3协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：从三条实际读取的标签而非预置规则出发，共享解释器真实逐候选EXEC，枚举54描述、首不一致淘汰、全部匹配才写/读规则，再编译或解释24次；6正轨迹+1无解负对照，真实全费和复演，原a.2回归。临时30000A/256tick覆盖学习，非持久融资、有限语法及研究者标签。待原生。G0 GO/G1,G2 NO-GO。

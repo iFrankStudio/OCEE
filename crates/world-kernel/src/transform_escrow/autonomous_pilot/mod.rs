@@ -46,3 +46,4 @@ include!("b38_structural_search.rs");
 include!("b38_paid_structural_reuse.rs");
 include!("b39_composition_representation.rs");
 include!("b39_runtime_compilation.rs");
+include!("b39_label_learning.rs");

@@ -1,0 +1,179 @@
+
+    const B39_EXAMPLES:&str="/self/b39-examples";
+
+    // B39a.3: acquire the same descriptor through actual interpreter
+    // executions before deciding its representation. No descriptor, rule
+    // number, specialized version, or winning hash is installed at genesis.
+    fn b39_learning_root(compile:bool,ih:&str)->Program{
+        let mut root=b39_compile_reuse_root(compile,ih);
+        let f=&mut root.functions[0];
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let entry=f.blocks.iter_mut().find(|b|b.id=="entry").unwrap();
+        let mut original=entry.clone();original.id="learned_entry".into();
+        entry.instructions=vec![i(10,literal(B39_EXAMPLES.as_bytes()))];
+        entry.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"learn_status".into(),next_args:vec![]};
+        let ctx=||vec![b(70),u(71),b(80)];
+        let args=||vec![70,71,80];
+        f.blocks.extend([
+            original,
+            block("learn_status",vec![b(2)],vec![i(1,Op::ConstU32(0)),i(3,Op::ByteAt(2,1)),i(4,Op::EqU32(1,3))],
+                guard(4,"learn_load",vec![2])),
+            block("learn_load",vec![b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                i(70,Op::Slice(2,11,12)),i(71,Op::ConstU32(0))],jump("learn_header",vec![70,71])),
+            block("learn_header",vec![b(70),u(71)],vec![],Terminator::RepeatBounded{limit:54,
+                body:"learn_candidate".into(),body_args:vec![70,71],done:"failed".into(),done_args:vec![]}),
+            block("learn_candidate",vec![b(70),u(71)],vec![
+                i(10,Op::ConstU32(3)),i(11,Op::ConstU32(9)),i(12,Op::ConstU32(2)),i(13,Op::ConstU32(18)),
+                i(14,Op::Mod(71,10)),i(15,Op::Div(71,10)),i(16,Op::Mod(15,10)),
+                i(17,Op::Div(71,11)),i(18,Op::Mod(17,12)),i(19,Op::Div(71,13)),
+                i(20,Op::PackByte(14)),i(21,Op::PackByte(16)),i(22,Op::PackByte(18)),i(23,Op::PackByte(19)),
+                i(80,Op::Concat4(20,21,22,23))],jump("learn_sample_0",args())),
+            block("learn_next",vec![b(70),u(71)],vec![i(10,Op::ConstU32(1)),i(72,Op::Add(71,10))],
+                jump("learn_header",vec![70,72])),
+            block("learn_save",ctx(),vec![i(10,literal(B39_RULE.as_bytes())),i(11,Op::ConstU32(u32::MAX))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![10,80,11],next:"learn_saved".into(),next_args:vec![]}),
+            block("learn_saved",vec![b(2)],vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),
+                i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],guard(13,"learn_resume",vec![])),
+            block("learn_resume",vec![],vec![i(10,literal(b""))],jump("learned_entry",vec![10]))
+        ]);
+        for k in 0..3u32{
+            let sample=format!("learn_sample_{k}");let check=format!("learn_check_{k}");let compare=format!("learn_compare_{k}");
+            let next=if k==2{"learn_save".into()}else{format!("learn_sample_{}",k+1)};
+            f.blocks.push(block(&sample,ctx(),vec![
+                i(10,Op::ConstU32(k)),i(11,Op::JsonIndex(70,10)),
+                i(12,literal(b"input")),i(13,Op::JsonFieldBytes(11,12)),i(14,literal(b"output")),
+                i(81,Op::JsonFieldU32(11,14)),i(82,Op::Concat(80,13)),i(60,literal(ih.as_bytes()))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![60,82],next:check.clone(),next_args:vec![70,71,80,81]}));
+            let mut check_params=ctx();check_params.extend([u(81),b(2)]);
+            f.blocks.push(block(&check,check_params.clone(),vec![
+                i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                guard(13,&compare,vec![70,71,80,81,2])));
+            f.blocks.push(block(&compare,check_params,vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
+                i(13,Op::JsonFieldU32(11,12)),i(14,Op::EqU32(13,81))],
+                Terminator::Branch{condition:14,if_true:next,true_args:args(),if_false:"learn_next".into(),false_args:vec![70,71]}));
+        }
+        root.validate().expect("B39 common label-driven learning");root
+    }
+
+    fn b39_rule_value(rule:[u8;4],input:&[u8])->u32{
+        let unary=|k|match k{0=>input.len() as u32,1=>input.iter().fold(0u32,|a,&v|a^u32::from(v)),
+            2=>u32::from(input[0]),_=>panic!("invalid descriptor")};
+        let a=unary(rule[0]);let b=unary(rule[1]);
+        (if rule[2]==0{a+b}else{a^b})+u32::from(rule[3])*input.len() as u32
+    }
+
+    fn b39_ordinal_rule(j:usize)->[u8;4]{
+        [(j%3) as u8,(j/3%3) as u8,(j/9%2) as u8,(j/18) as u8]
+    }
+
+    #[test]
+    fn s29_b39_learn_then_compile_native(){
+        let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
+        let mut outcomes=vec![];
+        for compile in [false,true]{
+            let root=b39_learning_root(compile,&ih);let rh=root.content_hash().unwrap();
+            for (target,negative) in [([0u8,1,0,0],false),([2,1,1,1],false),([1,2,0,2],false),([0,0,0,0],true)]{
+                if negative&&!compile{continue;}
+                let samples=[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]];
+                let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{
+                    input:input.clone(),output:if negative&&k==0{1_000_000}else{b39_rule_value(target,input)}
+                }).collect::<Vec<_>>();
+                let labels=serde_json::to_vec(&examples).unwrap();
+                let winner=(0..54).find(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
+                assert_eq!(winner,if negative{None}else{Some(match target[3]{0=>1,1=>32,_=>41})});
+                let selected=winner.map(b39_ordinal_rule);
+                let specialized=selected.map(b39_specialized_rule);let sh=specialized.as_ref().map(|p|p.content_hash().unwrap());
+                let startup=30000u64;
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                for (key,bytes) in [(format!("/self/versions/{ih}"),interp.canonical_bytes()),(B39_EXAMPLES.into(),labels.clone()),
+                    (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                    fees+=r.gas_charged+r.vm_gas_charged;
+                }
+                assert!(!w.state.objects.contains_key(B39_RULE));assert!(!w.state.objects.contains_key(B39_COMPILED));
+                let setup=fees;let mut stop=None;let mut examples_read=false;let mut saved=false;let mut loaded=false;
+                let mut created=false;let mut registered=false;let mut reread=false;
+                let mut ordinal=0usize;let mut sample_index=0usize;let mut learning_execs=0usize;let mut matched=false;
+                let mut execs=0usize;let mut learn_fee=None;let mut prepare_fee=None;let mut prefixes=vec![];
+                while w.state.step<256{
+                    let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                    fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                    if r.code!=Code::Ok{stop=Some(r.code);break;}
+                    match &w.audit.last().unwrap().action{
+                        Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
+                            assert!(!examples_read);assert_eq!(r.payload,labels);examples_read=true;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if !saved=>{
+                            assert!(examples_read&&!matched&&ordinal<54);assert_eq!(program_hash,&ih);
+                            let descriptor=b39_ordinal_rule(ordinal);let e=&examples[sample_index];
+                            let mut actual=descriptor.to_vec();actual.extend(&e.input);assert_eq!(input,&actual);
+                            let value=b39_rule_value(descriptor,&e.input);
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));
+                            learning_execs+=1;
+                            if value==e.output{
+                                sample_index+=1;if sample_index==3{matched=true;}
+                            }else{ordinal+=1;sample_index=0;}
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
+                            assert!(matched&&!saved&&!negative);assert_eq!(Some(ordinal),winner);
+                            assert_eq!(bytes,&selected.unwrap().to_vec());assert_eq!(*expected_version,None);
+                            saved=true;learn_fee=Some(fees-setup);
+                        },
+                        Some(Action::Read{key,..}) if key==B39_RULE=>{
+                            assert!(saved&&!loaded);assert_eq!(r.payload,selected.unwrap());loaded=true;
+                            if !compile{prepare_fee=Some(fees-setup);}
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
+                            assert!(compile&&loaded&&!created);assert_eq!(*expected_version,None);
+                            assert_eq!(key,&format!("/self/versions/{}",sh.as_ref().unwrap()));
+                            assert_eq!(bytes,&specialized.as_ref().unwrap().canonical_bytes());created=true;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_COMPILED=>{
+                            assert!(compile&&created&&!registered);assert_eq!(*expected_version,None);
+                            assert_eq!(bytes,sh.as_ref().unwrap().as_bytes());registered=true;
+                        },
+                        Some(Action::Read{key,..}) if key==B39_COMPILED=>{
+                            assert!(compile&&registered&&!reread);assert_eq!(r.payload,sh.as_ref().unwrap().as_bytes());
+                            reread=true;prepare_fee=Some(fees-setup);
+                        },
+                        Some(Action::Exec{program_hash,input,..})=>{
+                            assert!(loaded&&execs<24&&!negative);if compile{assert!(reread);}
+                            let raw=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                            let actual=if compile{raw.clone()}else{let mut v=selected.unwrap().to_vec();v.extend(&raw);v};
+                            assert_eq!(input,&actual);assert_eq!(program_hash,if compile{sh.as_ref().unwrap()}else{&ih});
+                            assert_eq!(b39_rule_value(selected.unwrap(),&raw),b39_rule_value(target,&raw));
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(b39_rule_value(target,&raw)));
+                            execs+=1;prefixes.push(fees-setup);
+                        },
+                        None=>{},_=>panic!("unexpected label learning action")
+                    }
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                let returned=w.state.organisms[&ORGANISM_ID].last_return.clone();
+                assert_eq!(w.state.objects.contains_key(B39_RULE),saved);assert_eq!(w.state.objects.contains_key(B39_COMPILED),registered);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
+                println!("B39_LEARN compile={compile} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} matched={matched} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));
+                outcomes.push((compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned));
+            }
+        }
+        assert_eq!(outcomes.len(),7);
+        for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned) in outcomes{
+            if negative{
+                assert_eq!((stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned),
+                    (None,54,false,false,false,false,false,false,0,Some(Value::U32(u32::MAX))));
+            }else{
+                assert_eq!((stop,matched,saved,loaded,created,registered,reread,execs,returned),
+                    (None,true,true,true,compile,compile,compile,24,Some(Value::U32(24))));
+            }
+        }
+    }
