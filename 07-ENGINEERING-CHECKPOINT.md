@@ -2102,3 +2102,7 @@
 ### 2026-12-06 — B39c.6 验收及 B39c.7 周期补给恢复
 - B39c.6 [CI #47621925980](https://github.com/iFrankStudio/OCEE/actions/runs/47621925980/job/145994720846) @6376f02：原生1/1 (21.60s)，8轨迹精确复演，c.5回归1/1 (63.76s)。原修复根927bbfc不变，6500A四环境均完成初始3筛选而重学0次，余额0/0/1/0A；7000A均完成重学2次，余额1/2/0/0A。全部Gas停止时CAS空v1、无v2、无新产出，旧3产出历史保留。仅验证选定预算的首次耗尽截面，不证明自动恢复。 [证据](./experiments/E001/evidence/B39c6-revision-budget-native.txt)。
 - [B39c.7协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：同根、四环境×双预算8轨迹，Gas后宿主仅NOOP推进至epoch边界，自然补给后原续体继续，区分VM耗尽与world action失败反馈；空v1/正确v2、后续产出、跨epoch账本与精确复演，c.6回归。非自主等待或赚钱，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39c.7 验收及 B39c.8 Gas反馈重试
+- B39c.7 [CI #47640101465](https://github.com/iFrankStudio/OCEE/actions/runs/47640101465/job/146052297051) @0389c87：原生1/1 (47.22s)，8轨迹精确复演，c.6回归1/1 (12.36s)。6500A四环境均世界调用Gas，第二周期消费失败反馈后正常拒绝，空v1；7000A目标8/20为VM片耗尽，重学已完成2筛选、补给后继续剩余2筛选及4复验、CAS v2、24正确产出，全费10900/11020A；目标50/54为世界调用Gas，保持空v1并拒绝。六世界调用失败均无重试，补给本身不足以恢复。等待由宿主NOOP调度，非自主等待。 [证据](./experiments/E001/evidence/B39c7-epoch-resume-native.txt)。
+- [B39c.8协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：仅重学四只读筛选真实Gas反馈可单次重试，保留成功掩码、非Gas与写入错误不重试；裁剪未用顺序路径保持块上限。四矛盾环境×双预算8新增轨迹，c.7回归，宿主NOOP至自然epoch补给、原完整账本与精确复演。根成本可能改变耗尽点，失败保留，非自主等待或赚钱，待原生。G0 GO/G1,G2 NO-GO。
