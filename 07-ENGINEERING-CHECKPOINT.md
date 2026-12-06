@@ -2094,3 +2094,7 @@
 ### 2026-12-06 — B39c.5 首轮验证失败与修复
 - B39c.5 首轮原生 @b420f2e [CI #47620956550](https://github.com/iFrankStudio/OCEE/actions/runs/47620956550/job/145991676237)：c.4回归1/1 (41.11s)，14轨迹及原根hash/费用保持；c.5在根validate阶段 InvalidProgram("block count")，未产生新轨迹，保留[失败证据](./experiments/E001/evidence/B39c5-used-knowledge-block-limit-failure.txt)。修复：仅used=true的两阶段根，将固定false的rule_load→interpret、sample→prefix分支静态化，沿既有可达性裁剪去除未启用编译路径；原c.4构造不动，不放宽128块限制，不改任务、预算、审计或验收预期，新增实际块数日志。重跑原两测试；新能力尚未验收。
 - G0 GO/G1,G2 NO-GO；暂不进入后续实验，待c.5原生验收。
+
+### 2026-12-06 — B39c.5 验收及 B39c.6 修复期间资源耗尽
+- B39c.5 [CI #47621384764](https://github.com/iFrankStudio/OCEE/actions/runs/47621384764/job/145993026577) @ea2fc43：裁剪未启用编译路径后两根124块（原128上限不变），原生1/1 (41.94s)，14轨迹精确复演，c.4回归1/1 (40.69s)。目标8/20/50在两臂分别各产生3个旧错误输出；修复臂隔离v1后修正v2、各24正确输出，全费10900/11019/11203A；停止臂保留空v1、无后续输出。目标0/4/32保留v0、旧3及新24均正确；无解维持v1，修复臂7722A。历史错误不可撤销，实际隔离EXEC非经济结算。首轮失败证据保持。 [证据](./experiments/E001/evidence/B39c5-used-knowledge-native.txt)。
+- [B39c.6协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原修复根，四矛盾环境×6500/7000A预算8轨迹，检验隔离v1后重学Gas停止、不发布v2、不继续生产；原14轨迹回归，真实账本与精确复演。预算据前轮选定，非盲测；不证明恢复或普适安全，待原生。G0 GO/G1,G2 NO-GO。
