@@ -89,15 +89,75 @@
         root.validate().expect("B38 measured bounded data-flow search");root
     }
 
+    // B38c.2: a sample-alias edge matches the first real reference
+    // but is stale on other inputs. Never inject the correct edge.
+    fn b38_alias_search_old(layout:u32)->Program{
+        assert!(matches!(layout,8|9|10));
+        let mut p=b38_search_old(if layout==8{7}else if layout==9{2}else{0});
+        let stale=Sha256::digest([0x35;128]);
+        for inst in &mut p.functions[0].blocks[0].instructions{
+            if (inst.id==2&&layout!=9)||(inst.id==7&&layout!=8){
+                inst.op=literal(&stale);
+            }
+        }
+        p.validate().unwrap();p
+    }
+
+    fn b38_alias_search_root(multi:bool)->Program{
+        let mut root=b38_structural_search_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let ctx=||vec![b(80),b(81),u(82),b(83),u(90),b(61),u(62)];
+        let args=||vec![80,81,82,83,90,61,62];
+        let plus=|x:Vec<Param>|{let mut p=ctx();p.extend(x);p};
+        let xa=|x:Vec<u32>|{let mut a=args();a.extend(x);a};
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let check=blocks.iter_mut().find(|b|b.id=="b38_search_check").unwrap();
+        if let Terminator::Branch{if_true,..}=&mut check.terminator{*if_true="b38_alias_gate".into();}
+        else{panic!("search result gate");}
+        let final_exec=blocks.iter_mut().find(|b|b.id=="b38_search_use_exec").unwrap();
+        final_exec.instructions.iter_mut().find(|i|i.id==14).unwrap().op=literal(&[0xa9;128]);
+        blocks.extend([
+            Block{id:"b38_alias_gate".into(),params:ctx(),instructions:vec![i(10,Op::ConstBool(multi))],
+                terminator:Terminator::Branch{condition:10,if_true:"b38_alias_ref".into(),true_args:args(),
+                    if_false:"b38_search_cost".into(),false_args:args()}},
+            Block{id:"b38_alias_ref".into(),params:ctx(),instructions:vec![
+                i(10,literal(b"OCEE-PROGRAM-V1\0")),i(11,Op::Concat(10,80)),i(12,Op::Sha256(11)),
+                i(60,Op::HexEncode(12)),i(14,literal(&[0x73;128]))],
+                terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![60,14],next:"b38_alias_ref_ok".into(),next_args:args()}},
+            Block{id:"b38_alias_ref_ok".into(),params:plus(vec![b(2)]),instructions:ok(),
+                terminator:guard(13,"b38_alias_trial",xa(vec![2]))},
+            Block{id:"b38_alias_trial".into(),params:plus(vec![b(2)]),instructions:vec![
+                i(10,literal(b"payload")),i(64,Op::JsonFieldBytes(2,10)),i(14,literal(&[0x73;128]))],
+                terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![61,14],next:"b38_alias_trial_ok".into(),next_args:xa(vec![64])}},
+            Block{id:"b38_alias_trial_ok".into(),params:plus(vec![b(64),b(2)]),instructions:ok(),
+                terminator:guard(13,"b38_alias_check",xa(vec![64,2]))},
+            Block{id:"b38_alias_check".into(),params:plus(vec![b(64),b(2)]),instructions:vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,Op::EqBytes(11,64))],
+                terminator:Terminator::Branch{condition:12,if_true:"b38_search_cost".into(),true_args:args(),
+                    if_false:"b38_search_next".into(),false_args:vec![80,81,82,83,90]}}
+        ]);
+        root.validate().expect("B38 two-sample structural search");root
+    }
+
     #[test]
-    fn s29_b38_structural_search_native(){
-        let root=b38_structural_search_root();let rh=root.content_hash().unwrap();
+    fn s29_b38_structural_search_native(){b38_search_matrix(None);}
+
+    #[test]
+    fn s29_b38_structural_alias_native(){
+        for multi in [false,true]{b38_search_matrix(Some(multi));}
+    }
+
+    fn b38_search_matrix(multi:Option<bool>){
+        let root=multi.map_or_else(b38_structural_search_root,b38_alias_search_root);let rh=root.content_hash().unwrap();
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
-        for layout in [2u32,7,0]{
-            let old=b38_search_old(layout);let oh=old.content_hash().unwrap();
+        for layout in if multi.is_some(){[8u32,9,10]}else{[2,7,0]}{
+            let old=if multi.is_some(){b38_alias_search_old(layout)}else{b38_search_old(layout)};let oh=old.content_hash().unwrap();
             let old_key=format!("/self/versions/{oh}");let startup=12000u64;let price=400u64;
             let demand=TableDemand{nonce:[2;16],tag:11,version:7,price};
             let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
@@ -106,6 +166,7 @@
             let mut fees=0u64;let mut credit=0u64;let mut stop=None;let mut paid=0usize;
             let mut candidates:Vec<String>=vec![];let mut trials:Vec<(bool,u64)>=vec![];let mut reference=None;
             let mut best=None::<String>;let mut best_fee=0u64;let mut adopted=false;let mut read_count=0;let mut used=false;
+            let mut second_reference=None;let mut second_trials=vec![];let mut final_correct=None;
             for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_SEARCH_REG.into(),oh.as_bytes().to_vec()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
@@ -145,13 +206,30 @@
                             assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));
                             reference=Some(output);best_fee=r.gas_charged;
                         }else if read_count==2{
-                            assert_eq!(input.as_slice(),&[0x73;128]);
+                            let expected_byte=if multi.is_some(){0xa9}else{0x73};
+                            assert_eq!(input.as_slice(),&[expected_byte;128]);
                             assert_eq!(program_hash,if adopted{best.as_ref().unwrap()}else{&oh});
-                            assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));used=true;
+                            let correct=output==Value::Bytes(Sha256::digest(input).to_vec());
+                            final_correct=Some(correct);used=true;
+                            if multi!=Some(false){assert!(correct);}
+                        }else if multi==Some(true)&&input.as_slice()==&[0x73;128]{
+                            assert!(!trials.is_empty());
+                            let idx=trials.len()-1;
+                            if program_hash==&oh{
+                                assert!(second_reference.is_none());assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));
+                                second_reference=Some(output);
+                            }else{
+                                assert_eq!(program_hash,&candidates[idx]);
+                                let valid=output==second_reference.take().expect("actual second reference");
+                                assert_eq!(valid,(layout==8&&idx==1)||(layout==9&&idx==0));
+                                second_trials.push((valid,r.gas_charged));
+                                let fee=trials[idx].1;
+                                if valid&&fee<best_fee{best_fee=fee;best=Some(program_hash.clone());}
+                            }
                         }else{
                             let idx=trials.len();assert_eq!(program_hash,&candidates[idx]);assert_eq!(input.as_slice(),&[0x35;128]);
-                            let valid=Some(&output)==reference.as_ref();assert_eq!(valid,[2,7][idx]==layout);
-                            if valid&&r.gas_charged<best_fee{best_fee=r.gas_charged;best=Some(program_hash.clone());}
+                            let valid=Some(&output)==reference.as_ref();assert_eq!(valid,multi.is_some()||[2,7][idx]==layout);
+                            if valid&&multi!=Some(true)&&r.gas_charged<best_fee{best_fee=r.gas_charged;best=Some(program_hash.clone());}
                             trials.push((valid,r.gas_charged));
                         }
                     },
@@ -173,7 +251,16 @@
             if stop.is_none()&&used{
                 assert_eq!(paid,1);assert_eq!(trials.len(),2);assert_eq!(adopted,best.is_some());
                 let Some(Value::Bytes(raw))=&w.state.organisms[&ORGANISM_ID].last_return else{panic!("search return")};
-                assert_eq!(serde_json::from_slice::<Value>(raw).unwrap(),Value::Bytes(Sha256::digest([0x73;128]).to_vec()));
+                let expected_byte=if multi.is_some(){0xa9}else{0x73};
+                let correct=serde_json::from_slice::<Value>(raw).unwrap()==Value::Bytes(Sha256::digest([expected_byte;128]).to_vec());
+                assert_eq!(final_correct,Some(correct));
+                if let Some(multi)=multi{
+                    assert_eq!(second_trials.len(),if multi{2}else{0});
+                    // Single-sample chooses first on equal fees; the alias
+                    // can win despite matching only the training sample.
+                    assert_eq!(correct,multi||layout==9);
+                    assert_eq!(adopted,!multi||layout!=10);
+                }else{assert!(correct);}
             }
             assert_eq!(w.state.objects[&old_key].bytes,old.canonical_bytes());
             assert_eq!(w.state.objects[B38_SEARCH_REG].bytes,if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
@@ -184,6 +271,8 @@
             assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let reference_fee=w.audit.iter().find(|a|matches!(&a.action,Some(Action::Exec{program_hash,..}) if program_hash==&oh)).map(|a|a.result.gas_charged);
-            println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
+            if let Some(multi)=multi{
+                println!("B38_ALIAS multi={multi} layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
+            }else{println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
         }
     }
