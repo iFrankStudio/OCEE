@@ -184,44 +184,66 @@
         blocks.push(check);p.validate().expect("B39 short query selection");p
     }
 
-    #[test]
-    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false,false);}
+    // B39d.7: both generated alternatives may disagree, but leave
+    // different residual ambiguity. Preserve the existing selection policy.
+    fn b39_query_partition_boundary_root(mode:u8,ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=if mode==3{b39_query_short_root(ih,fh,dh)}else{b39_generated_query_root_order(mode,true,ih,fh,dh)};
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="query_menu").unwrap();
+        let i=|id,op|Instruction{id,op};
+        q.instructions.retain(|x|x.id!=82);
+        q.instructions.extend([i(16,Op::ConstU32(2)),i(17,Op::JsonIndex(70,16)),
+            i(18,Op::JsonFieldBytes(17,14)),i(82,Op::Concat(80,18))]);
+        p.validate().expect("B39 partition boundary");p
+    }
 
     #[test]
-    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false,false);}
+    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false,false);}
+    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true,false);}
+    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_bitmap_native(){b39_query_matrix(true,true,true,true);}
+    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true,false,false);}
 
-    fn b39_query_matrix(generated:bool,order:bool,cost:bool,compact:bool){
+    #[test]
+    fn s29_b39_query_bitmap_native(){b39_query_matrix(true,true,true,true,false);}
+
+    #[test]
+    fn s29_b39_query_partition_boundary_native(){b39_query_matrix(true,true,true,true,true);}
+
+    fn b39_query_matrix(generated:bool,order:bool,cost:bool,compact:bool,partition:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let disagreement=if compact{b39_disagreement_tool_bitmap(true,true)}else if cost{b39_disagreement_tool_grouped(true)}else{b39_disagreement_tool()};let dh=disagreement.content_hash().unwrap();
-        for &mode in if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+        for &mode in if partition{&[1u8,2,3][..]}else if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
             let active=mode==1||mode==3;
-            let root=if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
-            for &target_j in if order{&[2usize,5,11,14,20,23][..]}else{&[0usize,4,8,20,50,32][..]}{
+            let root=if partition{b39_query_partition_boundary_root(mode,&ih,&fh,&dh)}else if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
+            for &target_j in if partition{&[2usize,10,11,20,28,46][..]}else if order{&[2usize,5,11,14,20,23][..]}else{&[0usize,4,8,20,50,32][..]}{
                 for reverse in [false,true]{
                     let target=b39_ordinal_rule(target_j);
-                    let mut inputs=if order{vec![vec![1],vec![0],vec![0,0]]}else if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
+                    let mut inputs=if partition{vec![vec![2],vec![if matches!(target_j,10|28|46){4}else{0}],vec![1,0]]}else if order{vec![vec![1],vec![0],vec![0,0]]}else if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
                         else{vec![vec![1],vec![2],vec![3]]};
-                    if order&&reverse{inputs.swap(0,1);}else if generated&&reverse{inputs.reverse();}
+                    if partition&&reverse{inputs.swap(1,2);}else if order&&reverse{inputs.swap(0,1);}else if generated&&reverse{inputs.reverse();}
                     let mut examples=inputs.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
                     let candidates=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
-                    let mut menu=if order{[[inputs[0].clone(),inputs[1].clone()].concat(),[inputs[1].clone(),inputs[0].clone()].concat()]}else if generated{[inputs[0].clone(),[inputs[0].clone(),inputs[1].clone()].concat()]}else{[vec![4u8],vec![21,3]]};
+                    let mut menu=if partition{[[inputs[0].clone(),inputs[1].clone()].concat(),[inputs[0].clone(),inputs[2].clone()].concat()]}else if order{[[inputs[0].clone(),inputs[1].clone()].concat(),[inputs[1].clone(),inputs[0].clone()].concat()]}else if generated{[inputs[0].clone(),[inputs[0].clone(),inputs[1].clone()].concat()]}else{[vec![4u8],vec![21,3]]};
                     if !generated&&reverse{menu.swap(0,1);}
                     let scores=menu.iter().map(|input|{
                         let values=candidates.iter().map(|&j|b39_rule_value(b39_ordinal_rule(j),input)).collect::<Vec<_>>();
                         values.iter().fold(0,|a,&v|a|v)^values.iter().fold(u32::MAX,|a,&v|a&v)
                     }).collect::<Vec<_>>();
                     let pick=if mode==2||(active&&scores[0]==0&&scores[1]!=0){1}else{0};
-                    if order{assert_eq!(scores[0]!=0,reverse);assert_eq!(scores[1]!=0,!reverse);}
+                    let worst=menu.iter().map(|input|{
+                        let mut buckets=std::collections::BTreeMap::<u32,usize>::new();
+                        for &j in &candidates{*buckets.entry(b39_rule_value(b39_ordinal_rule(j),input)).or_default()+=1;}
+                        buckets.values().copied().max().unwrap_or(0)
+                    }).collect::<Vec<_>>();
+                    if partition{assert_eq!(candidates.len(),8);assert!(scores.iter().all(|&v|v!=0));
+                        assert_eq!(worst,if reverse{vec![2,4]}else{vec![4,2]});}
+                    else if order{assert_eq!(scores[0]!=0,reverse);assert_eq!(scores[1]!=0,!reverse);}
                     else if generated{assert_eq!(scores[0],0);assert_eq!(scores[1]!=0,target_j!=32);}
                     let query=menu[pick].clone();
                     let initial=serde_json::to_vec(&examples).unwrap();
@@ -298,10 +320,10 @@
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
                     assert_eq!((reads,filters,trials,execs),(2,4,4,24));assert!(requested&&saved&&loaded);
-                    assert_eq!(wrong,if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
+                    assert_eq!(wrong,if partition{if worst[pick]==4{24}else{0}}else if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_QUERY compact={compact} cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                    println!("B39_QUERY partition={partition} worst={worst:?} compact={compact} cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
                 }
             }
         }
