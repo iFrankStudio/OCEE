@@ -35,8 +35,53 @@
         p.validate().expect("B38 searched paid production");p
     }
 
+    // B38d.2: remove representation and redundant local verification
+    // costs before attempting to finance an optimization search.
+    // Buyer still independently validates every actual paid artifact.
+    fn b38_lean_paid_root(mode:u8)->Program{
+        assert!((1..=3).contains(&mode));
+        let mut p=b38_paid_search_reuse_root(mode==2);
+        let f=&mut p.functions[0];
+        let i=|id,op|Instruction{id,op};
+        let read=f.blocks.iter_mut().find(|b|b.id=="reuse_read_second").unwrap();
+        if let Terminator::Yield{call,..}=&mut read.terminator{*call=WorldCall::ReadBinary;}
+        else{panic!("production read");}
+        let input=f.blocks.iter_mut().find(|b|b.id=="reuse_second_input").unwrap();
+        let params=input.params.clone();
+        assert_eq!(params.iter().map(|p|p.id).collect::<Vec<_>>(),vec![99,80,2]);
+        let mut decode=input.clone();decode.id="b38_lean_offer_decode".into();
+        // ReadBinary yields status byte then actual task JSON. Strip the
+        // prefix rather than decode the metered ActionResult JSON wrapper.
+        decode.instructions.splice(0..2,[
+            i(10,Op::Len(2)),i(30,Op::ConstU32(1)),i(31,Op::Sub(10,30)),
+            i(11,Op::Slice(2,30,31))]);
+        input.instructions=vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        input.terminator=Terminator::Branch{condition:12,if_true:"b38_lean_offer_decode".into(),true_args:vec![99,80,2],
+            if_false:"failed".into(),false_args:vec![]};
+        let verify=f.blocks.iter_mut().find(|b|b.id=="reuse_verify_digest").unwrap();
+        assert!(matches!(verify.instructions.iter().find(|i|i.id==14).unwrap().op,Op::Sha256(82)));
+        verify.instructions.retain(|i|i.id!=14);
+        verify.instructions.iter_mut().find(|i|i.id==13).unwrap().op=Op::ConstBool(true);
+        if mode==3{
+            // A deliberately strong baseline: use the available SHA256
+            // primitive directly rather than paying an isolated tool call.
+            decode.instructions.push(i(83,Op::Sha256(82)));
+            decode.terminator=Terminator::Jump{target:"reuse_second_emit".into(),args:vec![99,81,82,83]};
+            let gate=f.blocks.iter_mut().find(|b|b.id=="revision_gate").unwrap();
+            gate.instructions=vec![i(60,literal(b""))];
+            gate.terminator=Terminator::Jump{target:"reuse_header".into(),args:vec![60]};
+        }
+        f.blocks.push(decode);
+        p.validate().expect("B38 lean paid production");p
+    }
+
     #[test]
-    fn s29_b38_paid_structural_amortization_native(){
+    fn s29_b38_paid_structural_amortization_native(){b38_paid_reuse_matrix(false);}
+
+    #[test]
+    fn s29_b38_lean_paid_production_native(){b38_paid_reuse_matrix(true);}
+
+    fn b38_paid_reuse_matrix(lean:bool){
         let tasks=(0..24usize).map(|j|{
             let input=if j==0{vec![44,7,2]}else{
                 (0..128usize).map(|k|((k*31+j*17+k/10)%256) as u8).collect()
@@ -47,9 +92,13 @@
         let endowment=8060u64;
         assert_eq!(tasks.iter().map(|t|t.1).sum::<u64>(),endowment);
         let mut outcomes=vec![];
-        for search in [false,true]{
-        let root=b38_paid_search_reuse_root(search);let rh=root.content_hash().unwrap();
-        for layout in [8u32,9,10]{
+        for &mode in if lean{&[1u8,2,3][..]}else{&[0u8,2][..]}{
+        let search=mode==2;
+        let direct=mode==3;
+        let root=if lean{b38_lean_paid_root(mode)}else{b38_paid_search_reuse_root(search)};
+        let rh=root.content_hash().unwrap();
+        for layout in if lean{&[8u32,10][..]}else{&[8u32,9,10][..]}{
+            let layout=*layout;
             let old=b38_alias_search_old(layout);let oh=old.content_hash().unwrap();let old_key=format!("/self/versions/{oh}");
             let cfg=Config{seed:129,epoch_length:16,a_gas_per_epoch:12000,..Config::default()};
             // Same finite 24-offer fixture and genesis accounting opt-in
@@ -147,7 +196,13 @@
                         expected.extend(Sha256::digest(&task.held_out_input));expected.extend([0x55;247]);
                         assert_eq!(key,&format!("{OUTCOME}{:02x}",task.task_id.as_bytes()[0]));assert_eq!(bytes,&expected);
                         assert_eq!(*expected_version,None);assert_eq!(r.a_credited,*price);
-                        if paid==0{assert_eq!(k,31);}else{assert!(production_ready&&k>=32);assert_eq!(production_execs,paid);}
+                        if paid==0{
+                            assert_eq!(k,31);
+                            if direct{production_ready=true;pre_production=Some(fees);}
+                        }else{
+                            assert!(production_ready&&k>=32);
+                            assert_eq!(production_execs,if direct{0}else{paid});
+                        }
                         paid+=1;prefixes.push(fees);earned_prefixes.push(earned);
                     },
                     None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected B38 paid search action")
@@ -159,14 +214,29 @@
             assert_eq!(w.state.objects[B38_SEARCH_REG].bytes,if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-            println!("B38_PAID_REUSE search={search} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));
-            outcomes.push((search,layout,stop,paid,production_execs,adopted,registry_reads,at32,second_indices));
+            if lean{println!("B38_LEAN_PAID mode={mode} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));}
+            else{println!("B38_PAID_REUSE search={search} layout={layout} root={rh} old={oh} candidates={candidates:?} trials={trials:?} second_indices={second_indices:?} adopted={adopted} registry_reads={registry_reads} paid={paid} production_execs={production_execs} production_exec_A={production_exec_fees} install_A={install} at32_A={at32} pre_production_A={pre_production:?} fees_A={fees} credit_A={credit} expired_A={expired} earned_A={earned} stop={stop:?} prefix_fees_A={} prefix_earned_A={} replay=true",csv(&prefixes),csv(&earned_prefixes));}
+            outcomes.push((mode,layout,stop,paid,production_execs,adopted,registry_reads,at32,second_indices));
         }
         }
-        // Preserve failed and truncated paths in logs, but do not count
-        // a mere harness pass as evidence of complete production.
-        for (search,layout,stop,paid,execs,adopted,reads,at32,indices) in outcomes{
-            assert_eq!((stop,paid,execs,adopted,reads,at32),(None,24,23,search&&layout!=10,if search{2}else{1},3000));
+        // The original d.1 all-complete prediction was falsified.
+        // Retain its original root and reproduce the archived negative
+        // result as a regression, not as successful amortization.
+        assert_eq!(outcomes.len(),6);
+        for (mode,layout,stop,paid,execs,adopted,reads,at32,indices) in outcomes{
+            let search=mode==2;let direct=mode==3;
+            assert_eq!((adopted,reads,at32),(search&&layout!=10,if direct{0}else if search{2}else{1},3000));
             assert_eq!(indices,if !search{vec![]}else if layout==9{vec![0]}else{vec![0,1]});
+            if lean{
+                assert!(paid>1&&paid<=24);
+                assert!(matches!(stop,None|Some(Code::Gas)));
+                if stop.is_none(){assert_eq!(paid,24);}
+                assert_eq!(if direct{0}else{paid-1},if direct{execs}else{execs.min(paid-1)});
+                if !direct{assert!(execs<=paid);}
+            }else{
+                let expected_paid=match (search,layout){(false,10)=>15,(false,_)=>14,(true,9)=>8,(true,_)=>7};
+                assert_eq!((stop,paid,execs),(Some(Code::Gas),expected_paid,expected_paid),
+                    "archived d.1 insolvency regression, original prediction failed");
+            }
         }
     }
