@@ -17,6 +17,23 @@
             if_false:"failed".into(),false_args:vec![]};
         let status=||vec![i(1,Op::ConstU32(0)),i(3,Op::ByteAt(2,1)),i(4,Op::EqU32(1,3))];
         let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        // Both phases intentionally interpret the descriptor, never compile it.
+        // Specialize constant-false branches before the existing reachability
+        // pass, keeping the frozen interpreter and VM block cap unchanged.
+        if used{
+            for program in [&mut p,&mut second]{
+                let blocks=&mut program.functions[0].blocks;
+                for (id,target) in [("rule_load","interpret"),("sample","prefix")]{
+                    let q=blocks.iter_mut().find(|q|q.id==id).unwrap();
+                    let args=match &q.terminator{
+                        Terminator::Branch{if_false,false_args,..}=>{
+                            assert_eq!(if_false,target);false_args.clone()
+                        },_=>unreachable!()
+                    };
+                    q.terminator=jump(target,args);
+                }
+            }
+        }
         let s=&mut second.functions[0].blocks;
         let save=s.iter_mut().find(|b|b.id=="learn_save").unwrap();
         save.instructions.iter_mut().find(|x|x.id==11).unwrap().op=Op::ConstU32(1);
@@ -87,6 +104,7 @@
             }
         }
         blocks.retain(|q|reachable.contains(&q.id));
+        if used{println!("B39_USED_ROOT_BLOCKS count={}",blocks.len());}
         p.validate().expect("B39 persistent revision");p
     }
 
