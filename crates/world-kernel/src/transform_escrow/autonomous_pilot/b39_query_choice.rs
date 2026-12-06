@@ -5,7 +5,11 @@
     // B39d.2: nonzero iff at least two surviving candidate predictions
     // differ at the offered input. The score is a disagreement bitmask,
     // not entropy or a probability. No true label is supplied to this tool.
-    fn b39_disagreement_tool()->Program{
+    fn b39_disagreement_tool()->Program{b39_disagreement_tool_grouped(false)}
+
+    // Group only algebraically identical predictions, never candidates by
+    // observed labels. A group is active iff any of its ordinals survives.
+    fn b39_disagreement_tool_grouped(grouped:bool)->Program{
         let mut ins=vec![];let mut next=1u32;
         let mut emit=|op:Op|{let id=next;next+=1;ins.push(Instruction{id,op});id};
         let zero=emit(Op::ConstU32(0));let one=emit(Op::ConstU32(1));
@@ -20,18 +24,35 @@
         }
         let bits=(0..8).map(|k|emit(Op::ConstU32(1u32<<k))).collect::<Vec<_>>();
         let mut predictions=vec![];let mut union=zero;let mut intersection=all;
+        let mut groups=std::collections::BTreeMap::<u32,Vec<u32>>::new();
         for j in 0..54{
             let r=b39_ordinal_rule(j);
-            let pred=if r[3]>0{emit(Op::Add(predictions[j-18],features[0]))}
+            let pred=if grouped&&r[0]<r[1]{predictions[usize::from(r[1])+3*usize::from(r[0])+9*usize::from(r[2])+18*usize::from(r[3])]}
+                else if r[3]>0{emit(Op::Add(predictions[j-18],features[0]))}
                 else if r[0]<r[1]{predictions[usize::from(r[1])+3*usize::from(r[0])+9*usize::from(r[2])]}
                 else{let a=features[r[0] as usize];let b=features[r[1] as usize];
                     emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)})};
             predictions.push(pred);
             let bit=emit(Op::And(masks[j/8],bits[j%8]));let flag=emit(Op::Div(bit,bits[j%8]));
+            if grouped{groups.entry(pred).or_default().push(flag);continue;}
             let mask=emit(Op::Sub(zero,flag));let masked=emit(Op::And(pred,mask));
             let inverse=emit(Op::Sub(all,mask));let neutral=emit(Op::Add(masked,inverse));
             let xor=emit(Op::Xor(union,masked));let overlap=emit(Op::And(union,masked));
             union=emit(Op::Add(xor,overlap));intersection=emit(Op::And(intersection,neutral));
+        }
+        if grouped{
+            let high=emit(Op::ConstU32(0x80000000));
+            for (pred,flags) in groups{
+                let mut count=flags[0];
+                for &flag in &flags[1..]{count=emit(Op::Add(count,flag));}
+                let flag=if flags.len()==1{count}else{
+                    let neg=emit(Op::Sub(zero,count));let bit=emit(Op::And(neg,high));emit(Op::Div(bit,high))
+                };
+                let mask=emit(Op::Sub(zero,flag));let masked=emit(Op::And(pred,mask));
+                let inverse=emit(Op::Sub(all,mask));let neutral=emit(Op::Add(masked,inverse));
+                let xor=emit(Op::Xor(union,masked));let overlap=emit(Op::And(union,masked));
+                union=emit(Op::Add(xor,overlap));intersection=emit(Op::And(intersection,neutral));
+            }
         }
         let _=one;
         let out=emit(Op::Xor(union,intersection));
@@ -125,22 +146,41 @@
         p.validate().expect("B39 generated query");p
     }
 
-    #[test]
-    fn s29_b39_query_choice_native(){b39_query_matrix(false,false);}
+    // B39d.5: the original policy chooses the first nonzero score. If
+    // the first is nonzero the second score cannot change that decision.
+    fn b39_query_short_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_generated_query_root_order(1,true,ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let ok=blocks.iter_mut().find(|q|q.id=="query_score0_ok").unwrap();
+        match &mut ok.terminator{Terminator::Branch{if_true,..}=>*if_true="query_short_check".into(),_=>unreachable!()}
+        let q=blocks.iter().find(|q|q.id=="query_score1").unwrap();
+        let mut check=q.clone();check.id="query_short_check".into();
+        check.instructions.truncate(4);
+        check.instructions.extend([Instruction{id:13,op:Op::ConstU32(0)},Instruction{id:14,op:Op::EqU32(82,13)}]);
+        check.terminator=Terminator::Branch{condition:14,if_true:"query_score1".into(),true_args:vec![70,100,101,102,80,81,2],
+            if_false:"query_request".into(),false_args:vec![70,100,101,102,80]};
+        blocks.push(check);p.validate().expect("B39 short query selection");p
+    }
 
     #[test]
-    fn s29_b39_generated_query_native(){b39_query_matrix(true,false);}
+    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false);}
 
     #[test]
-    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true);}
+    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false);}
 
-    fn b39_query_matrix(generated:bool,order:bool){
+    #[test]
+    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false);}
+
+    #[test]
+    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true);}
+
+    fn b39_query_matrix(generated:bool,order:bool,cost:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let disagreement=b39_disagreement_tool();let dh=disagreement.content_hash().unwrap();
-        for &mode in if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
-            let active=mode==1;
-            let root=if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
+        let disagreement=if cost{b39_disagreement_tool_grouped(true)}else{b39_disagreement_tool()};let dh=disagreement.content_hash().unwrap();
+        for &mode in if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let active=mode==1||mode==3;
+            let root=if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
             for &target_j in if order{&[2usize,5,11,14,20,23][..]}else{&[0usize,4,8,20,50,32][..]}{
                 for reverse in [false,true]{
                     let target=b39_ordinal_rule(target_j);
@@ -204,7 +244,7 @@
                                 assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(scores[scored]));scored+=1;
                             },
                             Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST=>{
-                                assert!(!requested&&!saved);assert_eq!(scored,if active{2}else{0});assert_eq!(filters,3);
+                                assert!(!requested&&!saved);assert_eq!(scored,if mode==3&&scores[0]!=0{1}else if active{2}else{0});assert_eq!(filters,3);
                                 assert_eq!(bytes,query);assert_eq!(expected_version,None);requested=true;
                                 // Paid, deterministic fixture response. No true label is visible before the request.
                                 let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
@@ -236,7 +276,7 @@
                     assert_eq!(wrong,if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_QUERY order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                    println!("B39_QUERY cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
                 }
             }
         }
