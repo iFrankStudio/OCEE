@@ -1,0 +1,22 @@
+source_sha=5b244912ea48247e3eda7b923331f778c624c8f8
+run_id=47616836277
+job_id=145978778540
+conclusion=success
+2026-12-06T06:14:58.6466671Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 208 filtered out; finished in 69.01s
+2026-12-06T06:14:58.6469528Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-06T06:14:58.6470440Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
+2026-12-06T06:15:21.2834976Z B39_AMBIGUITY verify=false target=0 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[0, 45, 49, 50, 52, 53] ordinal=0 fourth_ok=true rejected=false filters=3 trials=3 saved=true execs=24 wrong=0 setup_A=2627 run_A=3941 total_A=6568 replay=true
+2026-12-06T06:15:21.2837092Z B39_AMBIGUITY verify=false target=4 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[4, 5, 7, 8] ordinal=4 fourth_ok=true rejected=false filters=3 trials=3 saved=true execs=24 wrong=0 setup_A=2627 run_A=4463 total_A=7090 replay=true
+2026-12-06T06:15:21.2838647Z B39_AMBIGUITY verify=false target=8 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[4, 5, 7, 8] ordinal=4 fourth_ok=false rejected=false filters=3 trials=3 saved=true execs=24 wrong=24 setup_A=2627 run_A=4463 total_A=7090 replay=true
+2026-12-06T06:15:21.2839928Z B39_AMBIGUITY verify=false target=20 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[19, 20, 21, 24] ordinal=19 fourth_ok=false rejected=false filters=3 trials=3 saved=true execs=24 wrong=24 setup_A=2627 run_A=4367 total_A=6994 replay=true
+2026-12-06T06:15:21.2841262Z B39_AMBIGUITY verify=false target=50 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[0, 45, 49, 50, 52, 53] ordinal=0 fourth_ok=false rejected=false filters=3 trials=3 saved=true execs=24 wrong=24 setup_A=2627 run_A=3941 total_A=6568 replay=true
+2026-12-06T06:15:21.2842605Z B39_AMBIGUITY verify=false target=32 root=5381b6fcac3aca38207206393e4ab3dc424c2b6576352db9482f3bc1c3f0e080 candidates=[32, 34] ordinal=32 fourth_ok=true rejected=false filters=3 trials=3 saved=true execs=24 wrong=0 setup_A=2629 run_A=4465 total_A=7094 replay=true
+2026-12-06T06:15:21.2843895Z B39_AMBIGUITY verify=true target=0 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[0, 45, 49, 50, 52, 53] ordinal=0 fourth_ok=true rejected=false filters=3 trials=4 saved=true execs=24 wrong=0 setup_A=2730 run_A=4038 total_A=6768 replay=true
+2026-12-06T06:15:21.2845204Z B39_AMBIGUITY verify=true target=4 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[4, 5, 7, 8] ordinal=4 fourth_ok=true rejected=false filters=3 trials=4 saved=true execs=24 wrong=0 setup_A=2730 run_A=4569 total_A=7299 replay=true
+2026-12-06T06:15:21.2847027Z B39_AMBIGUITY verify=true target=8 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[4, 5, 7, 8] ordinal=4 fourth_ok=false rejected=true filters=3 trials=4 saved=false execs=0 wrong=0 setup_A=2730 run_A=1688 total_A=4418 replay=true
+2026-12-06T06:15:21.2848435Z B39_AMBIGUITY verify=true target=20 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[19, 20, 21, 24] ordinal=19 fourth_ok=false rejected=true filters=3 trials=4 saved=false execs=0 wrong=0 setup_A=2730 run_A=1701 total_A=4431 replay=true
+2026-12-06T06:15:21.2849707Z B39_AMBIGUITY verify=true target=50 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[0, 45, 49, 50, 52, 53] ordinal=0 fourth_ok=false rejected=true filters=3 trials=4 saved=false execs=0 wrong=0 setup_A=2730 run_A=1613 total_A=4343 replay=true
+2026-12-06T06:15:21.2851221Z B39_AMBIGUITY verify=true target=32 root=7df3300ae400de4836c12964edc07ac8b217c1fe666200389c811851f0720c3a candidates=[32, 34] ordinal=32 fourth_ok=true rejected=false filters=3 trials=4 saved=true execs=24 wrong=0 setup_A=2732 run_A=4576 total_A=7308 replay=true
+2026-12-06T06:15:21.2852678Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 208 filtered out; finished in 22.60s
+2026-12-06T06:15:21.2856360Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s
+2026-12-06T06:15:21.2864375Z test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s
