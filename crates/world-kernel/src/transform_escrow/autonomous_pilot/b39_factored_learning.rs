@@ -2,7 +2,11 @@
     // B39b.1: factor the finite grammar across candidates. Every sample
     // gets a real, metered vector of 54 match flags. The three primitive
     // features are computed once, not once per descriptor.
-    fn b39_sample_filter()->Program{
+    fn b39_sample_filter()->Program{b39_sample_filter_shared(false)}
+
+    // B39b.5: preserve the 54-byte output, sharing commutative pairs and
+    // previous-depth arithmetic only; no labels or answers at construction.
+    fn b39_sample_filter_shared(shared:bool)->Program{
         let i=|id,op|Instruction{id,op};
         let mut ins=vec![
             i(1,literal(b"input")),i(2,Op::JsonFieldBytes(0,1)),i(3,literal(b"output")),
@@ -13,11 +17,21 @@
         let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
         let features=[6,7,8];
         let mut flags=vec![];
+        let mut results=vec![];
         for j in 0..54{
             let r=b39_ordinal_rule(j);
+            // Ordinal a+3*b+9*op+18*depth: placing max(a,b) first
+            // yields the earlier representative for each commutative pair.
+            if shared&&r[0]<r[1]{
+                let canonical=usize::from(r[1])+3*usize::from(r[0])+9*usize::from(r[2])+18*usize::from(r[3]);
+                assert!(canonical<j);flags.push(flags[canonical]);results.push(results[canonical]);continue;
+            }
             let a=features[usize::from(r[0])];let b=features[usize::from(r[1])];
-            let mut result=emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)});
-            for _ in 0..r[3]{result=emit(Op::Add(result,6));}
+            let result=if shared&&r[3]>0{emit(Op::Add(results[j-18],6))}else{
+                let mut result=emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)});
+                for _ in 0..r[3]{result=emit(Op::Add(result,6));}result
+            };
+            results.push(result);
             // For the frozen nonnegative labels < 2^31, xor is also
             // < 2^31. Its decrement has the sign bit iff xor == 0.
             let diff=emit(Op::Xor(result,4));let minus=emit(Op::Sub(diff,9));
