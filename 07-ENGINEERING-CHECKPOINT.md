@@ -2098,3 +2098,7 @@
 ### 2026-12-06 — B39c.5 验收及 B39c.6 修复期间资源耗尽
 - B39c.5 [CI #47621384764](https://github.com/iFrankStudio/OCEE/actions/runs/47621384764/job/145993026577) @ea2fc43：裁剪未启用编译路径后两根124块（原128上限不变），原生1/1 (41.94s)，14轨迹精确复演，c.4回归1/1 (40.69s)。目标8/20/50在两臂分别各产生3个旧错误输出；修复臂隔离v1后修正v2、各24正确输出，全费10900/11019/11203A；停止臂保留空v1、无后续输出。目标0/4/32保留v0、旧3及新24均正确；无解维持v1，修复臂7722A。历史错误不可撤销，实际隔离EXEC非经济结算。首轮失败证据保持。 [证据](./experiments/E001/evidence/B39c5-used-knowledge-native.txt)。
 - [B39c.6协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原修复根，四矛盾环境×6500/7000A预算8轨迹，检验隔离v1后重学Gas停止、不发布v2、不继续生产；原14轨迹回归，真实账本与精确复演。预算据前轮选定，非盲测；不证明恢复或普适安全，待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39c.6 验收及 B39c.7 周期补给恢复
+- B39c.6 [CI #47621925980](https://github.com/iFrankStudio/OCEE/actions/runs/47621925980/job/145994720846) @6376f02：原生1/1 (21.60s)，8轨迹精确复演，c.5回归1/1 (63.76s)。原修复根927bbfc不变，6500A四环境均完成初始3筛选而重学0次，余额0/0/1/0A；7000A均完成重学2次，余额1/2/0/0A。全部Gas停止时CAS空v1、无v2、无新产出，旧3产出历史保留。仅验证选定预算的首次耗尽截面，不证明自动恢复。 [证据](./experiments/E001/evidence/B39c6-revision-budget-native.txt)。
+- [B39c.7协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：同根、四环境×双预算8轨迹，Gas后宿主仅NOOP推进至epoch边界，自然补给后原续体继续，区分VM耗尽与world action失败反馈；空v1/正确v2、后续产出、跨epoch账本与精确复演，c.6回归。非自主等待或赚钱，待原生。G0 GO/G1,G2 NO-GO。
