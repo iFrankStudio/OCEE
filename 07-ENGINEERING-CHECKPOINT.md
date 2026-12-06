@@ -2050,3 +2050,7 @@
 ### 2026-12-06 — B39b.1 验收及 B39b.2 混合学习（冻结与实现）
 - [CI #47610862786](https://github.com/iFrankStudio/OCEE/actions/runs/47610862786/job/145960016874) @3911d53：b.1原生1/1 (19.47s)，8轨迹精确复演，a.5回归1/1 (41.00s)。[证据](./experiments/E001/evidence/B39b1-factored-learning-native.txt)。顺序/筛选三正学习475/2205、4403/2601、5569/2712A；无解6904/2505A；全运行3123/7243/8433/6904 vs4853/5441/5576/2505，安装2694/2690。浅层劣、复杂及无解优，非普适。 
 - [B39b.2协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原3正规则+无解，固定顺序/筛选/混合三臂12轨迹；混合先真实试0..3，最后实际不匹配触发筛选，原独立验证及解释复用，完整费用及复演；原b.1回归。人为前缀预算、固定有限语法，无真实收入。待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39b.2 验收及 B39b.3 前置探索预算消融
+- [CI #47612730258](https://github.com/iFrankStudio/OCEE/actions/runs/47612730258/job/145965832602) @4629687：原生12轨迹精确复演，b.1回归通过。等权总费用含安装36479/29135/29144A（顺序/筛选/混合），混合较筛选多9A，保留负结果。[证据](./experiments/E001/evidence/B39b2-hybrid-learning-native.txt)。
+- [B39b.3冻结协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：纯筛选/四候选/两候选混合三臂×原四环境，真实前缀失败后切换、原复验及24次解释不变，全费/精确复演，b.2回归。两候选是样本内人为消融，不是自主预算学习或外样本泛化。待原生。G0 GO/G1,G2 NO-GO。
