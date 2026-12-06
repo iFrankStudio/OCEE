@@ -114,12 +114,19 @@
     #[test]
     fn s29_b39_used_knowledge_revision_native(){b39_persistent_revision_matrix(true);}
 
-    fn b39_persistent_revision_matrix(used:bool){
+    #[test]
+    fn s29_b39_revision_budget_native(){
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup));}
+    }
+
+    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None);}
+
+    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        for repair in [false,true]{
+        for &repair in if limit.is_some(){&[true][..]}else{&[false,true][..]}{
             let root=if used{b39_persistent_revision_root_with_use(repair,true,&ih,&fh)}else{b39_persistent_revision_root(repair,&ih,&fh)};let rh=root.content_hash().unwrap();
-            for target_j in [0usize,4,8,20,50,32,54]{
+            for &target_j in if limit.is_some(){&[8usize,20,50,54][..]}else{&[0usize,4,8,20,50,32,54][..]}{
                 let negative=target_j==54;let target=b39_ordinal_rule(if negative{0}else{target_j});
                 let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
                     else{[vec![1],vec![2],vec![3],vec![21,3]]};
@@ -133,7 +140,7 @@
                 let final_rule=if !mismatch{Some(old)}else if repair{winner.map(b39_ordinal_rule)}else{None};
                 let labels=serde_json::to_vec(&examples[..3]).unwrap();
                 let revised=serde_json::to_vec(&examples).unwrap();
-                let startup=30000u64;
+                let startup=limit.unwrap_or(30000);
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
                 for (key,bytes) in [(format!("/self/versions/{ih}"),interp.canonical_bytes()),
@@ -147,10 +154,16 @@
                 let setup=fees;let mut reads=0usize;let mut filters=0usize;let mut trials=0usize;let mut writes=0usize;
                 let mut old_reads=0usize;let mut probed=false;let mut execs=0usize;
                 let mut intervention_fee=0u64;let mut old_execs=0usize;let mut old_wrong=0usize;
-                let old_limit=if used{3}else{0};
+                let old_limit=if used{3}else{0};let mut exhausted=false;
                 while w.state.step<256{
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
-                    fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
+                    if r.code!=Code::Ok{
+                        assert!(limit.is_some());assert_eq!(r.code,Code::Gas);
+                        assert_eq!(writes,2);assert!(probed);assert_eq!(execs,0);
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                        exhausted=true;break;
+                    }
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
                     let action=w.audit.last().unwrap().action.clone();
                     match action{
@@ -234,6 +247,16 @@
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                if limit.is_some(){
+                    assert!(exhausted);assert_eq!(old_execs,3);assert_eq!(old_wrong,if negative{0}else{3});
+                    assert!(probed);assert_eq!(writes,2);assert_eq!(execs,0);assert_eq!(reads,3);
+                    assert!((3..7).contains(&filters));assert_eq!(trials,3);
+                    let object=&w.state.objects[B39_RULE];assert_eq!(object.version,1);assert!(object.bytes.is_empty());
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
+                    assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                    println!("B39_REVISION_BUDGET target={target_j} root={rh} budget={startup} stop=Gas version={} writes={writes} filters={filters} trials={trials} old_execs={old_execs} old_wrong={old_wrong} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,startup-fees);
+                    continue;
                 }
                 let replaced=mismatch&&final_rule.is_some();
                 assert_eq!(old_execs,old_limit);assert_eq!(old_wrong,if used&&matches!(target_j,8|20|50){3}else{0});
