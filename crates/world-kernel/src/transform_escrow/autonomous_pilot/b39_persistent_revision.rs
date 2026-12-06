@@ -1,0 +1,200 @@
+
+    // B39c.4: learn and commit from the original three labels; a later
+    // audited fixture update supplies the fourth label. Same actor/root,
+    // no reset or replacement of the continuation. A real mismatch
+    // invalidates the stored rule by CAS before any new production.
+    fn b39_persistent_revision_root(repair:bool,ih:&str,fh:&str)->Program{
+        let mut p=b39_packed_mask_root(false,ih,fh);
+        let mut second=b39_four_mask_root(ih,fh);
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,
+            if_false:"failed".into(),false_args:vec![]};
+        let status=||vec![i(1,Op::ConstU32(0)),i(3,Op::ByteAt(2,1)),i(4,Op::EqU32(1,3))];
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let s=&mut second.functions[0].blocks;
+        let save=s.iter_mut().find(|b|b.id=="learn_save").unwrap();
+        save.instructions.iter_mut().find(|x|x.id==11).unwrap().op=Op::ConstU32(1);
+        // Separate loop counters/CFG IDs for the second acquisition.
+        for q in s.iter_mut(){
+            q.id=format!("r_{}",q.id);
+            let prefix=|x:&mut String|*x=format!("r_{x}");
+            match &mut q.terminator{
+                Terminator::Jump{target,..}=>prefix(target),
+                Terminator::Branch{if_true,if_false,..}=>{prefix(if_true);prefix(if_false);},
+                Terminator::Yield{next,..}=>prefix(next),
+                Terminator::RepeatBounded{body,done,..}=>{prefix(body);prefix(done);},
+                Terminator::Return{..}=>{},_=>unreachable!()
+            }
+        }
+        let blocks=&mut p.functions[0].blocks;
+        let old=blocks.iter_mut().find(|b|b.id=="learn_saved").unwrap();
+        match &mut old.terminator{Terminator::Branch{if_true,..}=>*if_true="revision_read_old".into(),_=>unreachable!()}
+        blocks.extend([
+            block("revision_read_old",vec![],vec![i(10,literal(B39_RULE.as_bytes()))],
+                Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"revision_old_status".into(),next_args:vec![]}),
+            block("revision_old_status",vec![b(2)],status(),guard(4,"revision_old_length",vec![2])),
+            block("revision_old_length",vec![b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(5)),i(12,Op::EqU32(10,11))],
+                guard(12,"revision_read_labels",vec![2])),
+            block("revision_read_labels",vec![b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(4)),i(80,Op::Slice(2,10,11)),
+                i(12,literal(B39_EXAMPLES.as_bytes()))],
+                Terminator::Yield{call:WorldCall::ReadBinary,args:vec![12],next:"revision_label_status".into(),next_args:vec![80]}),
+            block("revision_label_status",vec![b(80),b(2)],status(),guard(4,"revision_probe",vec![80,2])),
+            block("revision_probe",vec![b(80),b(2)],vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                i(70,Op::Slice(2,11,12)),i(13,Op::ConstU32(3)),i(14,Op::JsonIndex(70,13)),
+                i(15,literal(b"input")),i(16,Op::JsonFieldBytes(14,15)),i(17,literal(b"output")),
+                i(81,Op::JsonFieldU32(14,17)),i(82,Op::Concat(80,16)),i(60,literal(ih.as_bytes()))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![60,82],next:"revision_probe_ok".into(),next_args:vec![81]}),
+            block("revision_probe_ok",vec![u(81),b(2)],ok(),guard(13,"revision_compare",vec![81,2])),
+            block("revision_compare",vec![u(81),b(2)],vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
+                i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),i(14,Op::EqU32(13,81))],
+                Terminator::Branch{condition:14,if_true:"revision_keep".into(),true_args:vec![],
+                    if_false:"revision_quarantine".into(),false_args:vec![]}),
+            block("revision_keep",vec![],vec![i(10,literal(b""))],jump("r_learned_entry",vec![10])),
+            block("revision_quarantine",vec![],vec![i(10,literal(B39_RULE.as_bytes())),i(11,literal(b"")),i(12,Op::ConstU32(0))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![10,11,12],next:"revision_quarantined".into(),next_args:vec![]}),
+            block("revision_quarantined",vec![b(2)],ok(),guard(13,"revision_decide",vec![])),
+            block("revision_decide",vec![],vec![i(10,Op::ConstBool(repair)),i(11,literal(b""))],
+                Terminator::Branch{condition:10,if_true:"r_entry".into(),true_args:vec![11],
+                    if_false:"failed".into(),false_args:vec![]})
+        ]);
+        blocks.append(s);
+        // Remove disconnected first-stage production/compilation blocks.
+        let mut reachable=std::collections::BTreeSet::new();let mut todo=vec!["entry".to_string()];
+        while let Some(id)=todo.pop(){
+            if !reachable.insert(id.clone()){continue;}
+            let q=blocks.iter().find(|b|b.id==id).unwrap();
+            match &q.terminator{
+                Terminator::Jump{target,..}=>todo.push(target.clone()),
+                Terminator::Branch{if_true,if_false,..}=>todo.extend([if_true.clone(),if_false.clone()]),
+                Terminator::Yield{next,..}=>todo.push(next.clone()),
+                Terminator::RepeatBounded{body,done,..}=>todo.extend([body.clone(),done.clone()]),
+                Terminator::Return{..}=>{},_=>unreachable!()
+            }
+        }
+        blocks.retain(|q|reachable.contains(&q.id));
+        p.validate().expect("B39 persistent revision");p
+    }
+
+    #[test]
+    fn s29_b39_persistent_revision_native(){
+        let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
+        let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
+        for repair in [false,true]{
+            let root=b39_persistent_revision_root(repair,&ih,&fh);let rh=root.content_hash().unwrap();
+            for target_j in [0usize,4,8,20,50,32,54]{
+                let negative=target_j==54;let target=b39_ordinal_rule(if negative{0}else{target_j});
+                let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
+                    else{[vec![1],vec![2],vec![3],vec![21,3]]};
+                let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{input:input.clone(),
+                    output:if negative&&k==3{1_000_000}else{b39_rule_value(target,input)}}).collect::<Vec<_>>();
+                let first=(0..54).find(|&j|examples[..3].iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).unwrap();
+                let old=b39_ordinal_rule(first);
+                let mismatch=b39_rule_value(old,&examples[3].input)!=examples[3].output;
+                assert_eq!(mismatch,matches!(target_j,8|20|50|54));
+                let winner=(0..54).find(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
+                let final_rule=if !mismatch{Some(old)}else if repair{winner.map(b39_ordinal_rule)}else{None};
+                let labels=serde_json::to_vec(&examples[..3]).unwrap();
+                let revised=serde_json::to_vec(&examples).unwrap();
+                let startup=30000u64;
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                for (key,bytes) in [(format!("/self/versions/{ih}"),interp.canonical_bytes()),
+                    (format!("/self/versions/{fh}"),filter.canonical_bytes()),(B39_EXAMPLES.into(),labels.clone()),
+                    (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                    fees+=r.gas_charged+r.vm_gas_charged;
+                }
+                assert!(!w.state.objects.contains_key(B39_RULE));
+                let setup=fees;let mut reads=0usize;let mut filters=0usize;let mut trials=0usize;let mut writes=0usize;
+                let mut old_reads=0usize;let mut probed=false;let mut execs=0usize;
+                let mut intervention_fee=0u64;
+                while w.state.step<256{
+                    let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                    fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                    let action=w.audit.last().unwrap().action.clone();
+                    match action{
+                        Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
+                            assert_eq!(r.payload,if reads==0{labels.clone()}else{revised.clone()});
+                            reads+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
+                            let k=if writes==0{filters}else{filters-3};
+                            assert!(if writes==0{k<3}else{repair&&mismatch&&writes==2&&k<4&&probed});
+                            let e=&examples[k];assert_eq!(serde_json::from_slice::<TransformExample>(&input).unwrap(),*e);
+                            let mut expected=vec![0u8;7];
+                            for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{expected[j/8]|=1<<(j%8);}}
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(expected));filters+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if writes==0=>{
+                            assert_eq!(program_hash,ih);assert_eq!(filters,3);assert!(trials<3);
+                            let e=&examples[trials];let mut expected=old.to_vec();expected.extend(&e.input);
+                            assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(e.output));trials+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if !probed=>{
+                            assert_eq!(program_hash,ih);assert_eq!(writes,1);assert_eq!(old_reads,1);assert_eq!(reads,2);
+                            let e=&examples[3];let mut expected=old.to_vec();expected.extend(&e.input);assert_eq!(input,expected);
+                            let value=b39_rule_value(old,&e.input);
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));assert_eq!(value!=e.output,mismatch);
+                            probed=true;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if writes==2=>{
+                            assert_eq!(program_hash,ih);assert!(repair&&mismatch&&filters==7);
+                            let e=&examples[trials-3];let rule=final_rule.unwrap();let mut expected=rule.to_vec();expected.extend(&e.input);
+                            assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(e.output));trials+=1;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
+                            let object=&w.state.objects[B39_RULE];
+                            assert_eq!(object.version,writes as u64);assert_eq!(object.bytes,bytes);
+                            match writes{
+                                0=>{assert_eq!(expected_version,None);assert_eq!(bytes,old.to_vec());assert_eq!(trials,3);},
+                                1=>{assert!(mismatch&&probed);assert_eq!(expected_version,Some(0));assert!(bytes.is_empty());},
+                                2=>{assert!(repair&&mismatch&&probed);assert_eq!(expected_version,Some(1));
+                                    assert_eq!(bytes,final_rule.unwrap().to_vec());assert_eq!(trials,7);},
+                                _=>panic!("unexpected rule update")
+                            }
+                            writes+=1;
+                            if writes==1{
+                                // One paid external data update only, no rule/root edit.
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                                intervention_fee=r.gas_charged+r.vm_gas_charged;fees+=intervention_fee;
+                                assert_eq!(w.state.objects[B39_EXAMPLES].version,1);
+                            }
+                        },
+                        Some(Action::Read{key,..}) if key==B39_RULE=>{
+                            old_reads+=1;
+                            if !probed{assert_eq!(writes,1);assert_eq!(r.payload,old);}
+                            else{assert_eq!(r.payload,final_rule.unwrap());assert_eq!(writes,if mismatch{3}else{1});}
+                        },
+                        Some(Action::Exec{program_hash,input,..})=>{
+                            assert!(probed&&final_rule.is_some()&&old_reads==2&&execs<24);
+                            assert_eq!(program_hash,ih);let rule=final_rule.unwrap();
+                            let raw=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                            let mut expected=rule.to_vec();expected.extend(&raw);assert_eq!(input,expected);
+                            assert_eq!(b39_rule_value(rule,&raw),b39_rule_value(target,&raw));
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(b39_rule_value(target,&raw)));execs+=1;
+                        },
+                        None=>{},_=>panic!("unexpected persistent revision action")
+                    }
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                let replaced=mismatch&&final_rule.is_some();
+                assert!(probed);assert_eq!(reads,if repair&&mismatch{3}else{2});
+                assert_eq!(filters,if repair&&mismatch{7}else{3});
+                assert_eq!(trials,if replaced{7}else{3});
+                assert_eq!(writes,if replaced{3}else if mismatch{2}else{1});
+                assert_eq!(execs,if final_rule.is_some(){24}else{0});
+                let object=&w.state.objects[B39_RULE];assert_eq!(object.version,(writes-1) as u64);
+                assert_eq!(object.bytes,final_rule.map(|r|r.to_vec()).unwrap_or_default());
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if final_rule.is_some(){24}else{u32::MAX})));
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_PERSISTENT repair={repair} target={target_j} root={rh} old={old:?} mismatch={mismatch} final_rule={final_rule:?} version={} writes={writes} filters={filters} trials={trials} execs={execs} setup_A={setup} intervention_A={intervention_fee} total_A={fees} replay=true",object.version);
+            }
+        }
+    }
