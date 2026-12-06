@@ -324,3 +324,5 @@
             println!("B39_WORKLOAD_TOTAL modes=interpret,compile,adaptive run_A={total:?} install_A={total_install:?}");
         }
     }
+
+    include!("b39_validation_learning.rs");
