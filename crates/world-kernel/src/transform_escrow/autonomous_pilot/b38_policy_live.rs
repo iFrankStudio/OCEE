@@ -65,15 +65,44 @@
         root.validate().expect("B38a.4 live registered policy");root
     }
 
+    // B38a.5: keep the same decision and mutation target, but use
+    // a bounded two-byte LE input instead of decimal JSON. No new VM op.
+    fn b38_compact_policy()->Program{
+        let mut p=b38_initial_policy();
+        let i=|id,op|Instruction{id,op};
+        let mut decode=vec![i(100,Op::ConstU32(0)),i(101,Op::ConstU32(1)),
+            i(102,Op::ByteAt(0,100)),i(103,Op::ByteAt(0,101))];
+        let mut hi=103;
+        for r in 104..112{decode.push(i(r,Op::Add(hi,hi)));hi=r;}
+        decode.push(i(2,Op::Add(102,hi)));
+        p.functions[0].blocks[0].instructions.splice(0..2,decode);
+        p.validate().expect("bounded LE policy ABI");p
+    }
+
+    fn b38_compact_live_root(mode:u8)->Program{
+        let mut root=b38_live_policy_root(mode);
+        let blocks=&mut root.functions[0].blocks;
+        let probe=blocks.iter_mut().find(|b|b.id=="b38_exec").unwrap();
+        probe.instructions=vec![Instruction{id:10,op:literal(&64u16.to_le_bytes())}];
+        let live=blocks.iter_mut().find(|b|b.id=="b38_live_exec").unwrap();
+        live.instructions=vec![Instruction{id:13,op:Op::PackU16Le(96)}];
+        root.validate().expect("compact live policy ABI");root
+    }
+
     #[test]
-    fn s29_b38_live_policy_native(){
-        let old=b38_initial_policy();let oh=old.content_hash().unwrap();let old_key=format!("/self/versions/{oh}");
+    fn s29_b38_live_policy_native(){b38_live_policy_matrix(false);}
+
+    #[test]
+    fn s29_b38_compact_live_policy_native(){b38_live_policy_matrix(true);}
+
+    fn b38_live_policy_matrix(compact:bool){
+        let old=if compact{b38_compact_policy()}else{b38_initial_policy()};let oh=old.content_hash().unwrap();let old_key=format!("/self/versions/{oh}");
         let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
         for mode in [0,1,2]{
-        let root=b38_live_policy_root(mode);let hash=root.content_hash().unwrap();
+        let root=if compact{b38_compact_live_root(mode)}else{b38_live_policy_root(mode)};let hash=root.content_hash().unwrap();
         for price in [100u64,400]{
         for pause in [false,true]{
             let startup=12000u64;let endowment=2*price;
@@ -122,7 +151,7 @@
                     Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
                         assert!(old_read&&candidate.is_none());assert_eq!(obs.len(),2);assert_eq!(*expected_version,None);
                         let t=(obs[1].2-obs[0].2).saturating_sub(price) as u32;
-                        let mut expected=old.clone();expected.functions[0].blocks[0].instructions[2].op=Op::ConstU32(t);
+                        let mut expected=old.clone();expected.functions[0].blocks[0].instructions.iter_mut().find(|i|i.id==3).unwrap().op=Op::ConstU32(t);
                         assert_eq!(bytes,&expected.canonical_bytes());let ch=expected.content_hash().unwrap();
                         assert_eq!(key,&format!("/self/versions/{ch}"));candidate=Some(ch);
                     },
@@ -130,11 +159,15 @@
                         let actual=serde_json::from_slice::<Value>(&r.payload).unwrap();
                         let t=if adopted||!registry_used{(obs[1].2-obs[0].2).saturating_sub(price)}else{256};
                         if registry_used{
-                            let observed=quota_seen.unwrap();let json:serde_json::Value=serde_json::from_slice(input).unwrap();
-                            assert_eq!(json["q"].as_u64(),Some(observed));assert_eq!(program_hash,if adopted{candidate.as_ref().unwrap()}else{&oh});
+                            let observed=quota_seen.unwrap();
+                            if compact{assert!(observed<=u16::MAX as u64);assert_eq!(input.as_slice(),&(observed as u16).to_le_bytes());}
+                            else{let json:serde_json::Value=serde_json::from_slice(input).unwrap();assert_eq!(json["q"].as_u64(),Some(observed));}
+                            assert_eq!(program_hash,if adopted{candidate.as_ref().unwrap()}else{&oh});
                             assert_eq!(actual,Value::Bool(observed>=t));decision=Some(observed>=t);
                         }else{
-                            assert!(!verified);assert_eq!(Some(program_hash),candidate.as_ref());assert_eq!(input,b"{\"q\":64}");
+                            assert!(!verified);assert_eq!(Some(program_hash),candidate.as_ref());
+                            if compact{assert_eq!(input.as_slice(),&64u16.to_le_bytes());}
+                            else{assert_eq!(input,b"{\"q\":64}");}
                             assert_eq!(actual,Value::Bool(64>=t));verified=true;
                         }
                     },
@@ -179,7 +212,8 @@
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let measured=if obs.len()==2{Some(obs[1].2-obs[0].2)}else{None};
-            println!("B38_LIVE mode={mode} price_A={price} pause={pause} root={hash} measured_A={measured:?} candidate={candidate:?} adopted={adopted} quota_seen={quota_seen:?} decision={decision:?} paid={paid} credit_A={credit} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
+            if compact{println!("B38_COMPACT_LIVE mode={mode} price_A={price} pause={pause} root={hash} initial_policy={oh} measured_A={measured:?} candidate={candidate:?} adopted={adopted} quota_seen={quota_seen:?} decision={decision:?} paid={paid} credit_A={credit} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
+            else{println!("B38_LIVE mode={mode} price_A={price} pause={pause} root={hash} measured_A={measured:?} candidate={candidate:?} adopted={adopted} quota_seen={quota_seen:?} decision={decision:?} paid={paid} credit_A={credit} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
         }
         }
         }
