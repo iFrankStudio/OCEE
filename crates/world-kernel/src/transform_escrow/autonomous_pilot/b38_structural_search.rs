@@ -157,12 +157,20 @@
         let init=blocks.iter_mut().find(|b|b.id=="b38_search_ref_decode").unwrap();
         init.instructions.push(i(85,literal(b"")));
         if let Terminator::Jump{args,..}=&mut init.terminator{args.push(85);}else{panic!("search init");}
+        // Capture the original parameter slot, not just its type.
+        // An explicit branch to a feedback block already carries the
+        // feedback bytes; a yield target gets them appended by the VM.
+        let slots=blocks.iter().filter(|b|names.contains(&b.id.as_str()))
+            .map(|b|(b.id.clone(),if b.params.last().is_some_and(|p|p.id==2){b.params.len()-1}else{b.params.len()}))
+            .collect::<std::collections::BTreeMap<_,_>>();
         for b in blocks.iter_mut().filter(|b|names.contains(&b.id.as_str())){
-            let n=b.params.len();
-            // Feedback is appended by the VM at a yield target; keep it last.
-            let index=if b.params.last().is_some_and(|p|p.id==2){n-1}else{n};
-            b.params.insert(index,cache());
-            let forward=|target:&str,args:&mut Vec<u32>|{if names.contains(&target){args.push(85);}};
+            b.params.insert(slots[&b.id],cache());
+            let forward=|target:&str,args:&mut Vec<u32>|{
+                if let Some(&slot)=slots.get(target){
+                    assert!(slot<=args.len(),"cache argument slot in {target}");
+                    args.insert(slot,85);
+                }
+            };
             match &mut b.terminator{
                 Terminator::Jump{target,args}=>forward(target,args),
                 Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
@@ -215,6 +223,7 @@
             let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
             let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
         }).collect::<Vec<_>>()};
+        let mut economic_outcomes=vec![];
         for layout in if multi.is_some(){[8u32,9,10]}else{[2,7,0]}{
             let old=if multi.is_some(){b38_alias_search_old(layout)}else{b38_search_old(layout)};let oh=old.content_hash().unwrap();
             let old_key=format!("/self/versions/{oh}");let startup=12000u64;let price=400u64;
@@ -343,9 +352,19 @@
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let reference_fee=w.audit.iter().find(|a|matches!(&a.action,Some(Action::Exec{program_hash,..}) if program_hash==&oh)).map(|a|a.result.gas_charged);
             if economical{
+                economic_outcomes.push((layout,stop,used,final_correct,adopted,second_reference_count,second_indices.clone()));
                 println!("B38_ECONOMIC_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_reference_count={second_reference_count} second_indices={second_indices:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
             }else if let Some(multi)=multi{
                 println!("B38_ALIAS multi={multi} layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} second_trials={second_trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} final_correct={final_correct:?} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
             }else{println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");}
+        }
+        // Keep all genuine failed trajectories in the log, then distinguish
+        // successful execution of the test harness from mechanism acceptance.
+        if economical{
+            assert_eq!(economic_outcomes,vec![
+                (8,None,true,Some(true),true,1,vec![0,1]),
+                (9,None,true,Some(true),true,1,vec![0]),
+                (10,None,true,Some(true),false,1,vec![0,1])
+            ],"B38c.3 frozen mechanism acceptance; failed trajectories logged above");
         }
     }

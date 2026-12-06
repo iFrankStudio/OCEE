@@ -1,4 +1,4 @@
-name: S29 B38c3 Economic Verification
+name: S29 B38c3-r1 Cache Argument Slots
 on:
   push:
     branches: [main]
