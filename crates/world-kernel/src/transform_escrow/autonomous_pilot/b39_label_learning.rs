@@ -87,8 +87,12 @@
     #[test]
     fn s29_b39_hybrid_learning_native(){b39_learning_matrix(4);}
 
+    #[test]
+    fn s29_b39_prefix_budget_native(){b39_learning_matrix(5);}
+
     fn b39_learning_matrix(variant:u8){
-        let hybrid_matrix=variant==4;
+        let budget_matrix=variant==5;
+        let hybrid_matrix=variant==4||budget_matrix;
         let factoring=variant==3||hybrid_matrix;
         let workload=variant==1||variant==2;
         let measured=variant==2;
@@ -97,10 +101,12 @@
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+        for &mode in if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
             let factored=factoring&&mode==1;
-            let hybrid=hybrid_matrix&&mode==2;
-            let root=if hybrid{b39_hybrid_learning_root(&ih,fh.as_ref().unwrap())}
+            let hybrid=hybrid_matrix&&(mode==2||mode==5);
+            let prefix=if mode==5{2usize}else{4usize};
+            let root=if mode==5&&budget_matrix{b39_hybrid_prefix_root(&ih,fh.as_ref().unwrap(),prefix as u32)}
+                else if hybrid{b39_hybrid_learning_root(&ih,fh.as_ref().unwrap())}
                 else if factoring{b39_factored_learning_root(factored,&ih,fh.as_ref().unwrap())}
                 else if measured{b39_measured_workload_root(mode,&ih)}else if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
             let rh=root.content_hash().unwrap();
@@ -149,7 +155,7 @@
                         },
                         Some(Action::Exec{program_hash,input,..}) if factoring&&Some(program_hash)==fh.as_ref()=>{
                             assert!((factored||hybrid)&&examples_read&&!saved&&filters<3);
-                            if hybrid&&filters==0{assert_eq!(ordinal,4);assert_eq!(sample_index,0);assert!(!matched);prefix_trials=learning_execs;}
+                            if hybrid&&filters==0{assert_eq!(ordinal,prefix);assert_eq!(sample_index,0);assert!(!matched);prefix_trials=learning_execs;}
                             if factored{assert_eq!(learning_execs,0);}
                             let e=&examples[filters];
                             assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),*e);
@@ -160,7 +166,7 @@
                         },
                         Some(Action::Exec{program_hash,input,..}) if !saved=>{
                             if factored||(hybrid&&filters>0){assert_eq!(filters,3);assert_eq!(Some(ordinal),winner);}
-                            if hybrid&&filters==0{assert!(ordinal<4);}
+                            if hybrid&&filters==0{assert!(ordinal<prefix);}
                             assert!(examples_read&&!matched&&ordinal<54);assert_eq!(program_hash,&ih);
                             let descriptor=b39_ordinal_rule(ordinal);let e=&examples[sample_index];
                             let mut actual=descriptor.to_vec();actual.extend(&e.input);assert_eq!(input,&actual);
@@ -234,9 +240,9 @@
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
                 if hybrid_matrix{
-                    let switched=hybrid&&winner.is_none_or(|j|j>=4);
+                    let switched=hybrid&&winner.is_none_or(|j|j>=prefix);
                     assert_eq!(filters,if factored||switched{3}else{0});
-                    if switched{assert!(prefix_trials>=4);assert_eq!(learning_execs,prefix_trials+if negative{0}else{3});}
+                    if switched{assert!(prefix_trials>=prefix);assert_eq!(learning_execs,prefix_trials+if negative{0}else{3});}
                     if factored{assert_eq!(learning_execs,if negative{0}else{3});}
                     println!("B39_HYBRID mode={mode} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} filters={filters} prefix_trials={prefix_trials} learning_execs={learning_execs} matched={matched} saved={saved} execs={execs} setup_A={setup} learn_A={learn_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} replay=true",fees-setup);
                 }else if factoring{
