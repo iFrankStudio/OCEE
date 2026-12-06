@@ -99,26 +99,53 @@
         p.validate().expect("B39 query choice");p
     }
 
+
+    // B39d.3: no offered query menu. Construct two candidates from the
+    // actual received examples: reuse x0, or concatenate x0 and x1.
+    // The direct-concatenation arm is a strong cheap structural baseline.
+    fn b39_generated_query_root(mode:u8,ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_choice_root(mode==1,ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let q=blocks.iter_mut().find(|q|q.id=="query_menu").unwrap();
+        let i=|id,op|Instruction{id,op};
+        q.instructions=vec![i(10,Op::ConstU32(0)),i(11,Op::ConstU32(1)),
+            i(12,Op::JsonIndex(70,10)),i(13,Op::JsonIndex(70,11)),i(14,literal(b"input")),
+            i(80,Op::JsonFieldBytes(12,14)),i(15,Op::JsonFieldBytes(13,14)),i(81,Op::Concat(80,15))];
+        q.terminator=Terminator::Jump{target:if mode==1{"query_score0"}else{"query_request"}.into(),
+            args:if mode==1{vec![70,100,101,102,80,81]}else{vec![70,100,101,102,if mode==2{81}else{80}]}};
+        blocks.retain(|q|!matches!(q.id.as_str(),"query_menu_ok"|"query_choices"));
+        p.validate().expect("B39 generated query");p
+    }
+
     #[test]
-    fn s29_b39_query_choice_native(){
+    fn s29_b39_query_choice_native(){b39_query_matrix(false);}
+
+    #[test]
+    fn s29_b39_generated_query_native(){b39_query_matrix(true);}
+
+    fn b39_query_matrix(generated:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let disagreement=b39_disagreement_tool();let dh=disagreement.content_hash().unwrap();
-        for active in [false,true]{
-            let root=b39_query_choice_root(active,&ih,&fh,&dh);let rh=root.content_hash().unwrap();
+        for &mode in if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let active=mode==1;
+            let root=if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
             for target_j in [0usize,4,8,20,50,32]{
                 for reverse in [false,true]{
                     let target=b39_ordinal_rule(target_j);
-                    let inputs=if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
+                    let mut inputs=if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
                         else{vec![vec![1],vec![2],vec![3]]};
+                    if generated&&reverse{inputs.reverse();}
                     let mut examples=inputs.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
                     let candidates=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
-                    let mut menu=[vec![4u8],vec![21,3]];if reverse{menu.swap(0,1);}
+                    let mut menu=if generated{[inputs[0].clone(),[inputs[0].clone(),inputs[1].clone()].concat()]}else{[vec![4u8],vec![21,3]]};
+                    if !generated&&reverse{menu.swap(0,1);}
                     let scores=menu.iter().map(|input|{
                         let values=candidates.iter().map(|&j|b39_rule_value(b39_ordinal_rule(j),input)).collect::<Vec<_>>();
                         values.iter().fold(0,|a,&v|a|v)^values.iter().fold(u32::MAX,|a,&v|a&v)
                     }).collect::<Vec<_>>();
-                    let pick=if active&&scores[0]==0&&scores[1]!=0{1}else{0};
+                    let pick=if mode==2||(active&&scores[0]==0&&scores[1]!=0){1}else{0};
+                    if generated{assert_eq!(scores[0],0);assert_eq!(scores[1]!=0,target_j!=32);}
                     let query=menu[pick].clone();
                     let initial=serde_json::to_vec(&examples).unwrap();
                     let menu_bytes=serde_json::to_vec(&menu.iter().map(|input|serde_json::json!({"input":input})).collect::<Vec<_>>()).unwrap();
@@ -133,11 +160,13 @@
                         (format!("/self/versions/{fh}"),filter.canonical_bytes()),(B39_EXAMPLES.into(),initial.clone()),
                         (B39_QUERY_MENU.into(),menu_bytes.clone()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
                         ("/self/active".into(),rh.as_bytes().to_vec())];
+                    if generated{installs.retain(|(key,_)|key!=B39_QUERY_MENU);}
                     if active{installs.insert(2,(format!("/self/versions/{dh}"),disagreement.canonical_bytes()));}
                     for (key,bytes) in installs{
                         let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                         let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;
                     }
+                    assert_eq!(w.state.objects.contains_key(B39_QUERY_MENU),!generated);
                     let setup=fees;let mut reads=0;let mut filters=0usize;let mut mask_bytes=vec![];
                     let mut scored=0usize;let mut requested=false;let mut saved=false;let mut loaded=false;
                     let mut trials=0usize;let mut execs=0usize;let mut wrong=0usize;let mut response_a=0u64;
@@ -148,7 +177,7 @@
                             Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
                                 assert_eq!(r.payload,if reads==0{initial.clone()}else{assert!(requested);revised.clone()});reads+=1;
                             },
-                            Some(Action::Read{key,..}) if key==B39_QUERY_MENU=>{assert_eq!(filters,3);assert_eq!(r.payload,menu_bytes);},
+                            Some(Action::Read{key,..}) if key==B39_QUERY_MENU=>{assert!(!generated);assert_eq!(filters,3);assert_eq!(r.payload,menu_bytes);},
                             Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
                                 assert!(filters<4);if filters==3{assert!(requested);}
                                 let e=&examples[filters];assert_eq!(serde_json::from_slice::<TransformExample>(&input).unwrap(),*e);
@@ -192,10 +221,10 @@
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
                     assert_eq!((reads,filters,trials,execs),(2,4,4,24));assert!(requested&&saved&&loaded);
-                    assert_eq!(wrong,if query==vec![4]&&matches!(target_j,8|20|50){24}else{0});
+                    assert_eq!(wrong,if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_QUERY active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                    println!("B39_QUERY generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
                 }
             }
         }
