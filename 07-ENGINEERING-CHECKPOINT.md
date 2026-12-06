@@ -2006,3 +2006,7 @@
 ### 2026-12-06 — B38c.3-r1 验收及 B38c.4 持久资源准入（冻结与实现）
 - [CI #47602394988](https://github.com/iFrankStudio/OCEE/actions/runs/47602394988/job/145933343524) @c14ac49：c.3-r1原生严格1/1 (3.92s)，3轨迹精确复演，c.2回归1/1 (7.34s)。[证据](./experiments/E001/evidence/B38c3-r1-economic-search-native.txt)。真实参考各1次，二次候选索引[0,1]/[0]/[0,1]，选择及第三样本与c.2双样本一致；全费3309/3192/3272A，较3387/3387/3345省78/195/73A，安装1455/1455/1460A，最终均400A。首次失败已归档，参数槽修复有效，仍为人为优化。
 - [B38c.4协议](./experiments/E001/DEV-B38-POLICY-REVISION.md)：在第二次校准读后实际到期，VM付费读取真实余额并以已赚收入推断持久额度；固定2200A准入门与无门同图对照，400/3000A真实支付×三布局×两臂12轨迹；不足延期保留旧，不救资。实际全费用及失败、精确复演，原c.3-r1回归。阈值由研究者设定、宿主暂停，非自发预算学习或净收益证明。待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B38c.4 首轮编译失败及 B38c.4-r1 类型标注修正
+- [CI #47603154441](https://github.com/iFrankStudio/OCEE/actions/runs/47603154441/job/145935745031) @c4bc995：Rust E0282，b38_structural_search.rs:290，gate_balance 的 Option 类型在首次 unwrap().min(credit) 调用处未能推断；原生测试未执行，0条新轨迹、无回归结果。[编译失败证据](./experiments/E001/evidence/B38c4-earned-finance-first-failure.txt)。此为实验观察器编译问题，不是个体融资失败或成功。
+- r1 仅显式标注 gate_balance:Option<u64>，不改 VM 图、资源规则、2200A门槛、价格、暂停边界、验收或旧实验。重新触发原c.3-r1回归和c.4完整12轨迹，待原生。G0 GO/G1,G2 NO-GO。

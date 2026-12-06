@@ -287,7 +287,7 @@
             let mut best=None::<String>;let mut best_fee=0u64;let mut adopted=false;let mut read_count=0;let mut used=false;
             let mut second_reference=None;let mut second_trials=vec![];let mut final_correct=None;
             let mut second_reference_count=0usize;let mut second_indices=vec![];
-            let mut expired=None;let mut observations=0usize;let mut gate_balance=None;let mut phase_prefix=0u64;
+            let mut expired=None;let mut observations=0usize;let mut gate_balance:Option<u64>=None;let mut phase_prefix=0u64;
             for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_SEARCH_REG.into(),oh.as_bytes().to_vec()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};

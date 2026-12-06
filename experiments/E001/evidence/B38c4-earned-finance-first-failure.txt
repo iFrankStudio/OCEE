@@ -1,0 +1,21 @@
+source_sha=c4bc995fc9ca131fb30087b8a139304edd7b63bb
+run_id=47603154441
+job_id=145935745031
+conclusion=failure
+Compilation failed before any trajectory or regression. No economic outcome.
+2026-12-06T03:25:48.9938275Z error[E0282]: type annotations needed for `std::option::Option<_>`
+2026-12-06T03:25:48.9939189Z    --> crates/world-kernel/src/transform_escrow/autonomous_pilot/b38_structural_search.rs:290:66
+2026-12-06T03:25:48.9939868Z     |
+2026-12-06T03:25:48.9940420Z 290 |             let mut expired=None;let mut observations=0usize;let mut gate_balance=None;let mut phase_prefix=0u64;
+2026-12-06T03:25:48.9941001Z     |                                                                  ^^^^^^^^^^^^^^^^
+2026-12-06T03:25:48.9941384Z ...
+2026-12-06T03:25:48.9941867Z 310 |                         if finance==Some(true){assert!(gate_balance.unwrap().min(credit)>=B38_SEARCH_RESERVE as u64);}
+2026-12-06T03:25:48.9942524Z     |                                                        --------------------- type must be known at this point
+2026-12-06T03:25:48.9942923Z     |
+2026-12-06T03:25:48.9943421Z help: consider giving `gate_balance` an explicit type, where the type for type parameter `T` is specified
+2026-12-06T03:25:48.9944040Z     |
+2026-12-06T03:25:48.9944715Z 290 |             let mut expired=None;let mut observations=0usize;let mut gate_balance: std::option::Option<T>=None;let mut phase_prefix=0u64;
+2026-12-06T03:25:48.9945389Z     |                                                                                  ++++++++++++++++++++++++
+2026-12-06T03:25:48.9945646Z 
+2026-12-06T03:25:50.0853033Z warning: unused variable: `i`
+2026-12-06T03:25:50.0853620Z  --> crates/world-kernel/src/transform_escrow/autonomous_pilot/table_wait.rs:5:13

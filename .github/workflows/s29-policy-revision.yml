@@ -1,4 +1,4 @@
-name: S29 B38c4 Earned Search Finance
+name: S29 B38c4-r1 Earned Search Finance
 on:
   push:
     branches: [main]
