@@ -73,12 +73,22 @@
     }
 
     #[test]
-    fn s29_b39_learn_then_compile_native(){
+    fn s29_b39_learn_then_compile_native(){b39_learning_matrix(false);}
+
+    #[test]
+    fn s29_b39_workload_choice_native(){b39_learning_matrix(true);}
+
+    fn b39_learning_matrix(workload:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
-        for compile in [false,true]{
-            let root=b39_learning_root(compile,&ih);let rh=root.content_hash().unwrap();
+        let mut comparisons=vec![];
+        for &mode in if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let root=if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
+            let rh=root.content_hash().unwrap();
+            for &horizon in if workload{&[6u8,24][..]}else{&[24u8][..]}{
+            let compile=mode==1||(mode==2&&horizon>=16);
             for (target,negative) in [([0u8,1,0,0],false),([2,1,1,1],false),([1,2,0,2],false),([0,0,0,0],true)]{
+                if workload&&(negative||target[3]==1){continue;}
                 if negative&&!compile{continue;}
                 let samples=[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]];
                 let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{
@@ -92,8 +102,10 @@
                 let startup=30000u64;
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
-                for (key,bytes) in [(format!("/self/versions/{ih}"),interp.canonical_bytes()),(B39_EXAMPLES.into(),labels.clone()),
-                    (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let mut initial=vec![(format!("/self/versions/{ih}"),interp.canonical_bytes()),(B39_EXAMPLES.into(),labels.clone()),
+                    (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())];
+                if workload{initial.insert(2,(B39_WORKLOAD.into(),vec![horizon]));}
+                for (key,bytes) in initial{
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
                     fees+=r.gas_charged+r.vm_gas_charged;
@@ -103,6 +115,7 @@
                 let mut created=false;let mut registered=false;let mut reread=false;
                 let mut ordinal=0usize;let mut sample_index=0usize;let mut learning_execs=0usize;let mut matched=false;
                 let mut execs=0usize;let mut learn_fee=None;let mut prepare_fee=None;let mut prefixes=vec![];
+                let mut workload_reads=0usize;
                 while w.state.step<256{
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
@@ -132,8 +145,17 @@
                             assert!(saved&&!loaded);assert_eq!(r.payload,selected.unwrap());loaded=true;
                             if !compile{prepare_fee=Some(fees-setup);}
                         },
+                        Some(Action::Read{key,..}) if key==B39_WORKLOAD=>{
+                            assert!(workload&&loaded&&execs==0);assert_eq!(r.payload,vec![horizon]);
+                            workload_reads+=1;assert!(workload_reads<=2);
+                            if workload_reads==2{
+                                assert_eq!(registered,compile);assert_eq!(reread,compile);
+                                prepare_fee=Some(fees-setup);
+                            }
+                        },
                         Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
-                            assert!(compile&&loaded&&!created);assert_eq!(*expected_version,None);
+                            assert!(compile&&loaded&&!created);
+                            if workload{assert_eq!(workload_reads,1);}assert_eq!(*expected_version,None);
                             assert_eq!(key,&format!("/self/versions/{}",sh.as_ref().unwrap()));
                             assert_eq!(bytes,&specialized.as_ref().unwrap().canonical_bytes());created=true;
                         },
@@ -146,7 +168,8 @@
                             reread=true;prepare_fee=Some(fees-setup);
                         },
                         Some(Action::Exec{program_hash,input,..})=>{
-                            assert!(loaded&&execs<24&&!negative);if compile{assert!(reread);}
+                            assert!(loaded&&execs<usize::from(horizon)&&!negative);if compile{assert!(reread);}
+                            if workload{assert_eq!(workload_reads,2);}
                             let raw=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
                             let actual=if compile{raw.clone()}else{let mut v=selected.unwrap().to_vec();v.extend(&raw);v};
                             assert_eq!(input,&actual);assert_eq!(program_hash,if compile{sh.as_ref().unwrap()}else{&ih});
@@ -162,18 +185,29 @@
                 assert_eq!(w.state.objects.contains_key(B39_RULE),saved);assert_eq!(w.state.objects.contains_key(B39_COMPILED),registered);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-                println!("B39_LEARN compile={compile} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} matched={matched} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));
-                outcomes.push((compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned));
+                if workload{
+                    println!("B39_WORKLOAD mode={mode} horizon={horizon} compile={compile} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} workload_reads={workload_reads} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));
+                    comparisons.push((mode,horizon,target[3],fees-setup,setup));
+                }else{println!("B39_LEARN compile={compile} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} matched={matched} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));}
+                outcomes.push((compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned,horizon,workload_reads));
+            }
             }
         }
-        assert_eq!(outcomes.len(),7);
-        for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned) in outcomes{
+        assert_eq!(outcomes.len(),if workload{12}else{7});
+        for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned,horizon,reads) in outcomes{
+            assert_eq!(reads,if workload{2}else{0});
             if negative{
                 assert_eq!((stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned),
                     (None,54,false,false,false,false,false,false,0,Some(Value::U32(u32::MAX))));
             }else{
                 assert_eq!((stop,matched,saved,loaded,created,registered,reread,execs,returned),
-                    (None,true,true,true,compile,compile,compile,24,Some(Value::U32(24))));
+                    (None,true,true,true,compile,compile,compile,usize::from(horizon),Some(Value::U32(u32::from(horizon)))));
             }
+        }
+        if workload{
+            assert_eq!(comparisons.len(),12);
+            let mut total=[0u64;3];let mut total_install=[0u64;3];
+            for &(mode,_,_,run,setup) in &comparisons{total[usize::from(mode)]+=run;total_install[usize::from(mode)]+=setup;}
+            println!("B39_WORKLOAD_TOTAL modes=interpret,compile,adaptive run_A={total:?} install_A={total_install:?}");
         }
     }
