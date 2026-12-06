@@ -116,12 +116,17 @@
 
     #[test]
     fn s29_b39_revision_budget_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup));}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),false);}
     }
 
-    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None);}
+    #[test]
+    fn s29_b39_revision_epoch_resume_native(){
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true);}
+    }
 
-    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>){
+    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None,false);}
+
+    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>,resume:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         for &repair in if limit.is_some(){&[true][..]}else{&[false,true][..]}{
@@ -155,16 +160,35 @@
                 let mut old_reads=0usize;let mut probed=false;let mut execs=0usize;
                 let mut intervention_fee=0u64;let mut old_execs=0usize;let mut old_wrong=0usize;
                 let old_limit=if used{3}else{0};let mut exhausted=false;
-                while w.state.step<256{
+                let mut ledger= startup;let mut expired=0u64;let mut gas_action=false;let mut interrupted_step=0u64;
+                let mut interrupted_filters=0usize;let mut idle_ticks=0u64;
+                while w.state.step<(if resume{512}else{256}){
+                    if resume&&w.state.step==256{assert!(exhausted);ledger+=startup-expired;}
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
                     if r.code!=Code::Ok{
                         assert!(limit.is_some());assert_eq!(r.code,Code::Gas);
                         assert_eq!(writes,2);assert!(probed);assert_eq!(execs,0);
-                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
-                        exhausted=true;break;
+                        assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
+                        assert!(!exhausted);exhausted=true;
+                        if !resume{break;}
+                        interrupted_step=w.state.step;interrupted_filters=filters;
+                        gas_action=w.audit.last().unwrap().action.is_some();
+                        expired=w.state.nodes[&NodeId::A].gas_available;
+                        let saved_host=w.state.organisms[&ORGANISM_ID].clone();
+                        let saved_rule=w.state.objects[B39_RULE].clone();
+                        assert_eq!(saved_rule.version,1);assert!(saved_rule.bytes.is_empty());
+                        while w.state.step<256{
+                            let idle=w.tick(None);assert_eq!(idle,replay.tick(None));assert_eq!(idle.code,Code::Ok);
+                            assert_eq!(idle.gas_charged+idle.vm_gas_charged+idle.a_credited,0);
+                            assert_eq!(w.state.organisms[&ORGANISM_ID],saved_host);
+                            assert_eq!(w.state.objects[B39_RULE],saved_rule);
+                            assert_eq!(w.state.nodes[&NodeId::A].gas_available,expired);idle_ticks+=1;
+                        }
+                        assert_eq!(w.snapshot_json(),replay.snapshot_json());
+                        continue;
                     }
-                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
                     let action=w.audit.last().unwrap().action.clone();
                     match action{
                         Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
@@ -244,9 +268,30 @@
                         },
                         None=>{},_=>panic!("unexpected persistent revision action")
                     }
-                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                if resume{
+                    assert!(exhausted);assert_eq!(old_execs,3);assert_eq!(old_wrong,if negative{0}else{3});
+                    assert!(probed);assert_eq!(reads,3);assert_eq!(idle_ticks,256-interrupted_step);
+                    let object=&w.state.objects[B39_RULE];
+                    // VM exhaustion preserves the next microstep; an actual failed
+                    // world call instead delivers a failure receipt to the existing guard.
+                    let completed=!gas_action&&!negative;
+                    if completed{
+                        assert_eq!((writes,filters,trials,execs),(3,7,7,24));
+                        assert_eq!(object.version,2);assert_eq!(object.bytes,final_rule.unwrap().to_vec());
+                    }else{
+                        assert_eq!(writes,2);assert_eq!(execs,0);assert_eq!(object.version,1);assert!(object.bytes.is_empty());
+                        assert_eq!(trials,3);assert_eq!(filters,if gas_action{interrupted_filters}else{7});
+                    }
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if completed{24}else{u32::MAX})));
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
+                    assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                    println!("B39_REVISION_RESUME target={target_j} root={rh} budget={startup} gas_action={gas_action} interrupted_step={interrupted_step} interrupted_filters={interrupted_filters} idle_ticks={idle_ticks} expired_A={expired} completed={completed} version={} writes={writes} filters={filters} trials={trials} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,ledger-fees);
+                    continue;
                 }
                 if limit.is_some(){
                     assert!(exhausted);assert_eq!(old_execs,3);assert_eq!(old_wrong,if negative{0}else{3});
