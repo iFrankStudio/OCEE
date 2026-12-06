@@ -1,4 +1,4 @@
-name: S29 B39c8 Gas Retry
+name: S29 B39c9 Continuous Schedule
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_revision_epoch_resume_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_revision_gas_retry_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_revision_continuous_schedule_native -- --show-output
