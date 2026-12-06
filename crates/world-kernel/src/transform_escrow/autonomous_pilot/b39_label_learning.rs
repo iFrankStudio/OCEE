@@ -90,8 +90,12 @@
     #[test]
     fn s29_b39_prefix_budget_native(){b39_learning_matrix(5);}
 
+    #[test]
+    fn s29_b39_heldout_learning_native(){b39_learning_matrix(6);}
+
     fn b39_learning_matrix(variant:u8){
-        let budget_matrix=variant==5;
+        let heldout=variant==6;
+        let budget_matrix=variant==5||heldout;
         let hybrid_matrix=variant==4||budget_matrix;
         let factoring=variant==3||hybrid_matrix;
         let workload=variant==1||variant==2;
@@ -101,7 +105,7 @@
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+        for &mode in if heldout{&[0u8,1,2,5][..]}else if budget_matrix{&[1u8,2,5][..]}else if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
             let factored=factoring&&mode==1;
             let hybrid=hybrid_matrix&&(mode==2||mode==5);
             let prefix=if mode==5{2usize}else{4usize};
@@ -112,16 +116,25 @@
             let rh=root.content_hash().unwrap();
             for &horizon in if measured{&[6u8,14,24][..]}else if workload{&[6u8,24][..]}else{&[24u8][..]}{
             let mut compile=!factoring&&(mode==1||(mode==2&&horizon>=16)||(mode==4&&horizon>=14));
-            for (target,negative) in [([0u8,1,0,0],false),([2,1,1,1],false),([1,2,0,2],false),([0,0,0,0],true)]{
+            let targets=if heldout{
+                [0usize,3,10,20,30,40,50].into_iter().map(|j|(b39_ordinal_rule(j),false))
+                    .chain(std::iter::once(([0,0,0,0],true))).collect::<Vec<_>>()
+            }else{vec![([0u8,1,0,0],false),([2,1,1,1],false),([1,2,0,2],false),([0,0,0,0],true)]};
+            for (target,negative) in targets{
                 if workload&&(negative||target[3]==1){continue;}
                 if negative&&!compile&&!factoring{continue;}
-                let samples=[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]];
+                let samples=if heldout{[vec![21,3],vec![9,17,2,8,11],vec![43,6,13,2,1,7,19]]}
+                    else{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]};
                 let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{
                     input:input.clone(),output:if negative&&k==0{1_000_000}else{b39_rule_value(target,input)}
                 }).collect::<Vec<_>>();
                 let labels=serde_json::to_vec(&examples).unwrap();
                 let winner=(0..54).find(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
-                assert_eq!(winner,if negative{None}else{Some(match target[3]{0=>1,1=>32,_=>41})});
+                if heldout{
+                    assert_eq!(winner,if negative{None}else{Some(match target{
+                        [0,0,0,0]=>0,[0,1,0,0]=>1,[1,0,1,0]=>10,[2,0,0,1]=>20,
+                        [0,1,1,1]=>28,[1,1,0,2]=>40,[2,1,1,2]=>50,_=>unreachable!()})});
+                }else{assert_eq!(winner,if negative{None}else{Some(match target[3]{0=>1,1=>32,_=>41})});}
                 let selected=winner.map(b39_ordinal_rule);
                 let specialized=selected.map(b39_specialized_rule);let sh=specialized.as_ref().map(|p|p.content_hash().unwrap());
                 let startup=30000u64;
@@ -262,7 +275,7 @@
             }
             }
         }
-        assert_eq!(outcomes.len(),if hybrid_matrix{12}else if factoring{8}else if measured{18}else if workload{12}else{7});
+        assert_eq!(outcomes.len(),if heldout{32}else if hybrid_matrix{12}else if factoring{8}else if measured{18}else if workload{12}else{7});
         for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned,horizon,reads) in outcomes{
             assert_eq!(reads,if workload{2}else{0});
             if negative{
