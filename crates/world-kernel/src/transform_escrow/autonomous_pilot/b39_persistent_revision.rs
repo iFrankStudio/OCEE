@@ -4,6 +4,10 @@
     // no reset or replacement of the continuation. A real mismatch
     // invalidates the stored rule by CAS before any new production.
     fn b39_persistent_revision_root(repair:bool,ih:&str,fh:&str)->Program{
+        b39_persistent_revision_root_with_use(repair,false,ih,fh)
+    }
+
+    fn b39_persistent_revision_root_with_use(repair:bool,used:bool,ih:&str,fh:&str)->Program{
         let mut p=b39_packed_mask_root(false,ih,fh);
         let mut second=b39_four_mask_root(ih,fh);
         let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
@@ -30,7 +34,16 @@
         }
         let blocks=&mut p.functions[0].blocks;
         let old=blocks.iter_mut().find(|b|b.id=="learn_saved").unwrap();
-        match &mut old.terminator{Terminator::Branch{if_true,..}=>*if_true="revision_read_old".into(),_=>unreachable!()}
+        if used{
+            // The original three executions consume the actual stored v0.
+            // The second acquisition/production loop has independent IDs.
+            let reuse=blocks.iter_mut().find(|b|b.id=="reuse").unwrap();
+            match &mut reuse.terminator{Terminator::RepeatBounded{limit,..}=>*limit=3,_=>unreachable!()}
+            let done=blocks.iter_mut().find(|b|b.id=="done").unwrap();
+            done.terminator=jump("revision_read_old",vec![]);
+        }else{
+            match &mut old.terminator{Terminator::Branch{if_true,..}=>*if_true="revision_read_old".into(),_=>unreachable!()}
+        }
         blocks.extend([
             block("revision_read_old",vec![],vec![i(10,literal(B39_RULE.as_bytes()))],
                 Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"revision_old_status".into(),next_args:vec![]}),
@@ -78,11 +91,16 @@
     }
 
     #[test]
-    fn s29_b39_persistent_revision_native(){
+    fn s29_b39_persistent_revision_native(){b39_persistent_revision_matrix(false);}
+
+    #[test]
+    fn s29_b39_used_knowledge_revision_native(){b39_persistent_revision_matrix(true);}
+
+    fn b39_persistent_revision_matrix(used:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         for repair in [false,true]{
-            let root=b39_persistent_revision_root(repair,&ih,&fh);let rh=root.content_hash().unwrap();
+            let root=if used{b39_persistent_revision_root_with_use(repair,true,&ih,&fh)}else{b39_persistent_revision_root(repair,&ih,&fh)};let rh=root.content_hash().unwrap();
             for target_j in [0usize,4,8,20,50,32,54]{
                 let negative=target_j==54;let target=b39_ordinal_rule(if negative{0}else{target_j});
                 let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
@@ -110,7 +128,8 @@
                 assert!(!w.state.objects.contains_key(B39_RULE));
                 let setup=fees;let mut reads=0usize;let mut filters=0usize;let mut trials=0usize;let mut writes=0usize;
                 let mut old_reads=0usize;let mut probed=false;let mut execs=0usize;
-                let mut intervention_fee=0u64;
+                let mut intervention_fee=0u64;let mut old_execs=0usize;let mut old_wrong=0usize;
+                let old_limit=if used{3}else{0};
                 while w.state.step<256{
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
@@ -134,8 +153,22 @@
                             let e=&examples[trials];let mut expected=old.to_vec();expected.extend(&e.input);
                             assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(e.output));trials+=1;
                         },
+                        Some(Action::Exec{program_hash,input,..}) if !probed&&used&&old_execs<old_limit=>{
+                            assert_eq!(writes,1);assert_eq!(reads,1);assert_eq!(old_reads,1);assert_eq!(program_hash,ih);
+                            let raw=(0..8*(old_execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                            let mut expected=old.to_vec();expected.extend(&raw);assert_eq!(input,expected);
+                            let value=b39_rule_value(old,&raw);
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));
+                            if value!=b39_rule_value(target,&raw){old_wrong+=1;}old_execs+=1;
+                            if old_execs==old_limit{
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                                intervention_fee=r.gas_charged+r.vm_gas_charged;fees+=intervention_fee;
+                                assert_eq!(w.state.objects[B39_EXAMPLES].version,1);
+                            }
+                        },
                         Some(Action::Exec{program_hash,input,..}) if !probed=>{
-                            assert_eq!(program_hash,ih);assert_eq!(writes,1);assert_eq!(old_reads,1);assert_eq!(reads,2);
+                            assert_eq!(program_hash,ih);assert_eq!(writes,1);assert_eq!(old_reads,if used{2}else{1});assert_eq!(reads,2);assert_eq!(old_execs,old_limit);
                             let e=&examples[3];let mut expected=old.to_vec();expected.extend(&e.input);assert_eq!(input,expected);
                             let value=b39_rule_value(old,&e.input);
                             assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));assert_eq!(value!=e.output,mismatch);
@@ -157,7 +190,7 @@
                                 _=>panic!("unexpected rule update")
                             }
                             writes+=1;
-                            if writes==1{
+                            if writes==1&&!used{
                                 // One paid external data update only, no rule/root edit.
                                 let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
                                 let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
@@ -167,11 +200,11 @@
                         },
                         Some(Action::Read{key,..}) if key==B39_RULE=>{
                             old_reads+=1;
-                            if !probed{assert_eq!(writes,1);assert_eq!(r.payload,old);}
+                            if !probed{assert_eq!(writes,1);assert_eq!(r.payload,old);assert!(old_reads<=if used{2}else{1});}
                             else{assert_eq!(r.payload,final_rule.unwrap());assert_eq!(writes,if mismatch{3}else{1});}
                         },
                         Some(Action::Exec{program_hash,input,..})=>{
-                            assert!(probed&&final_rule.is_some()&&old_reads==2&&execs<24);
+                            assert!(probed&&final_rule.is_some()&&old_reads==(if used{3}else{2})&&execs<24);
                             assert_eq!(program_hash,ih);let rule=final_rule.unwrap();
                             let raw=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
                             let mut expected=rule.to_vec();expected.extend(&raw);assert_eq!(input,expected);
@@ -185,6 +218,7 @@
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                 }
                 let replaced=mismatch&&final_rule.is_some();
+                assert_eq!(old_execs,old_limit);assert_eq!(old_wrong,if used&&matches!(target_j,8|20|50){3}else{0});
                 assert!(probed);assert_eq!(reads,if repair&&mismatch{3}else{2});
                 assert_eq!(filters,if repair&&mismatch{7}else{3});
                 assert_eq!(trials,if replaced{7}else{3});
@@ -194,7 +228,7 @@
                 assert_eq!(object.bytes,final_rule.map(|r|r.to_vec()).unwrap_or_default());
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if final_rule.is_some(){24}else{u32::MAX})));
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("B39_PERSISTENT repair={repair} target={target_j} root={rh} old={old:?} mismatch={mismatch} final_rule={final_rule:?} version={} writes={writes} filters={filters} trials={trials} execs={execs} setup_A={setup} intervention_A={intervention_fee} total_A={fees} replay=true",object.version);
+                println!("B39_PERSISTENT used={used} old_execs={old_execs} old_wrong={old_wrong} repair={repair} target={target_j} root={rh} old={old:?} mismatch={mismatch} final_rule={final_rule:?} version={} writes={writes} filters={filters} trials={trials} execs={execs} setup_A={setup} intervention_A={intervention_fee} total_A={fees} replay=true",object.version);
             }
         }
     }
