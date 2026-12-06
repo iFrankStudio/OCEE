@@ -22,23 +22,61 @@
         p.validate().expect("B39 fourth-label verification");p
     }
 
+
+    // B39c.2: on actual fourth-label mismatch, advance through the
+    // remaining finite ordinals, checking all four labels before writing.
+    fn b39_repair_label_root(ih:&str,fh:&str)->Program{
+        let mut p=b39_fourth_label_root(ih,fh);
+        let blocks=&mut p.functions[0].blocks;
+        let compare=blocks.iter_mut().find(|b|b.id=="learn_compare_3").unwrap();
+        match &mut compare.terminator{Terminator::Branch{if_false,false_args,..}=>{
+            *if_false="learn_next".into();*false_args=vec![70,71];
+        },_=>unreachable!()}
+        let next=blocks.iter_mut().find(|b|b.id=="learn_next").unwrap();
+        next.instructions=vec![
+            Instruction{id:10,op:Op::ConstU32(53)},Instruction{id:11,op:Op::EqU32(71,10)}];
+        next.terminator=Terminator::Branch{condition:11,if_true:"failed".into(),true_args:vec![],
+            if_false:"repair_advance".into(),false_args:vec![70,71]};
+        blocks.push(Block{id:"repair_advance".into(),params:vec![Param{id:70,ty:Type::Bytes},Param{id:71,ty:Type::U32}],
+            instructions:vec![Instruction{id:10,op:Op::ConstU32(1)},Instruction{id:72,op:Op::Add(71,10)}],
+            terminator:Terminator::Jump{target:"learn_header".into(),args:vec![70,72]}});
+        p.validate().expect("B39 counterexample-driven bounded repair");p
+    }
+
     #[test]
-    fn s29_b39_ambiguous_labels_native(){
+    fn s29_b39_ambiguous_labels_native(){b39_validation_matrix(false);}
+
+    #[test]
+    fn s29_b39_counterexample_repair_native(){b39_validation_matrix(true);}
+
+    fn b39_validation_matrix(repair_matrix:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        for verify in [false,true]{
-            let root=if verify{b39_fourth_label_root(&ih,&fh)}else{b39_packed_mask_root(false,&ih,&fh)};
+        for &mode in if repair_matrix{&[1u8,2][..]}else{&[0u8,1][..]}{
+            let verify=mode!=0;let repair=mode==2;
+            let root=if repair{b39_repair_label_root(&ih,&fh)}else if verify{b39_fourth_label_root(&ih,&fh)}else{b39_packed_mask_root(false,&ih,&fh)};
             let rh=root.content_hash().unwrap();
-            for target_j in [0usize,4,8,20,50,32]{
-                let target=b39_ordinal_rule(target_j);
+            for &target_j in if repair_matrix{&[0usize,4,8,20,50,32,54][..]}else{&[0usize,4,8,20,50,32][..]}{
+                let negative=target_j==54;
+                let target=b39_ordinal_rule(if negative{0}else{target_j});
                 let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
                     else{[vec![1],vec![2],vec![3],vec![21,3]]};
-                let examples=samples.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
+                let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{input:input.clone(),output:if negative&&k==3{1_000_000}else{b39_rule_value(target,input)}}).collect::<Vec<_>>();
                 let matches=(0..54).filter(|&j|examples[..3].iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
-                let ordinal=matches[0];let selected=b39_ordinal_rule(ordinal);
-                let fourth_ok=b39_rule_value(selected,&examples[3].input)==examples[3].output;
+                let ordinal=matches[0];let initial=b39_ordinal_rule(ordinal);
+                let fourth_ok=b39_rule_value(initial,&examples[3].input)==examples[3].output;
                 assert_eq!(fourth_ok,matches!(target_j,0|4|32));
-                let reject=verify&&!fourth_ok;let labels=serde_json::to_vec(&examples).unwrap();
+                let winner=(ordinal..54).find(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
+                let final_ordinal=if repair{winner}else if verify&&!fourth_ok{None}else{Some(ordinal)};
+                let reject=final_ordinal.is_none();let selected=b39_ordinal_rule(final_ordinal.unwrap_or(ordinal));
+                let mut expected_trials=(0..if verify{4}else{3}).map(|k|(ordinal,k)).collect::<Vec<_>>();
+                if repair&&!fourth_ok{
+                    for j in ordinal+1..54{
+                        for (k,e) in examples.iter().enumerate(){expected_trials.push((j,k));if b39_rule_value(b39_ordinal_rule(j),&e.input)!=e.output{break;}}
+                        if Some(j)==winner{break;}
+                    }
+                }
+                let labels=serde_json::to_vec(&examples).unwrap();
                 let startup=30000u64;
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
@@ -68,14 +106,14 @@
                             assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(expected));filters+=1;
                         },
                         Some(Action::Exec{program_hash,input,..}) if !saved=>{
-                            assert_eq!(program_hash,&ih);assert_eq!(filters,3);assert!(trials<if verify{4}else{3});
-                            let e=&examples[trials];let mut expected=selected.to_vec();expected.extend(&e.input);
-                            assert_eq!(input,&expected);let value=b39_rule_value(selected,&e.input);
-                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));
-                            assert_eq!(value==e.output,trials<3||fourth_ok);trials+=1;
+                            assert_eq!(program_hash,&ih);assert_eq!(filters,3);assert!(trials<expected_trials.len());
+                            let (j,k)=expected_trials[trials];let descriptor=b39_ordinal_rule(j);let e=&examples[k];
+                            let mut expected=descriptor.to_vec();expected.extend(&e.input);
+                            assert_eq!(input,&expected);let value=b39_rule_value(descriptor,&e.input);
+                            assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));trials+=1;
                         },
                         Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
-                            assert!(!reject&&!saved);assert_eq!(trials,if verify{4}else{3});
+                            assert!(!reject&&!saved);assert_eq!(trials,expected_trials.len());
                             assert_eq!(bytes,&selected.to_vec());assert_eq!(*expected_version,None);saved=true;
                         },
                         Some(Action::Read{key,..}) if key==B39_RULE=>{
@@ -93,13 +131,13 @@
                     }
                     if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                 }
-                assert!(read);assert_eq!(filters,3);assert_eq!(trials,if verify{4}else{3});
+                assert!(read);assert_eq!(filters,3);assert_eq!(trials,expected_trials.len());
                 assert_eq!((saved,loaded,w.state.objects.contains_key(B39_RULE)),(!reject,!reject,!reject));
                 assert_eq!(execs,if reject{0}else{24});
                 assert_eq!(wrong,if !verify&&!fourth_ok{24}else{0});
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if reject{u32::MAX}else{24})));
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("B39_AMBIGUITY verify={verify} target={target_j} root={rh} candidates={matches:?} ordinal={ordinal} fourth_ok={fourth_ok} rejected={reject} filters={filters} trials={trials} saved={saved} execs={execs} wrong={wrong} setup_A={setup} run_A={} total_A={fees} replay=true",fees-setup);
+                println!("B39_AMBIGUITY verify={verify} repair={repair} final_ordinal={final_ordinal:?} target={target_j} root={rh} candidates={matches:?} ordinal={ordinal} fourth_ok={fourth_ok} rejected={reject} filters={filters} trials={trials} saved={saved} execs={execs} wrong={wrong} setup_A={setup} run_A={} total_A={fees} replay=true",fees-setup);
             }
         }
     }
