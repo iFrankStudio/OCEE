@@ -166,22 +166,27 @@
 
     #[test]
     fn s29_b39_revision_budget_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),false,false);}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),false,false,false);}
     }
 
     #[test]
     fn s29_b39_revision_epoch_resume_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,false);}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,false,false);}
     }
 
     #[test]
     fn s29_b39_revision_gas_retry_native(){
-        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,true);}
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,true,false);}
     }
 
-    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None,false,false);}
+    #[test]
+    fn s29_b39_revision_continuous_schedule_native(){
+        for startup in [6500u64,7000]{b39_persistent_revision_matrix_budget(true,Some(startup),true,true,true);}
+    }
 
-    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>,resume:bool,retry:bool){
+    fn b39_persistent_revision_matrix(used:bool){b39_persistent_revision_matrix_budget(used,None,false,false,false);}
+
+    fn b39_persistent_revision_matrix_budget(used:bool,limit:Option<u64>,resume:bool,retry:bool,continuous:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         for &repair in if limit.is_some(){&[true][..]}else{&[false,true][..]}{
@@ -217,14 +222,35 @@
                 let old_limit=if used{3}else{0};let mut exhausted=false;
                 let mut ledger= startup;let mut expired=0u64;let mut gas_action=false;let mut interrupted_step=0u64;
                 let mut interrupted_filters=0usize;let mut idle_ticks=0u64;
+                let mut starvation_ticks=0u64;let mut failed_calls=0usize;let mut starvation_a=0u64;
                 while w.state.step<(if resume{512}else{256}){
-                    if resume&&w.state.step==256{assert!(exhausted);ledger+=startup-expired;}
+                    if resume&&w.state.step==256{
+                        assert!(exhausted);
+                        if continuous{expired=w.state.nodes[&NodeId::A].gas_available;}
+                        ledger+=startup-expired;
+                    }
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
                     if r.code!=Code::Ok{
                         assert!(limit.is_some());assert_eq!(r.code,Code::Gas);
                         assert_eq!(writes,2);assert!(probed);assert_eq!(execs,0);
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
+                        if continuous&&exhausted{
+                            assert!(w.state.step<=256,"unexpected second-epoch Gas");
+                            let object=&w.state.objects[B39_RULE];assert_eq!(object.version,1);assert!(object.bytes.is_empty());
+                            assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
+                            if let Some(action)=&w.audit.last().unwrap().action{
+                                match action{
+                                    Action::Exec{program_hash,input,..}=>{
+                                        assert_eq!(program_hash,&fh);assert!(filters>=3&&filters<7);
+                                        assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),examples[filters-3]);
+                                        failed_calls+=1;
+                                    },_=>panic!("Gas outside retryable filter during starvation")
+                                }
+                            }
+                            starvation_ticks+=1;starvation_a+=r.gas_charged+r.vm_gas_charged;
+                            continue;
+                        }
                         assert!(!exhausted);exhausted=true;
                         if !resume{break;}
                         interrupted_step=w.state.step;interrupted_filters=filters;
@@ -236,6 +262,10 @@
                                     assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),examples[filters-3]);
                                 },_=>panic!("Gas outside retryable filter")
                             }
+                        }
+                        if continuous{
+                            failed_calls=usize::from(gas_action);
+                            continue;
                         }
                         expired=w.state.nodes[&NodeId::A].gas_available;
                         let saved_host=w.state.organisms[&ORGANISM_ID].clone();
@@ -252,6 +282,11 @@
                         continue;
                     }
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
+                    if continuous&&exhausted&&w.state.step<=256{
+                        let object=&w.state.objects[B39_RULE];assert_eq!(object.version,1);assert!(object.bytes.is_empty());
+                        assert!(w.audit.last().unwrap().action.is_none(),"unexpected successful action during starvation");
+                        starvation_ticks+=1;starvation_a+=r.gas_charged+r.vm_gas_charged;
+                    }
                     let action=w.audit.last().unwrap().action.clone();
                     match action{
                         Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
@@ -337,23 +372,31 @@
                 }
                 if resume{
                     assert!(exhausted);assert_eq!(old_execs,3);assert_eq!(old_wrong,if negative{0}else{3});
-                    assert!(probed);assert_eq!(reads,3);assert_eq!(idle_ticks,256-interrupted_step);
+                    assert!(probed);assert_eq!(reads,3);
+                    if continuous{assert_eq!(idle_ticks,0);assert!(starvation_ticks<=256-interrupted_step);}
+                    else{assert_eq!(idle_ticks,256-interrupted_step);}
                     let object=&w.state.objects[B39_RULE];
                     // VM exhaustion preserves the next microstep; an actual failed
                     // world call instead delivers a failure receipt to the existing guard.
-                    let completed=(!gas_action||retry)&&!negative;
+                    let completed=if continuous{execs==24}else{(!gas_action||retry)&&!negative};
+                    if continuous{
+                        assert!(!negative||!completed);assert!(failed_calls<=2);
+                        if completed{assert_eq!(w.state.last_granted_epoch,Some(1));}
+                    }
                     if completed{
                         assert_eq!((writes,filters,trials,execs),(3,7,7,24));
                         assert_eq!(object.version,2);assert_eq!(object.bytes,final_rule.unwrap().to_vec());
                     }else{
                         assert_eq!(writes,2);assert_eq!(execs,0);assert_eq!(object.version,1);assert!(object.bytes.is_empty());
-                        assert_eq!(trials,3);assert_eq!(filters,if gas_action&&!retry{interrupted_filters}else{7});
+                        assert_eq!(trials,3);
+                        if continuous{assert!((interrupted_filters..=7).contains(&filters));}
+                        else{assert_eq!(filters,if gas_action&&!retry{interrupted_filters}else{7});}
                     }
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if completed{24}else{u32::MAX})));
                     assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
                     assert_eq!(w.state.nodes[&NodeId::A].gas_available,ledger-fees);
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_REVISION_RESUME retry={retry} target={target_j} root={rh} budget={startup} gas_action={gas_action} interrupted_step={interrupted_step} interrupted_filters={interrupted_filters} idle_ticks={idle_ticks} expired_A={expired} completed={completed} version={} writes={writes} filters={filters} trials={trials} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,ledger-fees);
+                    println!("B39_REVISION_RESUME continuous={continuous} starvation_ticks={starvation_ticks} starvation_A={starvation_a} failed_calls={failed_calls} retry={retry} target={target_j} root={rh} budget={startup} gas_action={gas_action} interrupted_step={interrupted_step} interrupted_filters={interrupted_filters} idle_ticks={idle_ticks} expired_A={expired} completed={completed} version={} writes={writes} filters={filters} trials={trials} execs={execs} total_A={fees} remaining_A={} replay=true",object.version,ledger-fees);
                     continue;
                 }
                 if limit.is_some(){
