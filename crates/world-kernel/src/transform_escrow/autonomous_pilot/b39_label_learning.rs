@@ -84,8 +84,12 @@
     #[test]
     fn s29_b39_factored_learning_native(){b39_learning_matrix(3);}
 
+    #[test]
+    fn s29_b39_hybrid_learning_native(){b39_learning_matrix(4);}
+
     fn b39_learning_matrix(variant:u8){
-        let factoring=variant==3;
+        let hybrid_matrix=variant==4;
+        let factoring=variant==3||hybrid_matrix;
         let workload=variant==1||variant==2;
         let measured=variant==2;
         let filter=if factoring{Some(b39_sample_filter())}else{None};
@@ -93,9 +97,11 @@
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+        for &mode in if hybrid_matrix{&[0u8,1,2][..]}else if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
             let factored=factoring&&mode==1;
-            let root=if factoring{b39_factored_learning_root(factored,&ih,fh.as_ref().unwrap())}
+            let hybrid=hybrid_matrix&&mode==2;
+            let root=if hybrid{b39_hybrid_learning_root(&ih,fh.as_ref().unwrap())}
+                else if factoring{b39_factored_learning_root(factored,&ih,fh.as_ref().unwrap())}
                 else if measured{b39_measured_workload_root(mode,&ih)}else if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
             let rh=root.content_hash().unwrap();
             for &horizon in if measured{&[6u8,14,24][..]}else if workload{&[6u8,24][..]}else{&[24u8][..]}{
@@ -131,6 +137,7 @@
                 let mut execs=0usize;let mut learn_fee=None;let mut prepare_fee=None;let mut prefixes=vec![];
                 let mut workload_reads=0usize;let mut observed_fee=None;let mut observation_saved=false;
                 let mut observation_read=false;let mut estimated_threshold=None;let mut filters=0usize;
+                let mut prefix_trials=0usize;
                 while w.state.step<256{
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
@@ -141,7 +148,9 @@
                             assert!(!examples_read);assert_eq!(r.payload,labels);examples_read=true;
                         },
                         Some(Action::Exec{program_hash,input,..}) if factoring&&Some(program_hash)==fh.as_ref()=>{
-                            assert!(factored&&examples_read&&!saved&&filters<3);
+                            assert!((factored||hybrid)&&examples_read&&!saved&&filters<3);
+                            if hybrid&&filters==0{assert_eq!(ordinal,4);assert_eq!(sample_index,0);assert!(!matched);prefix_trials=learning_execs;}
+                            if factored{assert_eq!(learning_execs,0);}
                             let e=&examples[filters];
                             assert_eq!(serde_json::from_slice::<TransformExample>(input).unwrap(),*e);
                             let flags=(0..54).map(|j|u8::from(b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
@@ -150,7 +159,8 @@
                             if filters==3{ordinal=winner.unwrap_or(54);}
                         },
                         Some(Action::Exec{program_hash,input,..}) if !saved=>{
-                            if factored{assert_eq!(filters,3);assert_eq!(Some(ordinal),winner);}
+                            if factored||(hybrid&&filters>0){assert_eq!(filters,3);assert_eq!(Some(ordinal),winner);}
+                            if hybrid&&filters==0{assert!(ordinal<4);}
                             assert!(examples_read&&!matched&&ordinal<54);assert_eq!(program_hash,&ih);
                             let descriptor=b39_ordinal_rule(ordinal);let e=&examples[sample_index];
                             let mut actual=descriptor.to_vec();actual.extend(&e.input);assert_eq!(input,&actual);
@@ -223,7 +233,13 @@
                 assert_eq!(w.state.objects.contains_key(B39_RULE),saved);assert_eq!(w.state.objects.contains_key(B39_COMPILED),registered);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-                if factoring{
+                if hybrid_matrix{
+                    let switched=hybrid&&winner.is_none_or(|j|j>=4);
+                    assert_eq!(filters,if factored||switched{3}else{0});
+                    if switched{assert!(prefix_trials>=4);assert_eq!(learning_execs,prefix_trials+if negative{0}else{3});}
+                    if factored{assert_eq!(learning_execs,if negative{0}else{3});}
+                    println!("B39_HYBRID mode={mode} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} filters={filters} prefix_trials={prefix_trials} learning_execs={learning_execs} matched={matched} saved={saved} execs={execs} setup_A={setup} learn_A={learn_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} replay=true",fees-setup);
+                }else if factoring{
                     println!("B39_FACTOR factored={factored} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} filters={filters} learning_execs={learning_execs} matched={matched} saved={saved} execs={execs} setup_A={setup} learn_A={learn_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} replay=true",fees-setup);
                     assert_eq!(filters,if factored{3}else{0});
                     if factored{assert_eq!(learning_execs,if negative{0}else{3});}
@@ -240,7 +256,7 @@
             }
             }
         }
-        assert_eq!(outcomes.len(),if factoring{8}else if measured{18}else if workload{12}else{7});
+        assert_eq!(outcomes.len(),if hybrid_matrix{12}else if factoring{8}else if measured{18}else if workload{12}else{7});
         for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned,horizon,reads) in outcomes{
             assert_eq!(reads,if workload{2}else{0});
             if negative{

@@ -86,3 +86,32 @@
         }
         p.validate().expect("B39 factored learning root");p
     }
+
+    // B39b.2: retain cheap sequential attempts for ordinals 0..3.
+    // Only a real mismatch on ordinal 3 opens the shared-feature filter.
+    // The filter sees the same labels and verifies its first match.
+    fn b39_hybrid_learning_root(ih:&str,fh:&str)->Program{
+        let mut p=b39_factored_learning_root(true,ih,fh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let load=blocks.iter_mut().find(|b|b.id=="learn_load").unwrap();
+        load.instructions.iter_mut().find(|x|x.id==90).unwrap().op=Op::ConstBool(false);
+        let next=blocks.iter_mut().find(|b|b.id=="learn_next").unwrap();
+        next.instructions=vec![i(10,Op::ConstU32(3)),i(11,Op::EqU32(71,10))];
+        next.terminator=Terminator::Branch{condition:11,if_true:"filter_sample_0".into(),true_args:vec![70],
+            if_false:"hybrid_prefix_next".into(),false_args:vec![70,71]};
+        blocks.extend([
+            Block{id:"hybrid_prefix_next".into(),params:vec![b(70),u(71)],instructions:vec![
+                i(10,Op::ConstU32(3)),i(11,Op::Sub(71,10)),i(12,Op::ConstU32(0x80000000)),
+                i(13,Op::And(11,12)),i(14,Op::EqU32(13,12))],
+                terminator:Terminator::Branch{condition:14,if_true:"hybrid_advance".into(),true_args:vec![70,71],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"hybrid_advance".into(),params:vec![b(70),u(71)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(72,Op::Add(71,10))],
+                terminator:Terminator::Jump{target:"learn_header".into(),args:vec![70,72]}}
+        ]);
+        // Prefix mismatches alone can advance the sequential search.
+        // A correctly filtered descriptor cannot be in the rejected prefix.
+        // Filter verification mismatch at >=4 fails closed.
+        p.validate().expect("B39 hybrid finite learning");p
+    }
