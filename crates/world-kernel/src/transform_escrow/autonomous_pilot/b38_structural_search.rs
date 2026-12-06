@@ -1,0 +1,189 @@
+
+    // B38c.1: bounded search over two possible data-flow edges, not
+    // an oracle that tells the editor which source contains the digest.
+    const B38_SEARCH_REG:&str="/self/tools/b38-structural-search";
+
+    fn b38_search_old(layout:u32)->Program{
+        assert!(matches!(layout,0|2|7));
+        let mut p=earned_digest_tool(false);
+        let i=|id,op|Instruction{id,op};
+        let ins=&mut p.functions[0].blocks[0].instructions;
+        ins[0].op=if layout==2{Op::Sha256(0)}else{literal(&[0x11;32])};
+        ins.insert(1,i(7,if layout==7{Op::Sha256(0)}else{literal(&[0x22;32])}));
+        p.validate().unwrap();p
+    }
+
+    fn b38_structural_search_root()->Program{
+        let mut root=b38_calibration_root();
+        let blocks=&mut root.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),
+            true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let status=||vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let read=|key,next:&str,args|Terminator::Yield{call:WorldCall::ReadBinary,args:vec![key],next:next.into(),next_args:args};
+        // Context: original bytes, reference result, best fee/hash, ordinal.
+        let ctx=||vec![b(80),b(81),u(82),b(83),u(90)];
+        let args=||vec![80,81,82,83,90];
+        let plus=|extra:Vec<Param>|{let mut p=ctx();p.extend(extra);p};
+        let xa=|extra:Vec<u32>|{let mut a=args();a.extend(extra);a};
+        let report=blocks.iter_mut().find(|b|b.id=="b38_report").unwrap();
+        report.instructions=vec![i(10,literal(B38_SEARCH_REG.as_bytes()))];
+        report.terminator=read(10,"b38_search_registry",vec![]);
+        blocks.extend([
+            block("b38_search_registry",vec![b(2)],status(),guard(12,"b38_search_old",vec![2])),
+            block("b38_search_old",vec![b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(64)),
+                i(60,Op::Slice(2,10,11)),i(12,literal(b"/self/versions/")),i(13,Op::Concat(12,60))],
+                read(13,"b38_search_old_status",vec![60])),
+            block("b38_search_old_status",vec![b(60),b(2)],status(),guard(12,"b38_search_reference",vec![60,2])),
+            block("b38_search_reference",vec![b(60),b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::Len(2)),
+                i(12,Op::Sub(11,10)),i(80,Op::Slice(2,10,12)),i(14,literal(&[0x35;128]))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![60,14],next:"b38_search_ref_status".into(),next_args:vec![80]}),
+            block("b38_search_ref_status",vec![b(80),b(2)],ok(),guard(13,"b38_search_ref_decode",vec![80,2])),
+            block("b38_search_ref_decode",vec![b(80),b(2)],vec![
+                i(10,literal(b"payload")),i(81,Op::JsonFieldBytes(2,10)),i(11,literal(b"gas_charged")),
+                i(82,Op::JsonFieldU32(2,11)),i(83,literal(b"")),i(90,Op::ConstU32(0))],
+                Terminator::Jump{target:"b38_search_header".into(),args:args()}),
+            block("b38_search_header",ctx(),vec![],Terminator::RepeatBounded{limit:2,body:"b38_search_mutate".into(),
+                body_args:args(),done:"b38_search_finish".into(),done_args:vec![83]}),
+            block("b38_search_mutate",ctx(),vec![
+                // enumerate register 2 + 5*j; build a generic Slice op
+                // from a computed decimal digit, not a candidate program.
+                i(10,Op::Add(90,90)),i(11,Op::Add(10,10)),i(12,Op::Add(11,90)),
+                i(13,Op::ConstU32(50)),i(14,Op::Add(12,13)),i(15,Op::PackByte(14)),
+                i(16,literal(b"{\"Slice\":[")),i(17,literal(b",3,4]}")),i(18,Op::Concat(16,15)),i(19,Op::Concat(18,17)),
+                i(20,literal(b"entry")),i(21,Op::ConstU32(5)),i(22,Op::RewriteOp(80,20,21,19)),
+                i(23,literal(b"OCEE-PROGRAM-V1\0")),i(24,Op::Concat(23,22)),i(25,Op::Sha256(24)),i(61,Op::HexEncode(25)),
+                i(26,literal(b"/self/versions/")),i(27,Op::Concat(26,61)),i(28,Op::ConstU32(u32::MAX))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![27,22,28],next:"b38_search_written".into(),next_args:xa(vec![61])}),
+            block("b38_search_written",plus(vec![b(61),b(2)]),ok(),guard(13,"b38_search_trial",xa(vec![61]))),
+            block("b38_search_trial",plus(vec![b(61)]),vec![i(10,literal(&[0x35;128]))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![61,10],next:"b38_search_trial_status".into(),next_args:xa(vec![61])}),
+            block("b38_search_trial_status",plus(vec![b(61),b(2)]),ok(),guard(13,"b38_search_check",xa(vec![61,2]))),
+            block("b38_search_check",plus(vec![b(61),b(2)]),vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
+                i(12,Op::EqBytes(11,81)),i(13,literal(b"gas_charged")),i(62,Op::JsonFieldU32(2,13))],
+                Terminator::Branch{condition:12,if_true:"b38_search_cost".into(),true_args:xa(vec![61,62]),
+                    if_false:"b38_search_next".into(),false_args:args()}),
+            block("b38_search_cost",plus(vec![b(61),u(62)]),vec![i(10,Op::Sub(62,82)),i(11,Op::ConstU32(0x80000000)),
+                i(12,Op::And(10,11)),i(13,Op::EqU32(11,12))],
+                Terminator::Branch{condition:13,if_true:"b38_search_next".into(),true_args:vec![80,81,62,61,90],
+                    if_false:"b38_search_next".into(),false_args:args()}),
+            block("b38_search_next",ctx(),vec![i(10,Op::ConstU32(1)),i(91,Op::Add(90,10))],
+                Terminator::Jump{target:"b38_search_header".into(),args:vec![80,81,82,83,91]}),
+            block("b38_search_finish",vec![b(83)],vec![i(10,Op::Len(83)),i(11,Op::ConstU32(0)),i(12,Op::EqU32(10,11))],
+                Terminator::Branch{condition:12,if_true:"b38_search_use".into(),true_args:vec![],
+                    if_false:"b38_search_adopt".into(),false_args:vec![83]}),
+            block("b38_search_adopt",vec![b(83)],vec![i(10,literal(B38_SEARCH_REG.as_bytes())),i(11,Op::ConstU32(0))],
+                Terminator::Yield{call:WorldCall::Write,args:vec![10,83,11],next:"b38_search_adopted".into(),next_args:vec![]}),
+            block("b38_search_adopted",vec![b(2)],ok(),guard(13,"b38_search_use",vec![])),
+            block("b38_search_use",vec![],vec![i(10,literal(B38_SEARCH_REG.as_bytes()))],read(10,"b38_search_use_status",vec![])),
+            block("b38_search_use_status",vec![b(2)],status(),guard(12,"b38_search_use_exec",vec![2])),
+            block("b38_search_use_exec",vec![b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(64)),i(60,Op::Slice(2,10,11)),
+                i(14,literal(&[0x73;128]))],
+                Terminator::Yield{call:WorldCall::Exec,args:vec![60,14],next:"b38_search_use_ok".into(),next_args:vec![]}),
+            block("b38_search_use_ok",vec![b(2)],ok(),guard(13,"b38_search_return",vec![2])),
+            block("b38_search_return",vec![b(2)],vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10))],
+                Terminator::Return{value:11})
+        ]);
+        root.validate().expect("B38 measured bounded data-flow search");root
+    }
+
+    #[test]
+    fn s29_b38_structural_search_native(){
+        let root=b38_structural_search_root();let rh=root.content_hash().unwrap();
+        let source=TableSource{version:7,bytes:(0..64u8).flat_map(|j|{
+            let tag=if j<16{(j*5)%16}else{16+(((j-16) as u16*5)%48) as u8};
+            let mut row=vec![tag,0,29];row.extend(&Sha256::digest([129,0,tag,91])[..29]);row
+        }).collect::<Vec<_>>()};
+        for layout in [2u32,7,0]{
+            let old=b38_search_old(layout);let oh=old.content_hash().unwrap();
+            let old_key=format!("/self/versions/{oh}");let startup=12000u64;let price=400u64;
+            let demand=TableDemand{nonce:[2;16],tag:11,version:7,price};
+            let mut w=World::with_carrying_table_escrow(Config{seed:129,epoch_length:128,a_gas_per_epoch:startup,..Config::default()},
+                vec![source.clone()],vec![demand.clone()],price).unwrap();
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut credit=0u64;let mut stop=None;let mut paid=0usize;
+            let mut candidates:Vec<String>=vec![];let mut trials:Vec<(bool,u64)>=vec![];let mut reference=None;
+            let mut best=None::<String>;let mut best_fee=0u64;let mut adopted=false;let mut read_count=0;let mut used=false;
+            for (key,bytes) in [(old_key.clone(),old.canonical_bytes()),(B38_SEARCH_REG.into(),oh.as_bytes().to_vec()),
+                (format!("/self/versions/{rh}"),root.canonical_bytes()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));
+                fees+=r.gas_charged+r.vm_gas_charged;if r.code!=Code::Ok{stop=Some(r.code);break;}
+            }
+            let setup=fees;
+            while stop.is_none()&&w.state.step<128{
+                let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
+                fees+=r.gas_charged+r.vm_gas_charged;credit+=r.a_credited;
+                let q=startup.saturating_sub(fees);let balance=startup+credit-fees;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,balance);
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(balance-q));
+                assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a,price-credit);
+                if r.code!=Code::Ok{stop=Some(r.code);break;}
+                match &w.audit.last().unwrap().action{
+                    Some(Action::Read{key,..}) if key==B38_SEARCH_REG=>{
+                        assert_eq!(paid,1);assert!(read_count<2);
+                        assert_eq!(r.payload,if read_count==0{oh.as_bytes()}else if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
+                        read_count+=1;
+                    },
+                    Some(Action::Read{key,..}) if key==&old_key=>assert_eq!(r.payload,old.canonical_bytes()),
+                    Some(Action::Read{key,..}) if key=="/public/E001/compose"=>assert_eq!(r.payload,source.bytes),
+                    Some(Action::Read{key,..}) if key=="/sys/resource-status"=>{},
+                    Some(Action::Read{key,..})=>assert_eq!(key,OFFER),
+                    Some(Action::Write{key,bytes,expected_version,..}) if key.starts_with("/self/versions/")=>{
+                        assert!(reference.is_some());assert_eq!(candidates.len(),trials.len());assert!(candidates.len()<2);
+                        let mut expected=old.clone();let reg=[2,7][candidates.len()];
+                        expected.functions[0].blocks[0].instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::Slice(reg,3,4);
+                        assert_eq!(bytes,&expected.canonical_bytes());assert_eq!(*expected_version,None);
+                        let hash=expected.content_hash().unwrap();assert_eq!(key,&format!("/self/versions/{hash}"));candidates.push(hash);
+                    },
+                    Some(Action::Exec{program_hash,input,..})=>{
+                        let output=serde_json::from_slice::<Value>(&r.payload).unwrap();
+                        if reference.is_none(){
+                            assert_eq!(program_hash,&oh);assert_eq!(input.as_slice(),&[0x35;128]);
+                            assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));
+                            reference=Some(output);best_fee=r.gas_charged;
+                        }else if read_count==2{
+                            assert_eq!(input.as_slice(),&[0x73;128]);
+                            assert_eq!(program_hash,if adopted{best.as_ref().unwrap()}else{&oh});
+                            assert_eq!(output,Value::Bytes(Sha256::digest(input).to_vec()));used=true;
+                        }else{
+                            let idx=trials.len();assert_eq!(program_hash,&candidates[idx]);assert_eq!(input.as_slice(),&[0x35;128]);
+                            let valid=Some(&output)==reference.as_ref();assert_eq!(valid,[2,7][idx]==layout);
+                            if valid&&r.gas_charged<best_fee{best_fee=r.gas_charged;best=Some(program_hash.clone());}
+                            trials.push((valid,r.gas_charged));
+                        }
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B38_SEARCH_REG=>{
+                        assert_eq!(trials.len(),2);assert!(!adopted);assert_eq!(*expected_version,Some(0));
+                        assert_eq!(bytes,best.as_ref().expect("observed cheaper correct candidate").as_bytes());adopted=true;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..})=>{
+                        assert_eq!(paid,0);let mut expected=demand.nonce.to_vec();
+                        expected.extend(&source.bytes.chunks_exact(32).find(|r|r[0]==demand.tag).unwrap()[3..]);
+                        assert_eq!(bytes,&expected);assert_eq!(*expected_version,None);assert_eq!(r.a_credited,price);
+                        assert_eq!(key,&format!("/self/artifact-result/{}","02".repeat(16)));paid+=1;
+                    },
+                    None=>assert_eq!(r.a_credited,0),_=>panic!("unexpected structural search action")
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            if stop.is_none()&&!w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){stop=Some(Code::Gas);}
+            if stop.is_none()&&used{
+                assert_eq!(paid,1);assert_eq!(trials.len(),2);assert_eq!(adopted,best.is_some());
+                let Some(Value::Bytes(raw))=&w.state.organisms[&ORGANISM_ID].last_return else{panic!("search return")};
+                assert_eq!(serde_json::from_slice::<Value>(raw).unwrap(),Value::Bytes(Sha256::digest([0x73;128]).to_vec()));
+            }
+            assert_eq!(w.state.objects[&old_key].bytes,old.canonical_bytes());
+            assert_eq!(w.state.objects[B38_SEARCH_REG].bytes,if adopted{best.as_ref().unwrap().as_bytes()}else{oh.as_bytes()});
+            let expired=startup.saturating_sub(fees);
+            while w.state.step<=128{let r=w.tick(None);assert_eq!(r,replay.tick(None));assert_eq!(r.gas_charged+r.vm_gas_charged+r.a_credited,0);}
+            let final_a=startup+credit-fees-expired;
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,final_a);
+            assert_eq!(w.state.table_escrow.as_ref().unwrap().earned_a,Some(final_a));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let reference_fee=w.audit.iter().find(|a|matches!(&a.action,Some(Action::Exec{program_hash,..}) if program_hash==&oh)).map(|a|a.result.gas_charged);
+            println!("B38_SEARCH layout={layout} root={rh} old={oh} reference_A={reference_fee:?} candidates={candidates:?} trials={trials:?} best={best:?} best_A={best_fee} adopted={adopted} used={used} paid={paid} setup_A={setup} fees_A={fees} expired_A={expired} final_A={final_a} stop={stop:?} replay=true");
+        }
+    }
