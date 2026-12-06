@@ -6,7 +6,10 @@
 
     // B39b.5: preserve the 54-byte output, sharing commutative pairs and
     // previous-depth arithmetic only; no labels or answers at construction.
-    fn b39_sample_filter_shared(shared:bool)->Program{
+    fn b39_sample_filter_shared(shared:bool)->Program{b39_sample_filter_format(shared,false)}
+
+    fn b39_sample_filter_format(shared:bool,packed:bool)->Program{
+        assert!(!packed||shared);
         let i=|id,op|Instruction{id,op};
         let mut ins=vec![
             i(1,literal(b"input")),i(2,Op::JsonFieldBytes(0,1)),i(3,literal(b"output")),
@@ -36,7 +39,17 @@
             // < 2^31. Its decrement has the sign bit iff xor == 0.
             let diff=emit(Op::Xor(result,4));let minus=emit(Op::Sub(diff,9));
             let bit=emit(Op::And(minus,10));let flag=emit(Op::Div(bit,10));
-            flags.push(emit(Op::PackByte(flag)));
+            flags.push(if packed{flag}else{emit(Op::PackByte(flag))});
+        }
+        // B39b.7: ordinal j occupies bit j%8 of byte j/8.
+        if packed{
+            flags=flags.chunks(8).map(|chunk|{
+                let mut acc=*chunk.last().unwrap();
+                for &flag in chunk[..chunk.len()-1].iter().rev(){
+                    let doubled=emit(Op::Add(acc,acc));acc=emit(Op::Add(doubled,flag));
+                }
+                emit(Op::PackByte(acc))
+            }).collect();
         }
         // Balanced concatenation avoids repeatedly copying a growing vector.
         while flags.len()>1{
@@ -154,4 +167,56 @@
                 terminator:Terminator::Branch{condition:11,if_true:"failed".into(),true_args:vec![],if_false:next,false_args:args}});
         }
         p.validate().expect("B39 empty-mask early rejection");p
+    }
+
+    // B39b.7: same candidate order and verification, packed bitmaps.
+    // Test the first two masks' intersection before the third EXEC.
+    fn b39_packed_mask_root(hybrid:bool,ih:&str,fh:&str)->Program{
+        let mut p=b39_empty_mask_root(hybrid,ih,fh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        for k in 0..3u32{
+            let decode=blocks.iter_mut().find(|b|b.id==format!("filter_decode_{k}")).unwrap();
+            decode.instructions.iter_mut().find(|x|x.id==14).unwrap().op=Op::ConstU32(7);
+            let check=blocks.iter_mut().find(|b|b.id==format!("filter_nonempty_{k}")).unwrap();
+            check.instructions[0].op=literal(&[0u8;7]);
+            if k==1{
+                match &mut check.terminator{Terminator::Branch{if_false,..}=>*if_false="filter_pair".into(),_=>unreachable!()}
+            }
+        }
+        let mut ins=vec![i(10,Op::ConstU32(0))];
+        let mut sum=10;let mut next=20u32;
+        for k in 0..7{
+            ins.extend([i(next,Op::ConstU32(k)),i(next+1,Op::ByteAt(100,next)),
+                i(next+2,Op::ByteAt(101,next)),i(next+3,Op::And(next+1,next+2)),
+                i(next+4,Op::Add(sum,next+3))]);sum=next+4;next+=5;
+        }
+        ins.push(i(80,Op::EqU32(sum,10)));
+        blocks.push(Block{id:"filter_pair".into(),params:vec![b(70),b(100),b(101)],instructions:ins,
+            terminator:Terminator::Branch{condition:80,if_true:"failed".into(),true_args:vec![],
+                if_false:"filter_sample_2".into(),false_args:vec![70,100,101]}});
+        let header=blocks.iter_mut().find(|b|b.id=="filter_header").unwrap();
+        match &mut header.terminator{Terminator::RepeatBounded{limit,..}=>*limit=7,_=>unreachable!()}
+        let try_block=blocks.iter_mut().find(|b|b.id=="filter_try").unwrap();
+        try_block.instructions=vec![i(10,Op::ByteAt(100,71)),i(11,Op::ByteAt(101,71)),i(12,Op::ByteAt(102,71)),
+            i(13,Op::And(10,11)),i(14,Op::And(13,12)),i(15,Op::ConstU32(0)),i(16,Op::EqU32(14,15))];
+        try_block.terminator=Terminator::Branch{condition:16,if_true:"filter_next".into(),true_args:vec![70,100,101,102,71],
+            if_false:"filter_bit_start".into(),false_args:vec![70,71,14]};
+        blocks.extend([
+            Block{id:"filter_bit_start".into(),params:vec![b(70),u(71),u(14)],instructions:vec![
+                i(10,Op::Add(71,71)),i(11,Op::Add(10,10)),i(12,Op::Add(11,11))],
+                terminator:jump("filter_bit_header",vec![70,12,14])},
+            Block{id:"filter_bit_header".into(),params:vec![b(70),u(71),u(14)],instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:8,body:"filter_bit_try".into(),body_args:vec![70,71,14],
+                    done:"failed".into(),done_args:vec![]}},
+            Block{id:"filter_bit_try".into(),params:vec![b(70),u(71),u(14)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::And(14,10)),i(12,Op::EqU32(11,10))],
+                terminator:Terminator::Branch{condition:12,if_true:"learn_candidate".into(),true_args:vec![70,71],
+                    if_false:"filter_bit_next".into(),false_args:vec![70,71,14]}},
+            Block{id:"filter_bit_next".into(),params:vec![b(70),u(71),u(14)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::ConstU32(2)),i(12,Op::Add(71,10)),i(13,Op::Div(14,11))],
+                terminator:jump("filter_bit_header",vec![70,12,13])}
+        ]);
+        p.validate().expect("B39 packed bitmap intersection");p
     }
