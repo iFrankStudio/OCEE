@@ -102,25 +102,35 @@
     #[test]
     fn s29_b39_four_mask_native(){b39_validation_matrix(2);}
 
+    #[test]
+    fn s29_b39_evidence_quality_native(){
+        // Same four-label learner and label count, different fourth input.
+        b39_validation_matrix(3);b39_validation_matrix(4);
+    }
+
     fn b39_validation_matrix(variant:u8){
         let repair_matrix=variant!=0;
+        let quality=variant>=3;let weak=variant==3;
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        for &mode in if variant==2{&[2u8,3][..]}else if repair_matrix{&[1u8,2][..]}else{&[0u8,1][..]}{
+        for &mode in if quality{&[3u8][..]}else if variant==2{&[2u8,3][..]}else if repair_matrix{&[1u8,2][..]}else{&[0u8,1][..]}{
             let verify=mode!=0;let repair=mode==2;let four=mode==3;
             let filter_count=if four{4}else{3};
             let root=if four{b39_four_mask_root(&ih,&fh)}else if repair{b39_repair_label_root(&ih,&fh)}else if verify{b39_fourth_label_root(&ih,&fh)}else{b39_packed_mask_root(false,&ih,&fh)};
             let rh=root.content_hash().unwrap();
-            for &target_j in if repair_matrix{&[0usize,4,8,20,50,32,54][..]}else{&[0usize,4,8,20,50,32][..]}{
+            for &target_j in if quality{&[0usize,4,8,20,50,32][..]}else if repair_matrix{&[0usize,4,8,20,50,32,54][..]}else{&[0usize,4,8,20,50,32][..]}{
                 let negative=target_j==54;
                 let target=b39_ordinal_rule(if negative{0}else{target_j});
-                let samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
+                let mut samples=if target_j==32{[vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9],vec![21,3]]}
                     else{[vec![1],vec![2],vec![3],vec![21,3]]};
+                if weak{samples[3]=vec![4];}
                 let examples=samples.iter().enumerate().map(|(k,input)|TransformExample{input:input.clone(),output:if negative&&k==3{1_000_000}else{b39_rule_value(target,input)}}).collect::<Vec<_>>();
                 let matches=(0..54).filter(|&j|examples[..3].iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
                 let ordinal=matches[0];let initial=b39_ordinal_rule(ordinal);
                 let fourth_ok=b39_rule_value(initial,&examples[3].input)==examples[3].output;
-                assert_eq!(fourth_ok,matches!(target_j,0|4|32));
+                assert_eq!(fourth_ok,weak||matches!(target_j,0|4|32));
+                let survivors=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
+                if weak{assert_eq!(survivors,matches);}
                 let winner=(ordinal..54).find(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output));
                 let final_ordinal=if repair||four{winner}else if verify&&!fourth_ok{None}else{Some(ordinal)};
                 let reject=final_ordinal.is_none();let selected=b39_ordinal_rule(final_ordinal.unwrap_or(ordinal));
@@ -190,10 +200,10 @@
                 assert!(read);assert_eq!(filters,filter_count);assert_eq!(trials,expected_trials.len());
                 assert_eq!((saved,loaded,w.state.objects.contains_key(B39_RULE)),(!reject,!reject,!reject));
                 assert_eq!(execs,if reject{0}else{24});
-                assert_eq!(wrong,if !verify&&!fourth_ok{24}else{0});
+                assert_eq!(wrong,if (!verify&&!fourth_ok)||(weak&&matches!(target_j,8|20|50)){24}else{0});
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if reject{u32::MAX}else{24})));
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("B39_AMBIGUITY verify={verify} repair={repair} four={four} final_ordinal={final_ordinal:?} target={target_j} root={rh} candidates={matches:?} ordinal={ordinal} fourth_ok={fourth_ok} rejected={reject} filters={filters} trials={trials} saved={saved} execs={execs} wrong={wrong} setup_A={setup} run_A={} total_A={fees} replay=true",fees-setup);
+                println!("B39_AMBIGUITY quality={quality} weak={weak} survivors={survivors:?} verify={verify} repair={repair} four={four} final_ordinal={final_ordinal:?} target={target_j} root={rh} candidates={matches:?} ordinal={ordinal} fourth_ok={fourth_ok} rejected={reject} filters={filters} trials={trials} saved={saved} execs={execs} wrong={wrong} setup_A={setup} run_A={} total_A={fees} replay=true",fees-setup);
             }
         }
     }
