@@ -2054,3 +2054,7 @@
 ### 2026-12-06 — B39b.2 验收及 B39b.3 前置探索预算消融
 - [CI #47612730258](https://github.com/iFrankStudio/OCEE/actions/runs/47612730258/job/145965832602) @4629687：原生12轨迹精确复演，b.1回归通过。等权总费用含安装36479/29135/29144A（顺序/筛选/混合），混合较筛选多9A，保留负结果。[证据](./experiments/E001/evidence/B39b2-hybrid-learning-native.txt)。
 - [B39b.3冻结协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：纯筛选/四候选/两候选混合三臂×原四环境，真实前缀失败后切换、原复验及24次解释不变，全费/精确复演，b.2回归。两候选是样本内人为消融，不是自主预算学习或外样本泛化。待原生。G0 GO/G1,G2 NO-GO。
+
+### 2026-12-06 — B39b.3 验收及 B39b.4 跨夹具对照
+- B39b.3 [CI #47613071182](https://github.com/iFrankStudio/OCEE/actions/runs/47613071182/job/145966910988) @ecefa78：原生1/1 (24.98s)，12轨迹精确复演，b.2回归1/1 (32.13s)。筛选/四候选/两候选总含安装29135/29144/28355A。新两候选浅/中/深/无解总5869/8429/8564/5493A，安装2737A不变；后三环境前置解释执行从4减至2，每环境节263A，浅层仍4次解释不切换。较筛选节780A，较四候选节789A；原四环境样本内优化。 [证据](./experiments/E001/evidence/B39b3-prefix-budget-native.txt)。
+- [B39b.4协议](./experiments/E001/DEV-B39-COMPOSITION-REPRESENTATION.md)：原四根及阈值不动，七新目标+无解、三新标签、原24次执行，32轨迹及b.3回归；预先独立枚举语义，不预设经济胜负。非盲测、非自主学习预算，待原生。G0 GO/G1,G2 NO-GO。
