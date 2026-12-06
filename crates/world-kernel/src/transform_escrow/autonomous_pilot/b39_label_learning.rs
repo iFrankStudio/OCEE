@@ -73,20 +73,25 @@
     }
 
     #[test]
-    fn s29_b39_learn_then_compile_native(){b39_learning_matrix(false);}
+    fn s29_b39_learn_then_compile_native(){b39_learning_matrix(0);}
 
     #[test]
-    fn s29_b39_workload_choice_native(){b39_learning_matrix(true);}
+    fn s29_b39_workload_choice_native(){b39_learning_matrix(1);}
 
-    fn b39_learning_matrix(workload:bool){
+    #[test]
+    fn s29_b39_measured_workload_native(){b39_learning_matrix(2);}
+
+    fn b39_learning_matrix(variant:u8){
+        let workload=variant!=0;
+        let measured=variant==2;
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let mut outcomes=vec![];
         let mut comparisons=vec![];
-        for &mode in if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
-            let root=if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
+        for &mode in if measured{&[2u8,3,4][..]}else if workload{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let root=if measured{b39_measured_workload_root(mode,&ih)}else if workload{b39_workload_root(mode,&ih)}else{b39_learning_root(mode==1,&ih)};
             let rh=root.content_hash().unwrap();
-            for &horizon in if workload{&[6u8,24][..]}else{&[24u8][..]}{
-            let compile=mode==1||(mode==2&&horizon>=16);
+            for &horizon in if measured{&[6u8,14,24][..]}else if workload{&[6u8,24][..]}else{&[24u8][..]}{
+            let mut compile=mode==1||(mode==2&&horizon>=16)||(mode==4&&horizon>=14);
             for (target,negative) in [([0u8,1,0,0],false),([2,1,1,1],false),([1,2,0,2],false),([0,0,0,0],true)]{
                 if workload&&(negative||target[3]==1){continue;}
                 if negative&&!compile{continue;}
@@ -115,7 +120,8 @@
                 let mut created=false;let mut registered=false;let mut reread=false;
                 let mut ordinal=0usize;let mut sample_index=0usize;let mut learning_execs=0usize;let mut matched=false;
                 let mut execs=0usize;let mut learn_fee=None;let mut prepare_fee=None;let mut prefixes=vec![];
-                let mut workload_reads=0usize;
+                let mut workload_reads=0usize;let mut observed_fee=None;let mut observation_saved=false;
+                let mut observation_read=false;let mut estimated_threshold=None;
                 while w.state.step<256{
                     let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                     fees+=r.gas_charged+r.vm_gas_charged;assert_eq!(r.a_credited,0);
@@ -133,8 +139,21 @@
                             assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(value));
                             learning_execs+=1;
                             if value==e.output{
-                                sample_index+=1;if sample_index==3{matched=true;}
+                                sample_index+=1;if sample_index==3{matched=true;observed_fee=Some(r.gas_charged);}
                             }else{ordinal+=1;sample_index=0;}
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_FEE_OBSERVATION=>{
+                            assert!(mode==3&&matched&&!saved&&!observation_saved);
+                            assert_eq!(*expected_version,None);
+                            assert_eq!(bytes,&vec![u8::try_from(observed_fee.unwrap()).unwrap()]);
+                            observation_saved=true;
+                        },
+                        Some(Action::Read{key,..}) if key==B39_FEE_OBSERVATION=>{
+                            assert!(mode==3&&observation_saved&&!observation_read&&workload_reads==1);
+                            let fee=observed_fee.unwrap();assert_eq!(r.payload,vec![u8::try_from(fee).unwrap()]);
+                            let threshold=b39_measured_threshold(fee,selected.unwrap()[3]);
+                            estimated_threshold=Some(threshold);compile=u64::from(horizon)>=threshold;
+                            observation_read=true;
                         },
                         Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
                             assert!(matched&&!saved&&!negative);assert_eq!(Some(ordinal),winner);
@@ -185,7 +204,12 @@
                 assert_eq!(w.state.objects.contains_key(B39_RULE),saved);assert_eq!(w.state.objects.contains_key(B39_COMPILED),registered);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let csv=|v:&[u64]|v.iter().map(|x|x.to_string()).collect::<Vec<_>>().join(",");
-                if workload{
+                if measured{
+                    println!("B39_MEASURED mode={mode} horizon={horizon} compile={compile} target={target:?} root={rh} selected={selected:?} learning_execs={learning_execs} observation_A={observed_fee:?} observation_saved={observation_saved} observation_read={observation_read} threshold={estimated_threshold:?} created={created} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));
+                    assert_eq!(observation_saved,mode==3);assert_eq!(observation_read,mode==3);
+                    assert_eq!(w.state.objects.contains_key(B39_FEE_OBSERVATION),mode==3);
+                    comparisons.push((mode,horizon,target[3],fees-setup,setup));
+                }else if workload{
                     println!("B39_WORKLOAD mode={mode} horizon={horizon} compile={compile} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} workload_reads={workload_reads} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));
                     comparisons.push((mode,horizon,target[3],fees-setup,setup));
                 }else{println!("B39_LEARN compile={compile} negative={negative} target={target:?} root={rh} selected={selected:?} ordinal={ordinal} learning_execs={learning_execs} matched={matched} saved={saved} created={created} registered={registered} execs={execs} setup_A={setup} learn_A={learn_fee:?} prepare_A={prepare_fee:?} run_A={} total_A={fees} stop={stop:?} returned={returned:?} prefix_fees_A={} replay=true",fees-setup,csv(&prefixes));}
@@ -193,7 +217,7 @@
             }
             }
         }
-        assert_eq!(outcomes.len(),if workload{12}else{7});
+        assert_eq!(outcomes.len(),if measured{18}else if workload{12}else{7});
         for (compile,negative,stop,ordinal,matched,saved,loaded,created,registered,reread,execs,returned,horizon,reads) in outcomes{
             assert_eq!(reads,if workload{2}else{0});
             if negative{
@@ -204,7 +228,12 @@
                     (None,true,true,true,compile,compile,compile,usize::from(horizon),Some(Value::U32(u32::from(horizon)))));
             }
         }
-        if workload{
+        if measured{
+            assert_eq!(comparisons.len(),18);
+            let mut total=[0u64;3];let mut total_install=[0u64;3];
+            for &(mode,_,_,run,setup) in &comparisons{total[usize::from(mode-2)]+=run;total_install[usize::from(mode-2)]+=setup;}
+            println!("B39_MEASURED_TOTAL modes=fixed16,measured,fixed14 run_A={total:?} install_A={total_install:?}");
+        }else if workload{
             assert_eq!(comparisons.len(),12);
             let mut total=[0u64;3];let mut total_install=[0u64;3];
             for &(mode,_,_,run,setup) in &comparisons{total[usize::from(mode)]+=run;total_install[usize::from(mode)]+=setup;}
