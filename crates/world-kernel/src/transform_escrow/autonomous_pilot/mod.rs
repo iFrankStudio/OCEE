@@ -44,3 +44,4 @@ include!("b38_policy_baselines.rs");
 include!("b38_policy_handoff.rs");
 include!("b38_structural_search.rs");
 include!("b38_paid_structural_reuse.rs");
+include!("b39_composition_representation.rs");
