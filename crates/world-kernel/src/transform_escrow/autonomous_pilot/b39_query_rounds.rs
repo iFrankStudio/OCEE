@@ -321,21 +321,37 @@
     }
 
     #[test]
-    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false,false);}
+    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false,false);}
+    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false,false);}
+    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true,false);}
+    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true,false,false);}
 
     #[test]
-    fn s29_b39_query_history_residual_native(){b39_query_round_matrix(true,true,true,true);}
+    fn s29_b39_query_history_residual_native(){b39_query_round_matrix(true,true,true,true,false);}
 
-    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool,transfer:bool){
+    #[test]
+    fn s29_b39_query_static_order_native(){b39_query_round_matrix(true,true,true,false,true);}
+
+    fn b39_query_static_order_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_axis_residual_root(ih,fh,dh);
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="round2_generate_score").unwrap();
+        let i=|id,op|Instruction{id,op};
+        q.instructions=vec![
+            i(22,literal(&[6,1,0,2,3,4,5,7])),i(21,Op::ByteAt(22,112)),
+            i(10,literal(&[0u8,0])),i(11,Op::ConstU32(1)),i(12,Op::And(21,11)),
+            i(13,Op::Add(21,11)),i(14,Op::ConstU32(2)),i(15,Op::Div(13,14)),
+            i(83,Op::ReplaceByte(10,12,15)),i(17,Op::Concat4(100,101,102,83)),
+            i(18,literal(dh.as_bytes()))];
+        p.validate().expect("B39 strong static order root");p
+    }
+
+    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool,transfer:bool,static_baseline:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
@@ -368,9 +384,10 @@
             let two_round=two||recovery;
             let fallback=generated||(recovery&&two);
             let search=generated&&(two||axes);
-            let dual=axes&&(two||transfer);
+            let dual=axes&&(two||transfer||static_baseline);
+            let strong=static_baseline&&two;
             let recipient=transfer&&two;
-            let root=if recipient{b39_query_history_residual_root(&ih,&fh,&dh)}else if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
+            let root=if strong{b39_query_static_order_root(&ih,&fh,&dh)}else if recipient{b39_query_history_residual_root(&ih,&fh,&dh)}else if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
             let rh=root.content_hash().unwrap();
             let cases=if generated{vec![(2,true,1u8),(47,true,1),(1,true,2),(10,true,2),(2,true,3),(11,true,3)]}
                 else{vec![(2,false,0u8),(11,false,0),(20,false,0),(29,false,0),(38,false,0),(47,false,0),(2,true,0),(50,true,0)]};
@@ -417,13 +434,13 @@
                     let mut found=None;
                     if need_search{
                         for step in 0..8u8{
-                            let k=(offset+step)%8;
+                            let k=if strong{[6u8,1,0,2,3,4,5,7][step as usize]}else{(offset+step)%8};
                             let q=if dual{if k%2==0{vec![k/2,0]}else{vec![0,(k+1)/2]}}else{vec![0,k]};
                             let worst=bucket(&residual,&q);
                             generated_probes.push(q.clone());
                             if worst==1{found=Some(q);break;}
                         }
-                        let expected_count=if recipient{[[1usize,1,2],[4,1,1],[5,2,1]][kind as usize-1][origin-1]}
+                        let expected_count=if strong{[2usize,1,1][kind as usize-1]}else if recipient{[[1usize,1,2],[4,1,1],[5,2,1]][kind as usize-1][origin-1]}
                             else{match (dual,kind){(_,1)=>1,(false,2)=>3,(false,3)=>8,(true,2)=>4,(true,3)=>5,_=>unreachable!()}};
                         assert_eq!(generated_probes.len(),expected_count);
                         assert_eq!(found.is_some(),dual||kind!=3);
@@ -522,7 +539,7 @@
                         assert_eq!(observed,match kind{1=>vec![0,0],2=>vec![0,2],3=>vec![2,0],_=>unreachable!()});
                         memories[kind as usize-1]=Some(observed);
                     }
-                    println!("B39_ROUNDS transfer={transfer} recipient={recipient} origin={origin} offset={offset} history_reads={history_reads} axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    println!("B39_ROUNDS static_baseline={static_baseline} strong={strong} transfer={transfer} recipient={recipient} origin={origin} offset={offset} history_reads={history_reads} axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
                     }
                 }
             }
