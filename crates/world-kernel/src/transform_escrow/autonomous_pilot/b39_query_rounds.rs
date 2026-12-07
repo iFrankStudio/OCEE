@@ -248,19 +248,72 @@
         p.validate().expect("B39 interleaved-axis residual generator");p
     }
 
-    #[test]
-    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false);}
+    const B39_PROBE_HISTORY:&str="/self/b39-probe-history";
+
+    // B39e.8: history changes only the order of the same eight candidates.
+    // The current paid partition score and independent verification remain
+    // necessary; historical bytes are never treated as a label or rule.
+    fn b39_query_history_residual_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_axis_residual_root(ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let base=||vec![b(70),b(100),b(101),b(102)];
+        let args=||vec![70,100,101,102];
+        let mut reply=base();reply.push(b(2));
+        let mut bytes=base();bytes.push(b(113));
+        let mut coords=base();coords.extend([u(114),u(115)]);
+        let q=blocks.iter_mut().find(|q|q.id=="round2_generate_start").unwrap();
+        q.instructions=vec![i(20,literal(B39_PROBE_HISTORY.as_bytes()))];
+        q.terminator=Terminator::Yield{call:WorldCall::Read,args:vec![20],next:"round2_history_ok".into(),next_args:args()};
+        blocks.push(Block{id:"round2_history_ok".into(),params:reply,instructions:vec![
+            i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+            terminator:Terminator::Branch{condition:13,if_true:"round2_history_bytes".into(),
+                true_args:vec![70,100,101,102,2],if_false:"round2_history_default".into(),false_args:args()}});
+        let mut reply=base();reply.push(b(2));
+        blocks.push(Block{id:"round2_history_bytes".into(),params:reply,instructions:vec![
+            i(10,literal(b"payload")),i(113,Op::JsonFieldBytes(2,10)),i(11,Op::Len(113)),
+            i(12,Op::ConstU32(2)),i(13,Op::EqU32(11,12))],
+            terminator:Terminator::Branch{condition:13,if_true:"round2_history_coords".into(),
+                true_args:vec![70,100,101,102,113],if_false:"round2_history_default".into(),false_args:args()}});
+        blocks.push(Block{id:"round2_history_coords".into(),params:bytes,instructions:vec![
+            i(10,Op::ConstU32(0)),i(11,Op::ConstU32(1)),i(114,Op::ByteAt(113,10)),
+            i(115,Op::ByteAt(113,11)),i(12,Op::EqU32(115,10))],
+            terminator:Terminator::Branch{condition:12,if_true:"round2_history_even".into(),
+                true_args:vec![70,100,101,102,114,115],if_false:"round2_history_odd".into(),false_args:vec![70,100,101,102,114,115]}});
+        blocks.push(Block{id:"round2_history_even".into(),params:coords.clone(),instructions:vec![
+            i(112,Op::Add(114,114))],
+            terminator:Terminator::Jump{target:"round2_generate_header".into(),args:vec![70,100,101,102,112]}});
+        blocks.push(Block{id:"round2_history_odd".into(),params:coords,instructions:vec![
+            i(10,Op::Add(115,115)),i(11,Op::ConstU32(1)),i(112,Op::Sub(10,11))],
+            terminator:Terminator::Jump{target:"round2_generate_header".into(),args:vec![70,100,101,102,112]}});
+        blocks.push(Block{id:"round2_history_default".into(),params:base(),instructions:vec![i(112,Op::ConstU32(0))],
+            terminator:Terminator::Jump{target:"round2_generate_header".into(),args:vec![70,100,101,102,112]}});
+        let q=blocks.iter_mut().find(|q|q.id=="round2_generate_score").unwrap();
+        q.instructions=vec![
+            i(19,Op::ConstU32(7)),i(21,Op::And(112,19)),
+            i(10,literal(&[0u8,0])),i(11,Op::ConstU32(1)),i(12,Op::And(21,11)),
+            i(13,Op::Add(21,11)),i(14,Op::ConstU32(2)),i(15,Op::Div(13,14)),
+            i(83,Op::ReplaceByte(10,12,15)),i(17,Op::Concat4(100,101,102,83)),
+            i(18,literal(dh.as_bytes()))];
+        p.validate().expect("B39 history-conditioned residual generator");p
+    }
 
     #[test]
-    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false);}
+    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false);}
+    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true);}
+    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false,false);}
 
-    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool){
+    #[test]
+    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true,false);}
+
+    #[test]
+    fn s29_b39_query_history_residual_native(){b39_query_round_matrix(true,true,true,true);}
+
+    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool,transfer:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
@@ -288,17 +341,25 @@
             assert_eq!((pairs,blind_single,blind_dual),(406,23,0));
             println!("B39_AXIS_COVERAGE pairs={pairs} blind_single={blind_single} blind_dual={blind_dual}");
         }
+        let mut memories:Vec<Option<Vec<u8>>>=vec![None;3];
         for two in [false,true]{
             let two_round=two||recovery;
             let fallback=generated||(recovery&&two);
             let search=generated&&(two||axes);
-            let dual=axes&&two;
-            let root=if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
+            let dual=axes&&(two||transfer);
+            let recipient=transfer&&two;
+            let root=if recipient{b39_query_history_residual_root(&ih,&fh,&dh)}else if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
             let rh=root.content_hash().unwrap();
             let cases=if generated{vec![(2,true,1u8),(47,true,1),(1,true,2),(10,true,2),(2,true,3),(11,true,3)]}
                 else{vec![(2,false,0u8),(11,false,0),(20,false,0),(29,false,0),(38,false,0),(47,false,0),(2,true,0),(50,true,0)]};
             for (target_j,hard,kind) in cases{
                 for reverse in [false,true]{
+                    let is_donor=match kind{1|3=>target_j==2,2=>target_j==1,_=>false};
+                    if transfer&&((two&&(!reverse||is_donor))||(!two&&(reverse||!is_donor))){continue;}
+                    let origins:Vec<usize>=if recipient{vec![1,2,3]}else{vec![0]};
+                    for origin in origins{
+                    let memory=if origin!=0{Some(memories[origin-1].clone().expect("verified donor request"))}else{None};
+                    let offset=memory.as_ref().map(|q|if q[1]==0{2*q[0]}else{2*q[1]-1}).unwrap_or(0);
                     let target=b39_ordinal_rule(target_j);
                     let mut inputs=match kind{
                         1=>vec![vec![3,0],vec![1],vec![3]],
@@ -333,13 +394,16 @@
                     let mut generated_probes=Vec::new();
                     let mut found=None;
                     if need_search{
-                        for k in 0..8u8{
+                        for step in 0..8u8{
+                            let k=(offset+step)%8;
                             let q=if dual{if k%2==0{vec![k/2,0]}else{vec![0,(k+1)/2]}}else{vec![0,k]};
                             let worst=bucket(&residual,&q);
                             generated_probes.push(q.clone());
                             if worst==1{found=Some(q);break;}
                         }
-                        assert_eq!(generated_probes.len(),match (dual,kind){(_,1)=>1,(false,2)=>3,(false,3)=>8,(true,2)=>4,(true,3)=>5,_=>unreachable!()});
+                        let expected_count=if recipient{[[1usize,1,2],[4,1,1],[5,2,1]][kind as usize-1][origin-1]}
+                            else{match (dual,kind){(_,1)=>1,(false,2)=>3,(false,3)=>8,(true,2)=>4,(true,3)=>5,_=>unreachable!()}};
+                        assert_eq!(generated_probes.len(),expected_count);
                         assert_eq!(found.is_some(),dual||kind!=3);
                     }
                     let mut score_inputs=probes.to_vec();
@@ -362,12 +426,22 @@
                         let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};let r=w.tick(Some(a.clone()));
                         assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;
                     }
+                    if let Some(bytes)=&memory{
+                        let a=Action::Write{actor:ORGANISM_ID,key:B39_PROBE_HISTORY.into(),bytes:bytes.clone(),expected_version:None};
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                        fees+=r.gas_charged+r.vm_gas_charged;
+                    }
+                    let mut history_reads=0usize;let mut observed_second=None;
                     let setup=fees;let mut reads=0usize;let mut filters=0usize;let mut scored=0usize;let mut requests=0usize;
                     let mut trials=0usize;let mut execs=0usize;let mut saved=false;let mut loaded=false;
                     while w.state.step<256{
                         let r=w.tick_autonomous(ORGANISM_ID);assert_eq!(r,replay.tick_autonomous(ORGANISM_ID));
                         assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);fees+=r.gas_charged+r.vm_gas_charged;
                         match w.audit.last().unwrap().action.clone(){
+                            Some(Action::Read{key,..}) if key==B39_PROBE_HISTORY=>{
+                                assert!(recipient&&history_reads==0&&scored==5&&requests==1);
+                                assert_eq!(&r.payload,memory.as_ref().unwrap());history_reads+=1;
+                            },
                             Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
                                 assert_eq!(r.payload,match reads{0=>initial.clone(),1=>fourth.clone(),2=>fifth.clone(),_=>panic!("extra read")});reads+=1;
                             },
@@ -389,7 +463,7 @@
                             Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST||key==B39_QUERY_REQUEST_2=>{
                                 assert_eq!(expected_version,None);
                                 if requests==0{assert_eq!(key,B39_QUERY_REQUEST);assert_eq!(bytes,first_query);assert_eq!(scored,3);assert_eq!(filters,3);}
-                                else{assert!(produce&&requests==1);assert_eq!(key,B39_QUERY_REQUEST_2);assert_eq!(bytes,second_query);assert_eq!(scored,score_inputs.len());assert_eq!(filters,4);}
+                                else{assert!(produce&&requests==1);assert_eq!(key,B39_QUERY_REQUEST_2);assert_eq!(bytes,second_query);assert_eq!(scored,score_inputs.len());assert_eq!(filters,4);observed_second=Some(bytes.clone());}
                                 let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:if requests==0{fourth.clone()}else{fifth.clone()},expected_version:Some(requests as u64)};
                                 let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
                                 let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response+=cost;requests+=1;
@@ -419,7 +493,15 @@
                     assert_eq!(w.state.objects.contains_key(B39_QUERY_REQUEST_2),produce);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if produce{24}else{u32::MAX})));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_ROUNDS axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    assert_eq!(history_reads,usize::from(recipient));
+                    if transfer&&!recipient{
+                        assert!(produce&&execs==24);
+                        let observed=observed_second.expect("actual verified second request");
+                        assert_eq!(observed,match kind{1=>vec![0,0],2=>vec![0,2],3=>vec![2,0],_=>unreachable!()});
+                        memories[kind as usize-1]=Some(observed);
+                    }
+                    println!("B39_ROUNDS transfer={transfer} recipient={recipient} origin={origin} offset={offset} history_reads={history_reads} axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    }
                 }
             }
         }
