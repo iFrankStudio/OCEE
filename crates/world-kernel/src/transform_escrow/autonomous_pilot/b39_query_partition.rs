@@ -1,0 +1,76 @@
+
+    // B39d.8: exact largest prediction bucket over live ordinal bits.
+    // Input: three seven-byte masks followed by a nonempty query <=255 bytes.
+    // No target label, candidate winner, or host-derived partition is supplied.
+    fn b39_partition_tool()->Program{
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let ctx=||vec![b(0),b(1),b(2),u(3),u(4),b(5)];
+        let args=||vec![0,1,2,3,4,5];
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks:vec![
+                block("entry",vec![b(0)],vec![i(10,Op::ConstU32(21)),i(11,Op::Len(0)),
+                    i(12,Op::Sub(11,10)),i(13,Op::ConstU32(0xffffff00)),i(14,Op::And(12,13)),
+                    i(15,Op::ConstU32(0)),i(16,Op::EqU32(14,15))],
+                    Terminator::Branch{condition:16,if_true:"init".into(),true_args:vec![0,12],
+                        if_false:"invalid".into(),false_args:vec![]}),
+                block("invalid",vec![],vec![i(10,literal(b"")),i(11,Op::ConstU32(0)),i(12,Op::ByteAt(10,11))],
+                    Terminator::Return{value:12}),
+                block("init",vec![b(0),u(12)],vec![
+                    i(10,Op::ConstU32(21)),i(11,Op::Slice(0,10,12)),i(3,Op::ConstU32(0)),
+                    i(13,Op::XorFold(11)),i(14,Op::ByteAt(11,3)),
+                    i(15,Op::PackByte(12)),i(16,Op::PackByte(13)),i(17,Op::PackByte(14)),
+                    i(18,Op::Concat(15,16)),i(1,Op::Concat(18,17)),
+                    // Upper bound 2*(length+xor+first)+2*length <=2040.
+                    i(19,Op::Add(12,13)),i(20,Op::Add(19,14)),i(21,Op::Add(20,20)),
+                    i(22,Op::Add(21,12)),i(23,Op::Add(22,12)),i(24,Op::ConstU32(1)),i(25,Op::Add(23,24)),
+                    i(26,literal(&vec![0u8;2048])),i(2,Op::Slice(26,3,25)),
+                    i(4,Op::ConstU32(0)),i(5,literal(&[1,2,4,8,16,32,64,128]))],
+                    jump("scan",args())),
+                block("scan",ctx(),vec![],Terminator::RepeatBounded{limit:54,body:"member".into(),
+                    body_args:args(),done:"done".into(),done_args:vec![4]}),
+                block("member",ctx(),vec![i(10,Op::ConstU32(8)),i(11,Op::Div(3,10)),i(12,Op::Mod(3,10)),
+                    i(13,Op::ByteAt(5,12)),i(14,Op::ConstU32(7)),i(15,Op::Add(11,14)),i(16,Op::Add(15,14)),
+                    i(17,Op::ByteAt(0,11)),i(18,Op::ByteAt(0,15)),i(19,Op::ByteAt(0,16)),
+                    i(20,Op::And(17,18)),i(21,Op::And(20,19)),i(22,Op::And(21,13)),
+                    i(23,Op::ConstU32(0)),i(24,Op::EqU32(22,23))],
+                    Terminator::Branch{condition:24,if_true:"advance".into(),true_args:args(),
+                        if_false:"predict".into(),false_args:args()}),
+                block("predict",ctx(),vec![
+                    i(10,Op::ConstU32(3)),i(11,Op::ConstU32(9)),i(12,Op::ConstU32(2)),i(13,Op::ConstU32(18)),
+                    i(14,Op::ConstU32(0)),i(15,Op::ConstU32(1)),i(16,Op::ConstU32(u32::MAX)),
+                    i(17,Op::Mod(3,10)),i(18,Op::Div(3,10)),i(19,Op::Mod(18,10)),
+                    i(20,Op::Div(3,11)),i(21,Op::Mod(20,12)),i(22,Op::Div(3,13)),
+                    i(23,Op::ByteAt(1,17)),i(24,Op::ByteAt(1,19)),i(25,Op::ByteAt(1,14)),
+                    i(26,Op::Add(23,24)),i(27,Op::Xor(23,24)),i(28,Op::Sub(14,21)),
+                    i(29,Op::Xor(28,16)),i(30,Op::And(26,29)),i(31,Op::And(27,28)),i(32,Op::Add(30,31)),
+                    i(33,Op::And(22,15)),i(34,Op::Div(22,12)),i(35,Op::Sub(14,33)),i(36,Op::Sub(14,34)),
+                    i(37,Op::Add(25,25)),i(38,Op::And(25,35)),i(39,Op::And(37,36)),
+                    i(40,Op::Add(32,38)),i(41,Op::Add(40,39)),
+                    i(42,Op::ByteAt(2,41)),i(43,Op::Add(42,15)),i(44,Op::ReplaceByte(2,41,43)),
+                    // Counts <=54: the high bit of max-count identifies an increase.
+                    i(45,Op::Sub(4,43)),i(46,Op::ConstU32(0x80000000)),i(47,Op::And(45,46)),
+                    i(48,Op::EqU32(47,14))],
+                    Terminator::Branch{condition:48,if_true:"advance".into(),true_args:vec![0,1,44,3,4,5],
+                        if_false:"advance".into(),false_args:vec![0,1,44,3,43,5]}),
+                block("advance",ctx(),vec![i(10,Op::ConstU32(1)),i(11,Op::Add(3,10))],
+                    jump("scan",vec![0,1,2,11,4,5])),
+                block("done",vec![u(4)],vec![],Terminator::Return{value:4})
+            ]}]};
+        p.validate().expect("B39 exact partition counter");p
+    }
+
+    fn b39_query_minimax_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_partition_boundary_root(1,ih,fh,dh);
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="query_select").unwrap();
+        q.instructions.truncate(4);
+        q.instructions.extend([Instruction{id:14,op:Op::Sub(13,82)},
+            Instruction{id:15,op:Op::ConstU32(0x80000000)},Instruction{id:16,op:Op::And(14,15)},
+            Instruction{id:17,op:Op::ConstU32(0)},Instruction{id:18,op:Op::EqU32(16,17)}]);
+        // Prefer first on equality, second only if its worst bucket is smaller.
+        q.terminator=Terminator::Branch{condition:18,if_true:"query_request".into(),true_args:vec![70,100,101,102,80],
+            if_false:"query_request".into(),false_args:vec![70,100,101,102,81]};
+        p.validate().expect("B39 minimax query choice");p
+    }
