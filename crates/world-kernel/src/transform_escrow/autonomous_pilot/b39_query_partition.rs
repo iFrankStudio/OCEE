@@ -74,3 +74,55 @@
             if_false:"query_request".into(),false_args:vec![70,100,101,102,81]};
         p.validate().expect("B39 minimax query choice");p
     }
+
+    // A sufficient, not claimed complete, equivalence normal form:
+    // addition becomes coefficients of (length,xor-fold,first-byte);
+    // self-XOR is zero; distinct XOR operands are sorted.
+    fn b39_rule_normal_form(j:usize)->[u8;4]{
+        let [a,b,op,d]=b39_ordinal_rule(j);
+        if op==0||a==b{
+            let mut out=[0,d,0,0];
+            if op==0{out[1+a as usize]+=1;out[1+b as usize]+=1;}
+            out
+        }else{[1,a.min(b),a.max(b),d]}
+    }
+
+    fn b39_canonical_ordinals()->Vec<usize>{
+        let mut seen=std::collections::BTreeSet::new();
+        (0..54).filter(|&j|seen.insert(b39_rule_normal_form(j))).collect()
+    }
+
+    // B39d.9: count only the first ordinal of each proven equivalent
+    // class. Contract: all three masks come from exact B39 label filters;
+    // equivalent members therefore have identical live status.
+    fn b39_canonical_partition_tool()->Program{
+        let mut p=b39_partition_tool();
+        let reps=b39_canonical_ordinals();assert_eq!(reps.len(),29);
+        let mut canonical=[0u8;7];for j in reps{canonical[j/8]|=1<<(j%8);}
+        let blocks=&mut p.functions[0].blocks;
+        let init=blocks.iter_mut().find(|b|b.id=="init").unwrap();
+        let i=|id,op|Instruction{id,op};
+        // Pre-intersect the exact sample masks with the representative
+        // mask once; the hot scan then reads only one live byte.
+        init.instructions.push(i(60,literal(&canonical)));
+        let mut bytes=vec![];
+        for k in 0..7u32{
+            let n=100+9*k;
+            init.instructions.extend([i(n,Op::ConstU32(k)),i(n+1,Op::ConstU32(k+7)),
+                i(n+2,Op::ConstU32(k+14)),i(n+3,Op::ByteAt(0,n)),i(n+4,Op::ByteAt(0,n+1)),
+                i(n+5,Op::ByteAt(0,n+2)),i(n+6,Op::And(n+3,n+4)),i(n+7,Op::And(n+6,n+5)),
+                i(n+8,Op::ByteAt(60,n))]);
+            let id=200+2*k;init.instructions.push(i(id,Op::And(n+7,n+8)));
+            init.instructions.push(i(id+1,Op::PackByte(id)));bytes.push(id+1);
+        }
+        let mut n=250u32;
+        while bytes.len()>1{bytes=bytes.chunks(2).map(|pair|if pair.len()==2{
+            let id=n;n+=1;init.instructions.push(i(id,Op::Concat(pair[0],pair[1])));id
+        }else{pair[0]}).collect();}
+        match &mut init.terminator{Terminator::Jump{args,..}=>args[0]=bytes[0],_=>unreachable!()}
+        let member=blocks.iter_mut().find(|b|b.id=="member").unwrap();
+        member.instructions=vec![i(10,Op::ConstU32(8)),i(11,Op::Div(3,10)),i(12,Op::Mod(3,10)),
+            i(13,Op::ByteAt(5,12)),i(17,Op::ByteAt(0,11)),i(22,Op::And(17,13)),
+            i(23,Op::ConstU32(0)),i(24,Op::EqU32(22,23))];
+        p.validate().expect("B39 canonical partition counter");p
+    }
