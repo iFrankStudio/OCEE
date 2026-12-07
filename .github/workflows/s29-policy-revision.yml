@@ -1,4 +1,4 @@
-name: S29 B39e4.1 Shared Verification
+name: S29 B39e4.2 Reachable Graph
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_query_expand_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_two_round_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_query_expand_native -- --show-output
