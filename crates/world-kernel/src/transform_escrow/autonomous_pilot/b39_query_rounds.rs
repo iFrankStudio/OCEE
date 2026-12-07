@@ -115,6 +115,15 @@
             i(10,Op::ConstU32(1)),i(11,Op::Add(111,10)),i(12,Op::EqU32(11,110))],
             terminator:Terminator::Branch{condition:12,if_true:"learn_save".into(),true_args:vec![70,71,80],
                 if_false:"round_verify_header".into(),false_args:vec![70,71,80,110,11]}});
+        // The packed learner selects the factored branch unconditionally.
+        // The retained constant-false legacy sequential edge cannot carry
+        // the new verification count and must not survive graph validation.
+        let load=blocks.iter_mut().find(|q|q.id=="learn_load").unwrap();
+        match &load.terminator{
+            Terminator::Branch{if_true,true_args,..}=>assert_eq!((if_true.as_str(),true_args.as_slice()),("filter_sample_0",&[70u32][..])),
+            _=>unreachable!()
+        }
+        load.terminator=Terminator::Jump{target:"filter_sample_0".into(),args:vec![70]};
         // Remove statically unreachable legacy blocks before validation;
         // no world limit is increased.
         let mut live=std::collections::BTreeSet::new();let mut todo=vec![blocks[0].id.clone()];
@@ -131,6 +140,27 @@
             }
         }
         blocks.retain(|q|live.contains(&q.id));
+        // Constructor-only diagnostics: do not modify the VM validator.
+        // Check each actual edge after pruning and name any bad connection.
+        for q in blocks.iter(){
+            let edge=|target:&str,args:&[u32],feedback:usize|{
+                let dest=blocks.iter().find(|b|b.id==target)
+                    .unwrap_or_else(||panic!("{} -> {} missing destination",q.id,target));
+                assert_eq!(args.len()+feedback,dest.params.len(),"{} -> {} parameter arity",q.id,target);
+            };
+            match &q.terminator{
+                Terminator::Jump{target,args}=>edge(target,args,0),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    edge(if_true,true_args,0);edge(if_false,false_args,0);
+                },
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{
+                    edge(body,body_args,0);edge(done,done_args,0);
+                },
+                Terminator::Yield{next,next_args,..}=>edge(next,next_args,1),
+                Terminator::Return{..}=>{},
+                _=>unreachable!()
+            }
+        }
         p.validate().expect("B39 two-round query root");p
     }
 
