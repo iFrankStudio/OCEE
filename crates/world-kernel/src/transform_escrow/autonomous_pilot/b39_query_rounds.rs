@@ -56,38 +56,65 @@
             }
             blocks.push(q);
         }
-        // The second-round path independently verifies all five labels.
-        // Share production and save blocks, keep the original three/four
-        // verification branches unchanged.
-        let names=["filter_start","filter_header","filter_try","filter_next","filter_bit_start","filter_bit_header",
-            "filter_bit_try","filter_bit_next","learn_candidate","learn_sample_0","learn_check_0","learn_compare_0",
-            "learn_sample_1","learn_check_1","learn_compare_1","learn_sample_2","learn_check_2","learn_compare_2",
-            "learn_sample_3","learn_check_3","learn_compare_3"];
-        let rename=|name:&mut String|{if names.contains(&name.as_str()){*name=format!("r2_{name}");}};
-        let originals=names.iter().map(|name|blocks.iter().find(|q|q.id==*name).unwrap().clone()).collect::<Vec<_>>();
-        for mut q in originals{
-            let name=q.id.clone();rename(&mut q.id);
-            match &mut q.terminator{
-                Terminator::Jump{target,..}=>rename(target),
-                Terminator::Branch{if_true,if_false,..}=>{rename(if_true);rename(if_false);},
-                Terminator::RepeatBounded{body,done,..}=>{rename(body);rename(done);},
-                Terminator::Yield{next,..}=>rename(next),
-                _=>unreachable!()
-            }
-            if name=="learn_compare_3"{match &mut q.terminator{Terminator::Branch{if_true,..}=>*if_true="r2_learn_sample_4".into(),_=>unreachable!()}}
-            blocks.push(q);
+        // B39e.4.1: share the scan and independent verification loop
+        // across the three-, four-, and five-label branches. Carry the
+        // evidence count explicitly; never infer sufficiency from padding.
+        let u=|id|Param{id,ty:Type::U32};
+        for (source,previous,n) in [("sufficiency_check","s_filter_start",3u32),
+            ("release_count","filter_start",4),("r2_release_count","r2_filter_start",5)]{
+            let q=blocks.iter_mut().find(|q|q.id==source).unwrap();
+            let target=format!("round_verify_{n}");
+            match &mut q.terminator{Terminator::Branch{if_true,..}=>{
+                assert_eq!(if_true.as_str(),previous);*if_true=target.clone();
+            },_=>unreachable!()}
+            blocks.push(Block{id:target,params:base(),instructions:vec![i(110,Op::ConstU32(n))],
+                terminator:Terminator::Jump{target:"filter_start".into(),args:vec![70,100,101,102,110]}});
         }
-        for name in ["learn_sample_3","learn_check_3","learn_compare_3"]{
-            let mut q=blocks.iter().find(|q|q.id==name).unwrap().clone();
-            q.id=format!("r2_{}",name.replace("_3","_4"));
-            if name=="learn_sample_3"{q.instructions[0].op=Op::ConstU32(4);}
+        let scan=["filter_start","filter_header","filter_try","filter_next","filter_bit_start","filter_bit_header",
+            "filter_bit_try","filter_bit_next","learn_candidate"];
+        let carry=|target:&str,args:&mut Vec<u32>|{if scan.contains(&target){args.push(110);}};
+        for name in scan{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            q.params.push(u(110));
             match &mut q.terminator{
-                Terminator::Yield{next,..}=>*next="r2_learn_check_4".into(),
-                Terminator::Branch{if_true,..} if name=="learn_check_3"=>*if_true="r2_learn_compare_4".into(),
-                _=>{}
+                Terminator::Jump{target,args}=>carry(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    carry(if_true,true_args);carry(if_false,false_args);
+                },
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{
+                    carry(body,body_args);carry(done,done_args);
+                },
+                _=>unreachable!("unexpected candidate scan terminator")
             }
-            blocks.push(q);
         }
+        let q=blocks.iter_mut().find(|q|q.id=="learn_candidate").unwrap();
+        q.instructions.push(i(111,Op::ConstU32(0)));
+        q.terminator=Terminator::Jump{target:"round_verify_header".into(),args:vec![70,71,80,110,111]};
+        let verify=||vec![b(70),u(71),b(80),u(110),u(111)];
+        let va=||vec![70,71,80,110,111];
+        blocks.push(Block{id:"round_verify_header".into(),params:verify(),instructions:vec![],
+            terminator:Terminator::RepeatBounded{limit:5,body:"round_verify_exec".into(),body_args:va(),
+                done:"failed".into(),done_args:vec![]}});
+        blocks.push(Block{id:"round_verify_exec".into(),params:verify(),instructions:vec![
+            i(11,Op::JsonIndex(70,111)),i(12,literal(b"input")),i(13,Op::JsonFieldBytes(11,12)),
+            i(14,literal(b"output")),i(81,Op::JsonFieldU32(11,14)),i(82,Op::Concat(80,13)),
+            i(60,literal(ih.as_bytes()))],
+            terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![60,82],next:"round_verify_ok".into(),
+                next_args:vec![70,71,80,110,111,81]}});
+        let mut feedback=verify();feedback.extend([u(81),b(2)]);
+        blocks.push(Block{id:"round_verify_ok".into(),params:feedback.clone(),instructions:vec![
+            i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+            terminator:Terminator::Branch{condition:13,if_true:"round_verify_compare".into(),
+                true_args:vec![70,71,80,110,111,81,2],if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(Block{id:"round_verify_compare".into(),params:feedback,instructions:vec![
+            i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
+            i(13,Op::JsonFieldU32(11,12)),i(14,Op::EqU32(13,81))],
+            terminator:Terminator::Branch{condition:14,if_true:"round_verify_advance".into(),
+                true_args:va(),if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(Block{id:"round_verify_advance".into(),params:verify(),instructions:vec![
+            i(10,Op::ConstU32(1)),i(11,Op::Add(111,10)),i(12,Op::EqU32(11,110))],
+            terminator:Terminator::Branch{condition:12,if_true:"learn_save".into(),true_args:vec![70,71,80],
+                if_false:"round_verify_header".into(),false_args:vec![70,71,80,110,11]}});
         // Remove statically unreachable legacy blocks before validation;
         // no world limit is increased.
         let mut live=std::collections::BTreeSet::new();let mut todo=vec![blocks[0].id.clone()];
