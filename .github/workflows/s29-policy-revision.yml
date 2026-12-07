@@ -1,4 +1,4 @@
-name: S29 B39e8.1 Compact Probe Experience Transfer
+name: S29 B39e9a Strong Static Probe Order
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_b39_query_static_order_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_history_residual_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_b39_query_axis_residual_native -- --show-output
