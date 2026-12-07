@@ -1,4 +1,4 @@
-name: S29 B39e2 Release Gate
+name: S29 B39e3 Query Expansion
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_query_sufficiency_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_release_gate_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_query_expand_native -- --show-output
