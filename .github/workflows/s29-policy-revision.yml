@@ -1,4 +1,4 @@
-name: S29 B39e8 Probe Experience Transfer
+name: S29 B39e8.1 Compact Probe Experience Transfer
 on:
   push:
     branches: [main]
