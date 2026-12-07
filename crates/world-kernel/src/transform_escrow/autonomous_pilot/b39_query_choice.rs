@@ -197,40 +197,45 @@
     }
 
     #[test]
-    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false,false,false,false,false);}
+    fn s29_b39_query_choice_native(){b39_query_matrix(false,false,false,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false,false,false,false,false);}
+    fn s29_b39_generated_query_native(){b39_query_matrix(true,false,false,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false,false,false,false,false);}
+    fn s29_b39_query_order_boundary_native(){b39_query_matrix(true,true,false,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true,false,false,false,false);}
+    fn s29_b39_query_cost_native(){b39_query_matrix(true,true,true,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_bitmap_native(){b39_query_matrix(true,true,true,true,false,false,false);}
+    fn s29_b39_query_bitmap_native(){b39_query_matrix(true,true,true,true,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_partition_boundary_native(){b39_query_matrix(true,true,true,true,true,false,false);}
+    fn s29_b39_query_partition_boundary_native(){b39_query_matrix(true,true,true,true,true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_minimax_native(){b39_query_matrix(true,true,true,true,true,true,false);}
+    fn s29_b39_query_minimax_native(){b39_query_matrix(true,true,true,true,true,true,false,false);}
 
     #[test]
-    fn s29_b39_query_canonical_native(){b39_query_matrix(true,true,true,true,true,true,true);}
+    fn s29_b39_query_canonical_native(){b39_query_matrix(true,true,true,true,true,true,true,false);}
 
-    fn b39_query_matrix(generated:bool,order:bool,cost:bool,compact:bool,partition:bool,minimax:bool,canonical:bool){
+    #[test]
+    fn s29_b39_query_sufficiency_native(){b39_query_matrix(true,true,true,true,true,true,true,true);}
+
+    fn b39_query_matrix(generated:bool,order:bool,cost:bool,compact:bool,partition:bool,minimax:bool,canonical:bool,sufficiency:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let disagreement=if canonical{b39_canonical_partition_tool()}else if minimax{b39_partition_tool()}else if compact{b39_disagreement_tool_bitmap(true,true)}else if cost{b39_disagreement_tool_grouped(true)}else{b39_disagreement_tool()};let dh=disagreement.content_hash().unwrap();
-        for &mode in if minimax{&[4u8][..]}else if partition{&[1u8,2,3][..]}else if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
-            let active=mode==1||mode==3||mode==4;
-            let root=if minimax{b39_query_minimax_root(&ih,&fh,&dh)}else if partition{b39_query_partition_boundary_root(mode,&ih,&fh,&dh)}else if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
-            for &target_j in if partition{&[2usize,10,11,20,28,46][..]}else if order{&[2usize,5,11,14,20,23][..]}else{&[0usize,4,8,20,50,32][..]}{
+        for &mode in if sufficiency{&[4u8,5][..]}else if minimax{&[4u8][..]}else if partition{&[1u8,2,3][..]}else if cost{&[1u8,3][..]}else if generated{&[0u8,1,2][..]}else{&[0u8,1][..]}{
+            let active=mode==1||mode==3||mode==4||mode==5;
+            let root=if mode==5{b39_query_sufficiency_root(&ih,&fh,&dh)}else if minimax{b39_query_minimax_root(&ih,&fh,&dh)}else if partition{b39_query_partition_boundary_root(mode,&ih,&fh,&dh)}else if mode==3{b39_query_short_root(&ih,&fh,&dh)}else if order{b39_generated_query_root_order(mode,true,&ih,&fh,&dh)}else if generated{b39_generated_query_root(mode,&ih,&fh,&dh)}else{b39_query_choice_root(active,&ih,&fh,&dh)};let rh=root.content_hash().unwrap();
+            for &case_j in if sufficiency{&[100usize,104,109,127,132,146,2,10,11,20,28,46][..]}else if partition{&[2usize,10,11,20,28,46][..]}else if order{&[2usize,5,11,14,20,23][..]}else{&[0usize,4,8,20,50,32][..]}{
+                let singleton=case_j>=100;let target_j=if singleton{case_j-100}else{case_j};
+                let skip=mode==5&&singleton;
                 for reverse in [false,true]{
                     let target=b39_ordinal_rule(target_j);
-                    let mut inputs=if partition{vec![vec![2],vec![if matches!(target_j,10|28|46){4}else{0}],vec![1,0]]}else if order{vec![vec![1],vec![0],vec![0,0]]}else if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
+                    let mut inputs=if singleton{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}else if partition{vec![vec![2],vec![if matches!(target_j,10|28|46){4}else{0}],vec![1,0]]}else if order{vec![vec![1],vec![0],vec![0,0]]}else if target_j==32{vec![vec![13,7,11],vec![18,9,4,6],vec![31,2,5,7,9]]}
                         else{vec![vec![1],vec![2],vec![3]]};
                     if partition&&reverse{inputs.swap(1,2);}else if order&&reverse{inputs.swap(0,1);}else if generated&&reverse{inputs.reverse();}
                     let mut examples=inputs.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
@@ -247,7 +252,8 @@
                         for &j in &candidates{*buckets.entry(b39_rule_value(b39_ordinal_rule(j),input)).or_default()+=1;}
                         buckets.values().copied().max().unwrap_or(0)
                     }).collect::<Vec<_>>();
-                    if partition{assert_eq!(candidates.len(),8);assert!(scores.iter().all(|&v|v!=0));
+                    if singleton{assert!(scores.iter().all(|&v|v==0));assert_eq!(worst,vec![candidates.len();2]);}
+                    else if partition{assert_eq!(candidates.len(),8);assert!(scores.iter().all(|&v|v!=0));
                         assert_eq!(worst,if reverse{vec![2,4]}else{vec![4,2]});}
                     else if order{assert_eq!(scores[0]!=0,reverse);assert_eq!(scores[1]!=0,!reverse);}
                     else if generated{assert_eq!(scores[0],0);assert_eq!(scores[1]!=0,target_j!=32);}
@@ -258,7 +264,10 @@
                         for &j in &candidates{if reps.contains(&j){*buckets.entry(b39_rule_value(b39_ordinal_rule(j),input)).or_default()+=1;}}
                         buckets.values().copied().max().unwrap_or(0)
                     }).collect::<Vec<_>>();
-                    if canonical{
+                    if singleton{
+                        assert_eq!(candidates.iter().filter(|j|reps.contains(j)).count(),1);
+                        assert_eq!(canonical_worst,vec![1,1]);
+                    }else if canonical{
                         assert_eq!(candidates.iter().filter(|j|reps.contains(j)).count(),4);
                         assert_eq!(canonical_worst,if reverse{vec![1,2]}else{vec![2,1]});
                     }
@@ -285,6 +294,7 @@
                     }
                     assert_eq!(w.state.objects.contains_key(B39_QUERY_MENU),!generated);
                     let setup=fees;let mut reads=0;let mut filters=0usize;let mut mask_bytes=vec![];
+                    let required=if skip{3}else{4};
                     let mut scored=0usize;let mut requested=false;let mut saved=false;let mut loaded=false;
                     let mut trials=0usize;let mut execs=0usize;let mut wrong=0usize;let mut response_a=0u64;
                     while w.state.step<256{
@@ -296,7 +306,7 @@
                             },
                             Some(Action::Read{key,..}) if key==B39_QUERY_MENU=>{assert!(!generated);assert_eq!(filters,3);assert_eq!(r.payload,menu_bytes);},
                             Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
-                                assert!(filters<4);if filters==3{assert!(requested);}
+                                assert!(filters<required);if filters==3{assert!(requested);}
                                 let e=&examples[filters];assert_eq!(serde_json::from_slice::<TransformExample>(&input).unwrap(),*e);
                                 let mut mask=vec![0u8;7];
                                 for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{mask[j/8]|=1<<(j%8);}}
@@ -304,12 +314,12 @@
                                 if filters<3{mask_bytes.extend(mask);}filters+=1;
                             },
                             Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{
-                                assert!(active&&!requested&&filters==3&&scored<2);
+                                assert!(!skip&&active&&!requested&&filters==3&&scored<2);
                                 let mut expected=mask_bytes.clone();expected.extend(&menu[scored]);assert_eq!(input,expected);
                                 assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(if canonical{canonical_worst[scored] as u32}else if minimax{worst[scored] as u32}else{scores[scored]}));scored+=1;
                             },
                             Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST=>{
-                                assert!(!requested&&!saved);assert_eq!(scored,if mode==3&&scores[0]!=0{1}else if active{2}else{0});assert_eq!(filters,3);
+                                assert!(!skip&&!requested&&!saved);assert_eq!(scored,if mode==3&&scores[0]!=0{1}else if active{2}else{0});assert_eq!(filters,3);
                                 assert_eq!(bytes,query);assert_eq!(expected_version,None);requested=true;
                                 // Paid, deterministic fixture response. No true label is visible before the request.
                                 let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:revised.clone(),expected_version:Some(0)};
@@ -317,12 +327,12 @@
                                 response_a=r.gas_charged+r.vm_gas_charged;fees+=response_a;
                             },
                             Some(Action::Exec{program_hash,input,..}) if !saved=>{
-                                assert_eq!(program_hash,ih);assert_eq!(filters,4);assert!(trials<4);
+                                assert_eq!(program_hash,ih);assert_eq!(filters,required);assert!(trials<required);
                                 let e=&examples[trials];let mut expected=selected.to_vec();expected.extend(&e.input);assert_eq!(input,expected);
                                 assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(e.output));trials+=1;
                             },
                             Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
-                                assert!(!saved&&requested&&trials==4);assert_eq!(expected_version,None);assert_eq!(bytes,selected);saved=true;
+                                assert!(!saved&&requested==!skip&&trials==required);assert_eq!(expected_version,None);assert_eq!(bytes,selected);saved=true;
                             },
                             Some(Action::Read{key,..}) if key==B39_RULE=>{assert!(saved&&!loaded);assert_eq!(r.payload,selected);loaded=true;},
                             Some(Action::Exec{program_hash,input,..})=>{
@@ -337,11 +347,12 @@
                         assert_eq!(w.state.nodes[&NodeId::A].gas_available,startup-fees);
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
-                    assert_eq!((reads,filters,trials,execs),(2,4,4,24));assert!(requested&&saved&&loaded);
-                    assert_eq!(wrong,if partition{if worst[pick]==4{24}else{0}}else if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
+                    assert_eq!((reads,filters,trials,execs),(if skip{1}else{2},required,required,24));assert_eq!(requested,!skip);assert!(saved&&loaded);
+                    if skip{assert_eq!(scored,0);assert_eq!(response_a,0);assert!(!w.state.objects.contains_key(B39_QUERY_REQUEST));}
+                    assert_eq!(wrong,if singleton{0}else if partition{if worst[pick]==4{24}else{0}}else if order{if scores[pick]==0{24}else{0}}else if (if generated{pick==0}else{query==vec![4]})&&matches!(target_j,8|20|50){24}else{0});
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(24)));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_QUERY canonical={canonical} canonical_worst={canonical_worst:?} minimax={minimax} partition={partition} worst={worst:?} compact={compact} cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
+                    println!("B39_QUERY sufficiency={sufficiency} singleton={singleton} skip={skip} filters={filters} trials={trials} canonical={canonical} canonical_worst={canonical_worst:?} minimax={minimax} partition={partition} worst={worst:?} compact={compact} cost={cost} scored={scored} order={order} generated={generated} mode={mode} active={active} target={target_j} reverse={reverse} root={rh} candidates={candidates:?} scores={scores:?} picked={pick} query={query:?} survivors={survivors:?} wrong={wrong} setup_A={setup} response_A={response_a} total_A={fees} replay=true");
                 }
             }
         }
