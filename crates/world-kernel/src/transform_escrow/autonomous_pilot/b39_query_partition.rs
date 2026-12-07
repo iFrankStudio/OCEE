@@ -201,3 +201,38 @@
             if_false:"failed".into(),false_args:vec![]};
         blocks.push(count);p.validate().expect("B39 release gate");p
     }
+
+    // B39e.3: if neither composition guarantees a singleton class,
+    // evaluate one new input obtained by changing the first observed byte.
+    // Only a strictly better partition replaces the original best choice.
+    fn b39_query_expand_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_release_gate_root(ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let base=||vec![b(70),b(100),b(101),b(102),b(83),u(84)];
+        let args=||vec![70,100,101,102,83,84];
+        let q=blocks.iter_mut().find(|q|q.id=="query_select").unwrap();
+        q.terminator=Terminator::Branch{condition:18,if_true:"expand_gate".into(),true_args:vec![70,100,101,102,80,82],
+            if_false:"expand_gate".into(),false_args:vec![70,100,101,102,81,13]};
+        blocks.push(Block{id:"expand_gate".into(),params:base(),instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::EqU32(84,10))],
+            terminator:Terminator::Branch{condition:11,if_true:"query_request".into(),true_args:vec![70,100,101,102,83],
+                if_false:"expand_score".into(),false_args:args()}});
+        let mut feedback=base();feedback.extend([b(85),b(2)]);
+        blocks.push(Block{id:"expand_score".into(),params:base(),instructions:vec![i(10,Op::ConstU32(0)),
+            i(11,Op::JsonIndex(70,10)),i(12,literal(b"input")),i(13,Op::JsonFieldBytes(11,12)),
+            i(14,Op::ByteAt(13,10)),i(15,Op::ConstU32(1)),i(16,Op::Xor(14,15)),i(85,Op::ReplaceByte(13,10,16)),
+            i(17,Op::Concat4(100,101,102,85)),i(18,literal(dh.as_bytes()))],
+            terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![18,17],next:"expand_checked".into(),
+                next_args:vec![70,100,101,102,83,84,85]}});
+        blocks.push(Block{id:"expand_checked".into(),params:feedback.clone(),instructions:vec![i(10,literal(b"code")),
+            i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+            terminator:Terminator::Branch{condition:13,if_true:"expand_choose".into(),true_args:vec![70,100,101,102,83,84,85,2],
+                if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(Block{id:"expand_choose".into(),params:feedback,instructions:vec![i(10,literal(b"payload")),
+            i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),
+            i(14,Op::Sub(13,84)),i(15,Op::ConstU32(0x80000000)),i(16,Op::And(14,15)),
+            i(17,Op::ConstU32(0)),i(18,Op::EqU32(16,17))],
+            terminator:Terminator::Branch{condition:18,if_true:"query_request".into(),true_args:vec![70,100,101,102,83],
+                if_false:"query_request".into(),false_args:vec![70,100,101,102,85]}});
+        p.validate().expect("B39 bounded query expansion");p
+    }
