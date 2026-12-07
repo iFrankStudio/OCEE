@@ -180,3 +180,24 @@
         }
         p.validate().expect("B39 semantic sufficiency root");p
     }
+
+    // B39e.2: sufficient before querying OR after the fourth exact filter.
+    // If the bounded opportunity is exhausted with several classes live,
+    // do not publish an arbitrary rule; no claim of global unsolvability.
+    fn b39_query_release_gate_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_sufficiency_root(ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let old=blocks.iter_mut().find(|b|b.id=="filter_four_intersect").unwrap();
+        match &mut old.terminator{Terminator::Jump{target,..}=>*target="release_count".into(),_=>unreachable!()}
+        let mut count=blocks.iter().find(|b|b.id=="sufficiency_count").unwrap().clone();
+        count.id="release_count".into();
+        // Count after intersection of third and fourth masks; the other
+        // two masks have not changed.
+        let reg=match &count.terminator{Terminator::Branch{false_args,..}=>*false_args.last().unwrap(),_=>unreachable!()};
+        let id=count.instructions.iter().map(|i|i.id).max().unwrap()+1;
+        count.instructions.push(Instruction{id,op:Op::ConstU32(1)});
+        count.instructions.push(Instruction{id:id+1,op:Op::EqU32(reg,id)});
+        count.terminator=Terminator::Branch{condition:id+1,if_true:"filter_start".into(),true_args:vec![70,100,101,102],
+            if_false:"failed".into(),false_args:vec![]};
+        blocks.push(count);p.validate().expect("B39 release gate");p
+    }
