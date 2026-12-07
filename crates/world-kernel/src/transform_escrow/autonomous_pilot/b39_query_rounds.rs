@@ -234,16 +234,33 @@
         p.validate().expect("B39 bounded residual generator");p
     }
 
-    #[test]
-    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false);}
+    // B39e.7: interleave both byte axes in the same eight-probe budget.
+    // Index k maps to coordinate k & 1 and value floor((k+1)/2).
+    fn b39_query_axis_residual_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_generated_residual_root(ih,fh,dh);
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="round2_generate_score").unwrap();
+        let i=|id,op|Instruction{id,op};
+        q.instructions=vec![
+            i(10,literal(&[0u8,0])),i(11,Op::ConstU32(1)),i(12,Op::And(112,11)),
+            i(13,Op::Add(112,11)),i(14,Op::ConstU32(2)),i(15,Op::Div(13,14)),
+            i(83,Op::ReplaceByte(10,12,15)),i(17,Op::Concat4(100,101,102,83)),
+            i(18,literal(dh.as_bytes()))];
+        p.validate().expect("B39 interleaved-axis residual generator");p
+    }
 
     #[test]
-    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false);}
+    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false);}
 
     #[test]
-    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true);}
+    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false);}
 
-    fn b39_query_round_matrix(recovery:bool,generated:bool){
+    #[test]
+    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false);}
+
+    #[test]
+    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true);}
+
+    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
@@ -256,11 +273,27 @@
             for &j in candidates{if reps.contains(&j){*bins.entry(b39_rule_value(b39_ordinal_rule(j),input)).or_default()+=1;}}
             bins.values().copied().max().unwrap_or(0)
         };
+        if axes{
+            let single=(0..8u8).map(|k|vec![0,k]).collect::<Vec<_>>();
+            let dual=(0..8u8).map(|k|if k%2==0{vec![k/2,0]}else{vec![0,(k+1)/2]}).collect::<Vec<_>>();
+            let mut pairs=0;let mut blind_single=0;let mut blind_dual=0;
+            for (index,&a) in reps.iter().enumerate(){
+                for &b in &reps[index+1..]{
+                    let distinct=|q:&[u8]|b39_rule_value(b39_ordinal_rule(a),q)!=b39_rule_value(b39_ordinal_rule(b),q);
+                    pairs+=1;
+                    if !single.iter().any(|q|distinct(q)){blind_single+=1;}
+                    if !dual.iter().any(|q|distinct(q)){blind_dual+=1;}
+                }
+            }
+            assert_eq!((pairs,blind_single,blind_dual),(406,23,0));
+            println!("B39_AXIS_COVERAGE pairs={pairs} blind_single={blind_single} blind_dual={blind_dual}");
+        }
         for two in [false,true]{
             let two_round=two||recovery;
             let fallback=generated||(recovery&&two);
-            let search=generated&&two;
-            let root=if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
+            let search=generated&&(two||axes);
+            let dual=axes&&two;
+            let root=if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
             let rh=root.content_hash().unwrap();
             let cases=if generated{vec![(2,true,1u8),(47,true,1),(1,true,2),(10,true,2),(2,true,3),(11,true,3)]}
                 else{vec![(2,false,0u8),(11,false,0),(20,false,0),(29,false,0),(38,false,0),(47,false,0),(2,true,0),(50,true,0)]};
@@ -301,12 +334,13 @@
                     let mut found=None;
                     if need_search{
                         for k in 0..8u8{
-                            let q=vec![0,k];let worst=bucket(&residual,&q);
+                            let q=if dual{if k%2==0{vec![k/2,0]}else{vec![0,(k+1)/2]}}else{vec![0,k]};
+                            let worst=bucket(&residual,&q);
                             generated_probes.push(q.clone());
                             if worst==1{found=Some(q);break;}
                         }
-                        assert_eq!(generated_probes.len(),match kind{1=>1,2=>3,3=>8,_=>unreachable!()});
-                        assert_eq!(found.is_some(),kind!=3);
+                        assert_eq!(generated_probes.len(),match (dual,kind){(_,1)=>1,(false,2)=>3,(false,3)=>8,(true,2)=>4,(true,3)=>5,_=>unreachable!()});
+                        assert_eq!(found.is_some(),dual||kind!=3);
                     }
                     let mut score_inputs=probes.to_vec();
                     if two_round{score_inputs.push(alt.clone());}
@@ -385,7 +419,7 @@
                     assert_eq!(w.state.objects.contains_key(B39_QUERY_REQUEST_2),produce);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if produce{24}else{u32::MAX})));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_ROUNDS generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    println!("B39_ROUNDS axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
                 }
             }
         }
