@@ -1,4 +1,4 @@
-name: S29 B39e4 Sequential Evidence
+name: S29 B39e4.1 Shared Verification
 on:
   push:
     branches: [main]
