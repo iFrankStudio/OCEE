@@ -193,13 +193,57 @@
         p.validate().expect("B39 residual query expansion root");p
     }
 
-    #[test]
-    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false);}
+
+    // B39e.6: generate a bounded family of probes inside the active VM,
+    // after the previous two second-round transformations fail.
+    fn b39_query_generated_residual_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_residual_expand_root(ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let base=||vec![b(70),b(100),b(101),b(102)];
+        let args=||vec![70,100,101,102];
+        let ctx=||vec![b(70),b(100),b(101),b(102),u(112)];
+        let ca=||vec![70,100,101,102,112];
+        let q=blocks.iter_mut().find(|q|q.id=="round2_fallback_decide").unwrap();
+        match &mut q.terminator{Terminator::Branch{if_false,false_args,..}=>{
+            *if_false="round2_generate_start".into();*false_args=args();
+        },_=>unreachable!()}
+        blocks.push(Block{id:"round2_generate_start".into(),params:base(),instructions:vec![i(112,Op::ConstU32(0))],
+            terminator:Terminator::Jump{target:"round2_generate_header".into(),args:ca()}});
+        blocks.push(Block{id:"round2_generate_header".into(),params:ctx(),instructions:vec![],
+            terminator:Terminator::RepeatBounded{limit:8,body:"round2_generate_score".into(),body_args:ca(),
+                done:"failed".into(),done_args:vec![]}});
+        blocks.push(Block{id:"round2_generate_score".into(),params:ctx(),instructions:vec![
+            i(10,literal(&[0u8,0])),i(11,Op::ConstU32(1)),i(83,Op::ReplaceByte(10,11,112)),
+            i(17,Op::Concat4(100,101,102,83)),i(18,literal(dh.as_bytes()))],
+            terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![18,17],next:"round2_generate_ok".into(),
+                next_args:vec![70,100,101,102,112,83]}});
+        let mut fb=ctx();fb.extend([b(83),b(2)]);
+        blocks.push(Block{id:"round2_generate_ok".into(),params:fb.clone(),instructions:vec![
+            i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+            terminator:Terminator::Branch{condition:13,if_true:"round2_generate_decide".into(),
+                true_args:vec![70,100,101,102,112,83,2],if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(Block{id:"round2_generate_decide".into(),params:fb,instructions:vec![
+            i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
+            i(13,Op::JsonFieldU32(11,12)),i(14,Op::ConstU32(1)),i(15,Op::EqU32(13,14))],
+            terminator:Terminator::Branch{condition:15,if_true:"r2_query_request".into(),
+                true_args:vec![70,100,101,102,83],if_false:"round2_generate_advance".into(),false_args:ca()}});
+        blocks.push(Block{id:"round2_generate_advance".into(),params:ctx(),instructions:vec![
+            i(10,Op::ConstU32(1)),i(11,Op::Add(112,10))],
+            terminator:Terminator::Jump{target:"round2_generate_header".into(),args:vec![70,100,101,102,11]}});
+        p.validate().expect("B39 bounded residual generator");p
+    }
 
     #[test]
-    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true);}
+    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false);}
 
-    fn b39_query_round_matrix(recovery:bool){
+    #[test]
+    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false);}
+
+    #[test]
+    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true);}
+
+    fn b39_query_round_matrix(recovery:bool,generated:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
@@ -214,13 +258,21 @@
         };
         for two in [false,true]{
             let two_round=two||recovery;
-            let fallback=recovery&&two;
-            let root=if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
+            let fallback=generated||(recovery&&two);
+            let search=generated&&two;
+            let root=if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
             let rh=root.content_hash().unwrap();
-            for (target_j,hard) in [(2,false),(11,false),(20,false),(29,false),(38,false),(47,false),(2,true),(50,true)]{
+            let cases=if generated{vec![(2,true,1u8),(47,true,1),(1,true,2),(10,true,2),(2,true,3),(11,true,3)]}
+                else{vec![(2,false,0u8),(11,false,0),(20,false,0),(29,false,0),(38,false,0),(47,false,0),(2,true,0),(50,true,0)]};
+            for (target_j,hard,kind) in cases{
                 for reverse in [false,true]{
                     let target=b39_ordinal_rule(target_j);
-                    let mut inputs=if hard{vec![vec![1],vec![0],vec![0,0]]}else{vec![vec![0],vec![2],vec![4]]};
+                    let mut inputs=match kind{
+                        1=>vec![vec![3,0],vec![1],vec![3]],
+                        2=>vec![vec![0,0],vec![0],vec![1,0]],
+                        3=>vec![vec![0,0],vec![0],vec![2]],
+                        _=>if hard{vec![vec![1],vec![0],vec![0,0]]}else{vec![vec![0],vec![2],vec![4]]}
+                    };
                     if reverse{inputs.swap(1,2);}
                     let mut examples=inputs.iter().map(|input|TransformExample{input:input.clone(),output:b39_rule_value(target,input)}).collect::<Vec<_>>();
                     let candidates=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
@@ -228,23 +280,44 @@
                     let q1=[inputs[0].clone(),inputs[2].clone()].concat();
                     let mut alt=inputs[0].clone();alt[0]^=1;
                     let probes=[q0.clone(),q1,alt.clone()];
-                    assert_eq!(probes.iter().map(|q|bucket(&candidates,q)).collect::<Vec<_>>(),vec![2,2,2]);
+                    let first_scores=probes.iter().map(|q|bucket(&candidates,q)).collect::<Vec<_>>();
+                    if !generated{assert_eq!(first_scores,vec![2,2,2]);}
+                    let pick=(0..3).min_by_key(|&k|(first_scores[k],k)).unwrap();
+                    assert_eq!(first_scores[pick],2);
+                    let first_query=probes[pick].clone();
                     let initial=serde_json::to_vec(&examples).unwrap();
-                    examples.push(TransformExample{input:q0.clone(),output:b39_rule_value(target,&q0)});
+                    examples.push(TransformExample{input:first_query.clone(),output:b39_rule_value(target,&first_query)});
                     let fourth=serde_json::to_vec(&examples).unwrap();
-                    let residual=candidates.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&q0)==examples[3].output).collect::<Vec<_>>();
+                    let residual=candidates.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&first_query)==examples[3].output).collect::<Vec<_>>();
                     assert_eq!(residual.iter().filter(|j|reps.contains(j)).count(),2);
-                    assert_eq!(candidates.iter().filter(|j|reps.contains(j)).count(),if hard{2}else{4});
+                    assert_eq!(candidates.iter().filter(|j|reps.contains(j)).count(),if hard&&!generated{2}else{4});
                     let second_bucket=bucket(&residual,&alt);assert_eq!(second_bucket,if hard{2}else{1});
-                    let mut tail_probe=q0.clone();*tail_probe.last_mut().unwrap()^=1;
+                    let mut tail_probe=first_query.clone();*tail_probe.last_mut().unwrap()^=1;
                     let tail_bucket=bucket(&residual,&tail_probe);
-                    if hard{assert_eq!(tail_bucket,1);}
-                    let second_query=if fallback&&hard{tail_probe.clone()}else{alt.clone()};
+                    if hard{assert_eq!(tail_bucket,if generated{2}else{1});}
+                    let need_tail=fallback&&second_bucket!=1;
+                    let need_search=search&&need_tail&&tail_bucket!=1;
+                    let mut generated_probes=Vec::new();
+                    let mut found=None;
+                    if need_search{
+                        for k in 0..8u8{
+                            let q=vec![0,k];let worst=bucket(&residual,&q);
+                            generated_probes.push(q.clone());
+                            if worst==1{found=Some(q);break;}
+                        }
+                        assert_eq!(generated_probes.len(),match kind{1=>1,2=>3,3=>8,_=>unreachable!()});
+                        assert_eq!(found.is_some(),kind!=3);
+                    }
+                    let mut score_inputs=probes.to_vec();
+                    if two_round{score_inputs.push(alt.clone());}
+                    if need_tail{score_inputs.push(tail_probe.clone());}
+                    score_inputs.extend(generated_probes);
+                    let second_query=found.clone().unwrap_or_else(||if need_tail&&tail_bucket==1{tail_probe.clone()}else{alt.clone()});
                     examples.push(TransformExample{input:second_query.clone(),output:b39_rule_value(target,&second_query)});
                     let fifth=serde_json::to_vec(&examples).unwrap();
                     let final_set=residual.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&second_query)==examples[4].output).collect::<Vec<_>>();
                     let selected=b39_ordinal_rule(final_set[0]);
-                    let produce=two_round&&(!hard||fallback);
+                    let produce=two_round&&(second_bucket==1||(need_tail&&tail_bucket==1)||found.is_some());
                     if produce{assert_eq!(final_set.iter().filter(|j|reps.contains(j)).count(),1);}
                     let startup=30000u64;let mut fees=0u64;let mut response=0u64;
                     let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
@@ -270,19 +343,19 @@
                                 assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(mask(e)));filters+=1;
                             },
                             Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{
-                                assert!(scored<if fallback&&hard{5}else if two_round{4}else{3});
+                                assert!(scored<score_inputs.len());
                                 let mut expected=mask(&examples[0]);expected.extend(mask(&examples[1]));
                                 let mut third=mask(&examples[2]);
                                 if scored>=3{assert_eq!(filters,4);assert_eq!(requests,1);for (a,b) in third.iter_mut().zip(mask(&examples[3])){*a&=b;}}
                                 else{assert_eq!(filters,3);assert_eq!(requests,0);}
-                                expected.extend(third);expected.extend(if scored==4{&tail_probe}else if scored==3{&alt}else{&probes[scored]});
+                                expected.extend(third);expected.extend(&score_inputs[scored]);
                                 assert_eq!(input,expected);
-                                assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(if scored==4{tail_bucket}else if scored==3{second_bucket}else{2}));scored+=1;
+                                assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::U32(bucket(if scored>=3{&residual}else{&candidates},&score_inputs[scored])));scored+=1;
                             },
                             Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST||key==B39_QUERY_REQUEST_2=>{
                                 assert_eq!(expected_version,None);
-                                if requests==0{assert_eq!(key,B39_QUERY_REQUEST);assert_eq!(bytes,q0);assert_eq!(scored,3);assert_eq!(filters,3);}
-                                else{assert!(produce&&requests==1);assert_eq!(key,B39_QUERY_REQUEST_2);assert_eq!(bytes,second_query);assert_eq!(scored,if fallback&&hard{5}else{4});assert_eq!(filters,4);}
+                                if requests==0{assert_eq!(key,B39_QUERY_REQUEST);assert_eq!(bytes,first_query);assert_eq!(scored,3);assert_eq!(filters,3);}
+                                else{assert!(produce&&requests==1);assert_eq!(key,B39_QUERY_REQUEST_2);assert_eq!(bytes,second_query);assert_eq!(scored,score_inputs.len());assert_eq!(filters,4);}
                                 let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:if requests==0{fourth.clone()}else{fifth.clone()},expected_version:Some(requests as u64)};
                                 let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
                                 let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response+=cost;requests+=1;
@@ -308,11 +381,11 @@
                         if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
                     }
                     assert_eq!((reads,filters,requests,trials,execs),if produce{(3,5,2,5,24)}else{(2,4,1,0,0)});
-                    assert_eq!(scored,if fallback&&hard{5}else if two_round{4}else{3});assert_eq!((saved,loaded,w.state.objects.contains_key(B39_RULE)),(produce,produce,produce));
+                    assert_eq!(scored,score_inputs.len());assert_eq!((saved,loaded,w.state.objects.contains_key(B39_RULE)),(produce,produce,produce));
                     assert_eq!(w.state.objects.contains_key(B39_QUERY_REQUEST_2),produce);
                     assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if produce{24}else{u32::MAX})));
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                    println!("B39_ROUNDS recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    println!("B39_ROUNDS generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
                 }
             }
         }
