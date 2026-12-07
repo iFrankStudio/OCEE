@@ -1,4 +1,4 @@
-name: S29 B39e6 Bounded Probe Generation
+name: S29 B39e7 Equal Budget Axis Generation
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_b39_query_axis_residual_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_generated_residual_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_b39_query_residual_expand_native -- --show-output
