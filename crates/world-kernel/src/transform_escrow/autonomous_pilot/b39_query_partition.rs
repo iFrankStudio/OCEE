@@ -126,3 +126,57 @@
             i(23,Op::ConstU32(0)),i(24,Op::EqU32(22,23))];
         p.validate().expect("B39 canonical partition counter");p
     }
+
+    // B39e.1: decide sufficiency by exact live representative count,
+    // not by how many syntactic descriptors happen to survive.
+    fn b39_query_sufficiency_root(ih:&str,fh:&str,dh:&str)->Program{
+        let mut p=b39_query_minimax_root(ih,fh,dh);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};
+        let u=|id|Param{id,ty:Type::U32};
+        let base=||vec![b(70),b(100),b(101),b(102)];
+        let args=||vec![70,100,101,102];
+        let old=blocks.iter_mut().find(|b|b.id=="filter_nonempty_2").unwrap();
+        match &mut old.terminator{Terminator::Branch{if_false,..}=>*if_false="sufficiency_count".into(),_=>unreachable!()}
+        let mut ins=vec![i(1,Op::ConstU32(0))];let mut next=200u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let live=(0..7u32).map(|k|{
+            let k=emit(Op::ConstU32(k));let a=emit(Op::ByteAt(100,k));
+            let b=emit(Op::ByteAt(101,k));let c=emit(Op::ByteAt(102,k));
+            let ab=emit(Op::And(a,b));emit(Op::And(ab,c))
+        }).collect::<Vec<_>>();
+        let bits=(0..8).map(|k|emit(Op::ConstU32(1u32<<k))).collect::<Vec<_>>();
+        let mut count=1;
+        for j in b39_canonical_ordinals(){
+            let flag=emit(Op::And(live[j/8],bits[j%8]));
+            let flag=emit(Op::Div(flag,bits[j%8]));count=emit(Op::Add(count,flag));
+        }
+        let empty=emit(Op::EqU32(count,1));let mut with_count=args();with_count.push(count);
+        blocks.push(Block{id:"sufficiency_count".into(),params:base(),instructions:ins,
+            terminator:Terminator::Branch{condition:empty,if_true:"failed".into(),true_args:vec![],
+                if_false:"sufficiency_check".into(),false_args:with_count}});
+        let mut params=base();params.push(u(10));
+        blocks.push(Block{id:"sufficiency_check".into(),params,instructions:vec![i(11,Op::ConstU32(1)),i(12,Op::EqU32(10,11))],
+            terminator:Terminator::Branch{condition:12,if_true:"s_filter_start".into(),true_args:args(),
+                if_false:"query_menu".into(),false_args:args()}});
+        // Separate bounded scan and three-label verification path so that
+        // no skipped fourth label is read or fabricated. Shared save/reuse.
+        let three=b39_packed_mask_root(false,ih,fh);
+        let names=["filter_start","filter_header","filter_try","filter_next","filter_bit_start","filter_bit_header",
+            "filter_bit_try","filter_bit_next","learn_candidate","learn_sample_0","learn_check_0","learn_compare_0",
+            "learn_sample_1","learn_check_1","learn_compare_1","learn_sample_2","learn_check_2","learn_compare_2"];
+        let rename=|name:&mut String|{if names.contains(&name.as_str()){*name=format!("s_{name}");}};
+        for name in names{
+            let mut q=three.functions[0].blocks.iter().find(|b|b.id==name).unwrap().clone();
+            rename(&mut q.id);
+            match &mut q.terminator{
+                Terminator::Jump{target,..}=>rename(target),
+                Terminator::Branch{if_true,if_false,..}=>{rename(if_true);rename(if_false);},
+                Terminator::RepeatBounded{body,done,..}=>{rename(body);rename(done);},
+                Terminator::Yield{next,..}=>rename(next),
+                _=>unreachable!("unexpected sufficiency block")
+            }
+            blocks.push(q);
+        }
+        p.validate().expect("B39 semantic sufficiency root");p
+    }
