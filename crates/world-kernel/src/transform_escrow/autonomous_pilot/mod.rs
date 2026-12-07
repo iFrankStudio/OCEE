@@ -54,3 +54,5 @@ include!("b39_factored_learning.rs");
 include!("b39_persistent_revision.rs");
 
 include!("b39_query_choice.rs");
+
+include!("b39_query_partition.rs");
