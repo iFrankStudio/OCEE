@@ -295,6 +295,28 @@
             i(13,Op::Add(21,11)),i(14,Op::ConstU32(2)),i(15,Op::Div(13,14)),
             i(83,Op::ReplaceByte(10,12,15)),i(17,Op::Concat4(100,101,102,83)),
             i(18,literal(dh.as_bytes()))];
+        // Canonical JSON repeats block identifiers in every control-flow
+        // edge. Compact only the labels; preserve block order, operations,
+        // arguments, loop limits and world calls. No VM limit changes.
+        let before=p.canonical_bytes().len();
+        let blocks=&mut p.functions[0].blocks;
+        let names=blocks.iter().enumerate().map(|(n,q)|(q.id.clone(),format!("b{n}")))
+            .collect::<std::collections::BTreeMap<_,_>>();
+        let rename=|name:&mut String|{*name=names.get(name).expect("existing control-flow target").clone();};
+        for q in blocks{
+            rename(&mut q.id);
+            match &mut q.terminator{
+                Terminator::Jump{target,..}=>rename(target),
+                Terminator::Branch{if_true,if_false,..}=>{rename(if_true);rename(if_false);},
+                Terminator::RepeatBounded{body,done,..}=>{rename(body);rename(done);},
+                Terminator::Yield{next,..}=>rename(next),
+                Terminator::Return{..}=>{},
+                _=>unreachable!("unexpected root terminator")
+            }
+        }
+        let after=p.canonical_bytes().len();
+        println!("B39_HISTORY_COMPACT bytes_before={before} bytes_after={after} blocks={}",p.functions[0].blocks.len());
+        assert!(after<before);
         p.validate().expect("B39 history-conditioned residual generator");p
     }
 
