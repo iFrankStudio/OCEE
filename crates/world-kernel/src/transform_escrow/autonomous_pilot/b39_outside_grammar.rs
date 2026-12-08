@@ -8,7 +8,7 @@
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
         let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
-        let ctx=||vec![b(70),u(71),b(80)];
+        let ctx=||vec![b(70),b(80)];
         let guard=|condition,target:&str,args|Terminator::Branch{condition,if_true:target.into(),true_args:args,
             if_false:"failed".into(),false_args:vec![]};
         for name in ["sufficiency_check","release_count"]{
@@ -22,50 +22,70 @@
         if challenge{
             let q=blocks.iter_mut().find(|q|q.id=="round_verify_advance").unwrap();
             match &mut q.terminator{
-                Terminator::Branch{if_true,..}=>{assert_eq!(if_true,"learn_save");*if_true="challenge_prepare".into();},
+                Terminator::Branch{if_true,true_args,..}=>{assert_eq!(if_true,"learn_save");assert_eq!(true_args.as_slice(),&[70,71,80]);*if_true="challenge_prepare".into();*true_args=vec![70,80];},
                 _=>unreachable!()
             }
-            let mut query=ctx();query.push(b(83));
+            let query=vec![b(80),b(83)];
             let mut feedback=query.clone();feedback.push(b(2));
-            let mut trial=ctx();trial.extend([u(81),b(2)]);
+            let trial=vec![b(80),u(81),b(2)];
             blocks.extend([
                 Block{id:"challenge_prepare".into(),params:ctx(),instructions:vec![
                     i(10,Op::ConstU32(4)),i(11,Op::JsonIndex(70,10)),i(12,literal(b"input")),
                     i(83,Op::JsonFieldBytes(11,12)),i(13,Op::Len(83)),i(14,Op::ConstU32(2)),
-                    i(15,Op::EqU32(13,14))],terminator:guard(15,"challenge_request",vec![70,71,80,83])},
+                    i(15,Op::EqU32(13,14))],terminator:guard(15,"challenge_request",vec![80,83])},
                 Block{id:"challenge_request".into(),params:query.clone(),instructions:vec![
                     i(10,Op::ConstU32(0)),i(11,Op::ConstU32(1)),i(12,Op::ByteAt(83,10)),
                     i(13,Op::ByteAt(83,11)),i(14,Op::PackByte(13)),i(15,Op::PackByte(12)),
                     i(84,Op::Concat(14,15)),i(16,literal(B39_CHALLENGE.as_bytes())),i(17,Op::ConstU32(u32::MAX))],
                     terminator:Terminator::Yield{call:WorldCall::Write,args:vec![16,84,17],
-                        next:"challenge_written".into(),next_args:vec![70,71,80,84]}},
+                        next:"challenge_written".into(),next_args:vec![80,84]}},
                 Block{id:"challenge_written".into(),params:feedback.clone(),instructions:vec![
                     i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
-                    terminator:guard(13,"challenge_read",vec![70,71,80,83])},
+                    terminator:guard(13,"challenge_read",vec![80,83])},
                 Block{id:"challenge_read".into(),params:query.clone(),instructions:vec![i(10,literal(B39_EXAMPLES.as_bytes()))],
                     terminator:Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],
-                        next:"challenge_label_status".into(),next_args:vec![70,71,80,83]}},
+                        next:"challenge_label_status".into(),next_args:vec![80,83]}},
                 Block{id:"challenge_label_status".into(),params:feedback.clone(),instructions:vec![
                     i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
-                    terminator:guard(12,"challenge_label",vec![70,71,80,83,2])},
+                    terminator:guard(12,"challenge_label",vec![80,83,2])},
                 Block{id:"challenge_label".into(),params:feedback,instructions:vec![
                     i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
                     i(84,Op::Slice(2,11,12)),i(13,Op::ConstU32(5)),i(14,Op::JsonIndex(84,13)),
                     i(15,literal(b"input")),i(16,Op::JsonFieldBytes(14,15)),
                     i(17,Op::EqBytes(16,83)),i(18,literal(b"output")),i(81,Op::JsonFieldU32(14,18))],
-                    terminator:guard(17,"challenge_trial",vec![70,71,80,83,81])},
+                    terminator:guard(17,"challenge_trial",vec![80,83,81])},
                 Block{id:"challenge_trial".into(),params:{let mut p=query;p.push(u(81));p},
                     instructions:vec![i(82,Op::Concat(80,83)),i(60,literal(ih.as_bytes()))],
                     terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![60,82],
-                        next:"challenge_ok".into(),next_args:vec![70,71,80,81]}},
+                        next:"challenge_ok".into(),next_args:vec![80,81]}},
                 Block{id:"challenge_ok".into(),params:trial.clone(),instructions:vec![
                     i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
-                    terminator:guard(13,"challenge_compare",vec![70,71,80,81,2])},
+                    terminator:guard(13,"challenge_compare",vec![80,81,2])},
                 Block{id:"challenge_compare".into(),params:trial,instructions:vec![
                     i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),
                     i(13,Op::JsonFieldU32(11,12)),i(14,Op::EqU32(13,81))],
-                    terminator:guard(14,"learn_save",vec![70,71,80])}
+                    terminator:guard(14,"learn_save",vec![80])}
             ]);
+        }
+        // B39f.1.1: the saved rule needs only the descriptor, not the
+        // old sample bytes or ordinal. Keep validation and world calls.
+        let save=blocks.iter_mut().find(|q|q.id=="learn_save").unwrap();
+        assert_eq!(save.params.iter().map(|p|p.id).collect::<Vec<_>>(),vec![70,71,80]);
+        save.params.retain(|p|p.id==80);
+        let shrink=|target:&str,args:&mut Vec<u32>|{
+            if target=="learn_save"{
+                if args.len()==3{let descriptor=args[2];*args=vec![descriptor];}
+                else{assert_eq!(args.len(),1);}
+            }
+        };
+        for q in blocks.iter_mut(){
+            match &mut q.terminator{
+                Terminator::Jump{target,args}=>shrink(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{shrink(if_true,true_args);shrink(if_false,false_args);},
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}=>{shrink(body,body_args);shrink(done,done_args);},
+                Terminator::Yield{next,next_args,..}=>shrink(next,next_args),
+                Terminator::Return{..}=>{},_=>unreachable!()
+            }
         }
         let names=blocks.iter().enumerate().map(|(n,q)|(q.id.clone(),format!("{}{}",(b'a'+(n/26) as u8) as char,(b'a'+(n%26) as u8) as char)))
             .collect::<std::collections::BTreeMap<_,_>>();
