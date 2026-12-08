@@ -1,4 +1,4 @@
-name: S29 B39f1 Outside Grammar Falsification
+name: S29 B39f1.1 Compact Outside Grammar Falsification
 on:
   push:
     branches: [main]
