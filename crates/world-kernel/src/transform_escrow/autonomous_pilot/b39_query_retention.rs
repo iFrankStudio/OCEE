@@ -1,7 +1,7 @@
 
     // B39e.9b: same actor, same world, same root hash across paid task
     // boundaries. The host supplies only labels and explicit CAS metadata.
-    fn b39_query_retention_root(retain:bool,contextual:bool,ih:&str,fh:&str,dh:&str)->Program{
+    fn b39_query_retention_root(retain:bool,contextual:bool,evidence:bool,ih:&str,fh:&str,dh:&str)->Program{
         let mut p=b39_query_static_order_root(ih,fh,dh);
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
@@ -39,7 +39,10 @@
                 next:"ret_choice".into(),next_args:args()};
             let mut reply=base();reply.push(b(2));
             blocks.extend([cold,warm,Block{id:"ret_choice".into(),params:reply,
-                instructions:if contextual{vec![
+                instructions:if evidence{vec![
+                    i(12,Op::ConstU32(3)),i(13,Op::JsonIndex(70,12)),i(16,literal(&[0u8])),
+                    i(17,Op::Concat(16,13)),i(18,literal(&[0u8,1])),i(10,Op::Concat(17,18)),i(11,Op::EqBytes(2,10))]
+                }else if contextual{vec![
                     i(12,Op::ConstU32(3)),i(13,Op::JsonIndex(70,12)),i(14,literal(b"input")),
                     i(15,Op::JsonFieldBytes(13,14)),i(16,literal(&[0u8])),i(17,Op::Concat(16,15)),
                     i(18,literal(&[0u8,1])),i(10,Op::Concat(17,18)),i(11,Op::EqBytes(2,10))]
@@ -77,12 +80,14 @@
                     terminator:Terminator::Branch{condition:13,if_true:"learn_save".into(),true_args:vec![70,71,80],
                         if_false:"failed".into(),false_args:vec![]}}
             ]);
-            if contextual{
+            if contextual||evidence{
                 let q=blocks.iter_mut().find(|q|q.id=="ret_save").unwrap();
-                q.instructions.extend([
+                if evidence{q.instructions.extend([
+                    i(21,Op::ConstU32(3)),i(22,Op::JsonIndex(70,21)),i(25,Op::Concat(22,13))
+                ]);}else{q.instructions.extend([
                     i(21,Op::ConstU32(3)),i(22,Op::JsonIndex(70,21)),
                     i(23,Op::JsonFieldBytes(22,12)),i(25,Op::Concat(23,13))
-                ]);
+                ]);}
                 match &mut q.terminator{
                     Terminator::Yield{args,..}=>{assert_eq!(*args,vec![20,13,17]);args[1]=25;},
                     _=>unreachable!()
@@ -104,17 +109,20 @@
                 _=>unreachable!()
             }
         }
-        println!("B39_RETENTION_SIZE retain={retain} contextual={contextual} bytes={} blocks={}",p.canonical_bytes().len(),p.functions[0].blocks.len());
+        println!("B39_RETENTION_SIZE retain={retain} contextual={contextual} evidence={evidence} bytes={} blocks={}",p.canonical_bytes().len(),p.functions[0].blocks.len());
         p.validate().expect("B39 retention root");p
     }
 
     #[test]
-    fn s29_b39_query_retention_native(){b39_retention_matrix(false);}
+    fn s29_b39_query_retention_native(){b39_retention_matrix(false,false);}
 
     #[test]
-    fn s29_b39_query_contextual_retention_native(){b39_retention_matrix(true);}
+    fn s29_b39_query_contextual_retention_native(){b39_retention_matrix(true,false);}
 
-    fn b39_retention_matrix(context_study:bool){
+    #[test]
+    fn s29_b39_query_evidence_retention_native(){b39_retention_matrix(true,true);}
+
+    fn b39_retention_matrix(context_study:bool,evidence_study:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
@@ -127,13 +135,13 @@
             for &j in c{if reps.contains(&j){*bins.entry(b39_rule_value(b39_ordinal_rule(j),q)).or_default()+=1;}}
             bins.values().copied().max().unwrap_or(0)
         };
-        let modes=if context_study{3}else{2};
+        let modes=if evidence_study{4}else if context_study{3}else{2};
         for mode in 0..modes{
-            let retain=mode!=0;let contextual=mode==2;
-            let root=b39_query_retention_root(retain,contextual,&ih,&fh,&dh);
+            let retain=mode!=0;let contextual=mode==2;let evidence=mode==3;
+            let root=b39_query_retention_root(retain,contextual,evidence,&ih,&fh,&dh);
             let rh=root.content_hash().unwrap();
-            for scenario in 0..if context_study{3}else{2}{
-                let shift=scenario==1;let alias=scenario==2;
+            for scenario in 0..if evidence_study{4}else if context_study{3}else{2}{
+                let shift=scenario==1;let alias=scenario==2;let recurrence=scenario==3;
                 let startup=30000u64;
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:startup,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -151,7 +159,7 @@
                     let (target_j,inputs)=if alias{(if episode==0{1}else{20},vec![vec![0,2],vec![4,2],vec![5,2]])}
                         else if episode==0{(19,vec![vec![4],vec![0],vec![0,0]])}
                         else if shift{(38,vec![vec![0,0],vec![2],vec![0]])}
-                        else{(28,vec![vec![4],vec![0,0],vec![0]])};
+                        else{(if recurrence{20}else{28},vec![vec![4],vec![0,0],vec![0]])};
                     let target=b39_ordinal_rule(target_j);
                     let prior=episode.checked_sub(1);
                     let encode=|examples:&[TransformExample]|{
@@ -174,8 +182,9 @@
                     assert_eq!(residual.iter().filter(|j|reps.contains(j)).count(),2);
                     let mut tail=q1.clone();*tail.last_mut().unwrap()^=1;
                     assert_eq!((bucket(&residual,&alt),bucket(&residual,&tail)),(2,2));
-                    let expected_history=[q1.clone(),vec![0,1]].concat();
-                    let warm=retain&&if contextual{previous==expected_history}else{previous==vec![0,1]};
+                    let evidence_key=serde_json::to_vec(&serde_json::to_value(&examples[3]).unwrap()).unwrap();
+                    let expected_history=[if evidence{evidence_key.clone()}else{q1.clone()},vec![0,1]].concat();
+                    let warm=retain&&if contextual||evidence{previous==expected_history}else{previous==vec![0,1]};
                     let order=if warm{[1,6,2,0,4,3,7,5]}else{[6,1,0,2,3,4,5,7]};
                     let mut scores=probes.to_vec();scores.extend([alt,tail]);
                     let mut q2=None;
@@ -185,9 +194,10 @@
                         if bucket(&residual,&q)==1{q2=Some(q);break;}
                     }
                     let q2=q2.expect("distinguishing input");
-                    assert_eq!(scores.len()-5,if episode==0{2}else if alias{if retain{2}else{1}}
-                        else if shift{if retain&&!contextual{2}else{1}}else if retain{1}else{2});
-                    let stored=if contextual{[q1.clone(),q2.clone()].concat()}else{q2.clone()};
+                    assert_eq!(scores.len()-5,if episode==0{2}else if alias{if retain&&!evidence{2}else{1}}
+                        else if shift{if retain&&!contextual&&!evidence{2}else{1}}
+                        else if retain&&(!evidence||recurrence){1}else{2});
+                    let stored=if evidence{[evidence_key.clone(),q2.clone()].concat()}else if contextual{[q1.clone(),q2.clone()].concat()}else{q2.clone()};
                     examples.push(TransformExample{input:q2.clone(),output:b39_rule_value(target,&q2)});
                     let fifth=encode(&examples);
                     let final_set=residual.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&q2)==examples[4].output).collect::<Vec<_>>();
@@ -276,7 +286,7 @@
                     assert_eq!(w.state.objects[B39_PROBE_HISTORY].bytes,previous);
                     assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                     total+=fees;
-                    println!("B39_RETENTION retain={retain} contextual={contextual} scenario={scenario} shift={shift} alias={alias} episode={episode} target={target_j} warm={warm} root={rh} history_version={} query={q2:?} generated={} execs={execs} setup_A={setup} response_A={response} memory_A={memory_a} total_A={fees} cumulative_A={total} replay=true",w.state.objects[B39_PROBE_HISTORY].version,scored-5);
+                    println!("B39_RETENTION retain={retain} contextual={contextual} evidence={evidence} scenario={scenario} recurrence={recurrence} shift={shift} alias={alias} episode={episode} target={target_j} warm={warm} root={rh} history_version={} query={q2:?} generated={} execs={execs} setup_A={setup} response_A={response} memory_A={memory_a} total_A={fees} cumulative_A={total} replay=true",w.state.objects[B39_PROBE_HISTORY].version,scored-5);
                     if episode==0{
                         let history=w.state.objects[B39_PROBE_HISTORY].clone();
                         while w.state.step<256{
