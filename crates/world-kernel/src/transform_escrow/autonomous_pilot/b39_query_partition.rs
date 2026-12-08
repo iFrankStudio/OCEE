@@ -127,6 +127,45 @@
         p.validate().expect("B39 canonical partition counter");p
     }
 
+    // B39e.10a: same histogram, but visit only canonical representatives
+    // instead of scanning 25 positions known to be zero after intersection.
+    fn b39_sparse_partition_tool()->Program{
+        let mut p=b39_canonical_partition_tool();
+        let reps=b39_canonical_ordinals().into_iter().map(|j|j as u8).collect::<Vec<_>>();
+        assert_eq!(reps.len(),29);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.push(i(6,literal(&reps)));
+        match &mut init.terminator{Terminator::Jump{args,..}=>args.push(6),_=>unreachable!()}
+        for name in ["scan","member","predict","advance"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            q.params.push(b(6));
+            match &mut q.terminator{
+                Terminator::RepeatBounded{limit,body_args,..}=>{*limit=29;body_args.push(6);},
+                Terminator::Jump{args,..}=>args.push(6),
+                Terminator::Branch{true_args,false_args,..}=>{true_args.push(6);false_args.push(6);},
+                _=>unreachable!()
+            }
+        }
+        let member=blocks.iter_mut().find(|q|q.id=="member").unwrap();
+        member.instructions.insert(0,i(50,Op::ByteAt(6,3)));
+        for op in &mut member.instructions{
+            match &mut op.op{Op::Div(a,_)|Op::Mod(a,_) if *a==3=>*a=50,_=>{}}
+        }
+        match &mut member.terminator{
+            Terminator::Branch{if_false,false_args,..}=>{assert_eq!(if_false,"predict");false_args.push(50);},
+            _=>unreachable!()
+        }
+        let predict=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        predict.params.push(Param{id:50,ty:Type::U32});
+        for op in &mut predict.instructions{
+            match &mut op.op{Op::Div(a,_)|Op::Mod(a,_) if *a==3=>*a=50,_=>{}}
+        }
+        p.validate().expect("B39 sparse canonical partition");p
+    }
+
     // B39e.1: decide sufficiency by exact live representative count,
     // not by how many syntactic descriptors happen to survive.
     fn b39_query_sufficiency_root(ih:&str,fh:&str,dh:&str)->Program{
