@@ -1,0 +1,12 @@
+B39f.1 native FAIL: baseline 6 trajectories, 75 correct and 69 wrong, all replay; challenge root 65849 bytes (109 blocks), validation rejects before challenge trajectories.
+
+2026-12-08T14:59:52.1638851Z B39_FALSIFY_SIZE challenge=false bytes=61670 blocks=100
+2026-12-08T14:59:52.1640874Z B39_FALSIFY challenge=false outside=false kind=0 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[0, 1] second=[3, 0] novel=[0, 3] queries=2 trials=5 correct=24 wrong=0 rejected=false setup_A=5546 response_A=20 total_A=18540 replay=true
+2026-12-08T14:59:52.1644094Z B39_FALSIFY challenge=false outside=true kind=0 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[0, 1] second=[3, 0] novel=[0, 3] queries=2 trials=5 correct=3 wrong=21 rejected=false setup_A=5546 response_A=20 total_A=18540 replay=true
+2026-12-08T14:59:52.1647208Z B39_FALSIFY challenge=false outside=false kind=1 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[5] second=[0, 1] novel=[1, 0] queries=2 trials=5 correct=24 wrong=0 rejected=false setup_A=5546 response_A=20 total_A=19387 replay=true
+2026-12-08T14:59:52.1650980Z B39_FALSIFY challenge=false outside=true kind=1 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[5] second=[0, 1] novel=[1, 0] queries=2 trials=5 correct=0 wrong=24 rejected=false setup_A=5546 response_A=20 total_A=19387 replay=true
+2026-12-08T14:59:52.1652996Z B39_FALSIFY challenge=false outside=false kind=2 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[0, 0, 1, 0] second=[3, 0] novel=[0, 3] queries=2 trials=5 correct=24 wrong=0 rejected=false setup_A=5546 response_A=20 total_A=18278 replay=true
+2026-12-08T14:59:52.1654703Z B39_FALSIFY challenge=false outside=true kind=2 root=ac892b3d4946fdb15e356c55e4e25bd50e84d2c7783c6520c911a1df4a6fcafe first=[0, 0, 1, 0] second=[3, 0] novel=[0, 3] queries=2 trials=5 correct=0 wrong=24 rejected=false setup_A=5546 response_A=20 total_A=18278 replay=true
+2026-12-08T14:59:52.1655743Z B39_FALSIFY_SIZE challenge=true bytes=65849 blocks=109
+2026-12-08T14:59:52.1657439Z B39 falsification root: InvalidProgram("program too large")
+2026-12-08T14:59:52.1659411Z test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 242 filtered out; finished in 48.97s
