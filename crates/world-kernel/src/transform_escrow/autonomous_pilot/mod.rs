@@ -60,3 +60,5 @@ include!("b39_query_partition.rs");
 include!("b39_query_rounds.rs");
 
 include!("b39_query_retention.rs");
+
+include!("b39_outside_grammar.rs");
