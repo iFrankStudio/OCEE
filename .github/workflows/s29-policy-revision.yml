@@ -1,4 +1,4 @@
-name: S29 B39e9e Selective Evidence Retention
+name: S29 B39e9f Conditional Static Comparison
 on:
   push:
     branches: [main]
@@ -14,5 +14,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p ocee-world-kernel s29_b39_query_conditional_retention_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_query_selective_retention_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_b39_query_evidence_retention_native -- --show-output
