@@ -1,4 +1,4 @@
-name: S29 B39e10a Sparse Canonical Partition
+name: S29 B39f1 Outside Grammar Falsification
 on:
   push:
     branches: [main]
@@ -14,5 +14,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test -p ocee-world-kernel s29_b39_query_sparse_partition_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_b39_query_static_order_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_outside_grammar_native -- --show-output
