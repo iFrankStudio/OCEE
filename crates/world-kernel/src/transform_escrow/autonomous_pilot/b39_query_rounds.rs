@@ -321,22 +321,22 @@
     }
 
     #[test]
-    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false,false,false);}
+    fn s29_b39_query_two_round_native(){b39_query_round_matrix(false,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false,false,false);}
+    fn s29_b39_query_residual_expand_native(){b39_query_round_matrix(true,false,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false,false,false);}
+    fn s29_b39_query_generated_residual_native(){b39_query_round_matrix(true,true,false,false,false,false);}
 
     #[test]
-    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true,false,false);}
+    fn s29_b39_query_axis_residual_native(){b39_query_round_matrix(true,true,true,false,false,false);}
 
     #[test]
-    fn s29_b39_query_history_residual_native(){b39_query_round_matrix(true,true,true,true,false);}
+    fn s29_b39_query_history_residual_native(){b39_query_round_matrix(true,true,true,true,false,false);}
 
     #[test]
-    fn s29_b39_query_static_order_native(){b39_query_round_matrix(true,true,true,false,true);}
+    fn s29_b39_query_static_order_native(){b39_query_round_matrix(true,true,true,false,true,false);}
 
     fn b39_query_static_order_root(ih:&str,fh:&str,dh:&str)->Program{
         let mut p=b39_query_axis_residual_root(ih,fh,dh);
@@ -351,10 +351,12 @@
         p.validate().expect("B39 strong static order root");p
     }
 
-    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool,transfer:bool,static_baseline:bool){
+    #[test]
+    fn s29_b39_query_sparse_partition_native(){b39_query_round_matrix(true,true,true,false,true,true);}
+
+    fn b39_query_round_matrix(recovery:bool,generated:bool,axes:bool,transfer:bool,static_baseline:bool,partition_study:bool){
         let interp=b39_rule_interpreter();let ih=interp.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let partition=b39_canonical_partition_tool();let dh=partition.content_hash().unwrap();
         let reps=[0usize,1,2,4,5,8,9,10,11,14,18,19,20,22,23,26,27,28,29,32,36,37,38,40,41,44,46,47,50];
         let mask=|e:&TransformExample|{
             let mut m=vec![0u8;7];for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{m[j/8]|=1<<(j%8);}}m
@@ -381,11 +383,14 @@
         }
         let mut memories:Vec<Option<Vec<u8>>>=vec![None;3];
         for two in [false,true]{
+            let optimized=partition_study&&two;
+            let partition=if optimized{b39_sparse_partition_tool()}else{b39_canonical_partition_tool()};
+            let dh=partition.content_hash().unwrap();
             let two_round=two||recovery;
             let fallback=generated||(recovery&&two);
             let search=generated&&(two||axes);
             let dual=axes&&(two||transfer||static_baseline);
-            let strong=static_baseline&&two;
+            let strong=static_baseline&&(two||partition_study);
             let recipient=transfer&&two;
             let root=if strong{b39_query_static_order_root(&ih,&fh,&dh)}else if recipient{b39_query_history_residual_root(&ih,&fh,&dh)}else if dual{b39_query_axis_residual_root(&ih,&fh,&dh)}else if search{b39_query_generated_residual_root(&ih,&fh,&dh)}else if fallback{b39_query_residual_expand_root(&ih,&fh,&dh)}else if two_round{b39_query_two_round_root(&ih,&fh,&dh)}else{b39_query_expand_root(&ih,&fh,&dh)};
             let rh=root.content_hash().unwrap();
@@ -470,7 +475,7 @@
                         let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
                         fees+=r.gas_charged+r.vm_gas_charged;
                     }
-                    let mut history_reads=0usize;let mut observed_second=None;
+                    let mut history_reads=0usize;let mut observed_second=None;let mut partition_a=0u64;
                     let setup=fees;let mut reads=0usize;let mut filters=0usize;let mut scored=0usize;let mut requests=0usize;
                     let mut trials=0usize;let mut execs=0usize;let mut saved=false;let mut loaded=false;
                     while w.state.step<256{
@@ -490,6 +495,7 @@
                                 assert_eq!(serde_json::from_slice::<Value>(&r.payload).unwrap(),Value::Bytes(mask(e)));filters+=1;
                             },
                             Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{
+                                partition_a+=r.gas_charged+r.vm_gas_charged;
                                 assert!(scored<score_inputs.len());
                                 let mut expected=mask(&examples[0]);expected.extend(mask(&examples[1]));
                                 let mut third=mask(&examples[2]);
@@ -539,7 +545,7 @@
                         assert_eq!(observed,match kind{1=>vec![0,0],2=>vec![0,2],3=>vec![2,0],_=>unreachable!()});
                         memories[kind as usize-1]=Some(observed);
                     }
-                    println!("B39_ROUNDS static_baseline={static_baseline} strong={strong} transfer={transfer} recipient={recipient} origin={origin} offset={offset} history_reads={history_reads} axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
+                    println!("B39_ROUNDS partition_study={partition_study} optimized={optimized} partition_A={partition_a} static_baseline={static_baseline} strong={strong} transfer={transfer} recipient={recipient} origin={origin} offset={offset} history_reads={history_reads} axes={axes} dual={dual} generated={generated} search={search} kind={kind} recovery={recovery} fallback={fallback} two={two_round} hard={hard} target={target_j} reverse={reverse} root={rh} blocks={} candidates={candidates:?} residual={residual:?} final_set={final_set:?} second_bucket={second_bucket} tail_bucket={tail_bucket} second_query={second_query:?} requests={requests} scored={scored} filters={filters} trials={trials} execs={execs} setup_A={setup} response_A={response} total_A={fees} replay=true",root.functions[0].blocks.len());
                     }
                 }
             }
