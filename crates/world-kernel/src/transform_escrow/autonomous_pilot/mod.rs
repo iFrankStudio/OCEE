@@ -68,3 +68,6 @@ include!("b39_expanded_grammar.rs");
 include!("b39_active_recovery.rs");
 
 include!("b39_module_handoff.rs");
+
+include!("b39_union_grammar.rs");
+include!("b39_union_baseline.rs");
