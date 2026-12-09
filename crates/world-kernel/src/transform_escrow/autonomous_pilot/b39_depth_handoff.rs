@@ -22,7 +22,7 @@
             bins.values().copied().max().unwrap_or(0)
         };
         println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
-        for mode in 0..4usize{for ordinal in [1usize,19]{
+        for mode in 0..4usize{for ordinal in [1usize,10,19,28]{
             let outside=mode!=0;let deep=mode>=2;let negative=mode==3;
             let prior=b39_ordinal_rule(ordinal);
             let mut target=prior.to_vec();if deep{target.extend([0,3,0,3]);}else if outside{target.extend([1,3]);}
