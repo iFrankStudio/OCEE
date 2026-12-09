@@ -103,3 +103,113 @@
         let f=[x.len() as u32,x.iter().fold(0u8,|a,b|a^*b) as u32,x[0] as u32,*x.last().unwrap() as u32];
         if d[4]==0{base+f[d[5] as usize]}else{base^f[d[5] as usize]}
     }
+
+    #[test]
+    fn s29_b39_runtime_expression_native(){
+        let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
+        let mutation=b39_append_expression_interpreter(false);let mh=mutation.content_hash().unwrap();
+        let verification=b39_append_expression_interpreter(true);let vh=verification.content_hash().unwrap();
+        assert_ne!(mh,vh);
+        let root=b39_runtime_expression_root(&oh,&mh,&vh);let rh=root.content_hash().unwrap();
+        let union=b39_union_descriptors();
+        println!("B39_RUNTIME_SIZE root={rh} root_B={} blocks={} mutation={mh} mutation_B={} verification={vh} verification_B={}",root.canonical_bytes().len(),root.functions[0].blocks.len(),mutation.canonical_bytes().len(),verification.canonical_bytes().len());
+        for ordinal in [1usize,10,19,28]{for mode in 0..3usize{
+            let negative=mode==1;let unchanged=mode==2;
+            let prior=b39_ordinal_rule(ordinal);let op=1-prior[2];
+            let mut target=prior.to_vec();target.extend([op,3]);
+            let truth=|x:&[u8]|{
+                let base=b39_rule_value(prior,x);let last=*x.last().unwrap() as u32;
+                if unchanged{base}else if op==0{base+last}else{base^last}
+            };
+            let inputs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
+            let mut examples=inputs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
+            assert!(examples[..5].iter().all(|e|b39_rule_value(prior,&e.input)==e.output));
+            assert_eq!(b39_rule_value(prior,&examples[5].input)==examples[5].output,unchanged);
+            let six=serde_json::to_vec(&examples).unwrap();
+            let q=vec![0,3,0];examples.push(TransformExample{input:q.clone(),output:if negative{99}else{truth(&q)}});
+            let seven=serde_json::to_vec(&examples).unwrap();
+            if !unchanged{assert!(union.iter().all(|&d|examples.iter().any(|e|b39_union_value(d,&e.input)!=e.output)));}
+            // The audit predicts the exact early-rejection sequence. It
+            // never passes candidates, a winner, or a mask into the VM.
+            let mut expected_calls=vec![];let mut survivors=vec![];
+            if !unchanged{
+                for o in 0..2u8{for k in 0..4u8{
+                    let mut d=prior.to_vec();d.extend([o,k]);
+                    let mut fits=true;
+                    for e in &examples{
+                        let expected=b39_append_expression_value(&d,&e.input);
+                        let mut input=d.clone();input.extend(&e.input);expected_calls.push((input,expected));
+                        if expected!=e.output{fits=false;break;}
+                    }
+                    if fits{survivors.push(d);}
+                }}
+                assert_eq!(survivors,if negative{vec![]}else{vec![target.clone()]});
+            }
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut response=0u64;
+            for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{mh}"),mutation.canonical_bytes()),
+                (format!("/self/versions/{vh}"),verification.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                (B39_EXAMPLES.into(),six.clone()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            let setup=fees;let mut old_calls=0usize;let mut old_reads=0usize;let mut reads=0usize;let mut requests=0usize;
+            let mut screens=0usize;let mut trials=0usize;let mut execs=0usize;let mut saved=false;let mut loaded=false;
+            while w.state.step<256{
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                match w.audit.last().unwrap().action.clone(){
+                    Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>{
+                        assert_eq!(t.payload,prior.to_vec());assert!(old_reads==0||(old_reads==1&&reads==2&&requests==1&&!unchanged));old_reads+=1;
+                    },
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
+                        assert_eq!(t.payload,match reads{0=>six.clone(),1 if !unchanged=>seven.clone(),_=>panic!("extra evidence read")});reads+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==oh=>{
+                        assert_eq!((old_calls,old_reads,reads),(0,1,1));let mut expected=prior.to_vec();expected.extend(&examples[5].input);
+                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(b39_rule_value(prior,&examples[5].input)));old_calls+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_EXPANSION_QUERY=>{
+                        assert!(!unchanged&&old_calls==1&&requests==0);assert_eq!(bytes,q);assert_eq!(expected_version,None);
+                        let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:seven.clone(),expected_version:Some(0)};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                        response=t.gas_charged+t.vm_gas_charged;fees+=response;requests+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==mh=>{
+                        assert!(!unchanged&&old_reads==2&&screens<expected_calls.len()&&trials==0);
+                        let (expected,prediction)=&expected_calls[screens];assert_eq!(&input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(*prediction));screens+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==vh&&!saved=>{
+                        assert!(!negative&&!unchanged&&screens==expected_calls.len()&&trials<7);
+                        let e=&examples[trials];let mut expected=target.clone();expected.extend(&e.input);
+                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(e.output));trials+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_EXPANDED_RULE=>{
+                        assert!(!negative&&!unchanged&&!saved&&trials==7);assert_eq!(bytes,target);assert_eq!(expected_version,None);saved=true;
+                    },
+                    Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{
+                        assert!(saved&&!loaded);assert_eq!(t.payload,target);loaded=true;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
+                        assert!(saved&&loaded&&execs<24);
+                        let x=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        let mut expected=target.clone();expected.extend(&x);
+                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));execs+=1;
+                    },
+                    None=>{},_=>panic!("unexpected runtime expression action")
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            let recovered=!negative&&!unchanged;
+            assert_eq!(old_calls,1);assert_eq!(old_reads,if unchanged{1}else{2});
+            assert_eq!((reads,requests),(if unchanged{1}else{2},usize::from(!unchanged)));
+            assert_eq!(screens,expected_calls.len());assert_eq!((trials,execs),if recovered{(7,24)}else{(0,0)});
+            assert_eq!((saved,loaded,w.state.objects.contains_key(B39_EXPANDED_RULE)),(recovered,recovered,recovered));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if recovered{24}else if unchanged{0}else{u32::MAX})));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_RUNTIME ordinal={ordinal} mode={mode} old_calls={old_calls} requests={requests} generated={} screen_calls={screens} trials={trials} correct={execs} wrong=0 published={saved} setup_A={setup} response_A={response} total_A={fees} replay=true",if unchanged{0}else{8});
+        }}
+    }
