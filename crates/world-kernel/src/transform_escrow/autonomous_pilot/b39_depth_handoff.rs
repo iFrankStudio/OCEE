@@ -1,0 +1,234 @@
+    #[test]
+    fn s29_b39_depth_handoff_native(){
+        let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
+        let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
+        let partition=b39_sparse_partition_tool();let dh=partition.content_hash().unwrap();
+        let mutation=b39_append_expression_interpreter(false);let mh=mutation.content_hash().unwrap();
+        let interp=b39_append_expression_interpreter(true);let ih=interp.content_hash().unwrap();
+        let deep_filter=b39_batched_depth_filter();let bh=deep_filter.content_hash().unwrap();
+        let selector=b39_compact_depth_selector();let sh=selector.content_hash().unwrap();
+        let deep_verify=b39_double_expression_interpreter(true);let dv=deep_verify.content_hash().unwrap();
+        let recovery=b39_add_handoff_challenge(b39_batched_depth_root(&oh,&mh,&ih,&bh,&sh,&dv),&oh,&ih);let rh=recovery.content_hash().unwrap();
+        let learning=b39_handoff_learning_root(&oh,&fh,&dh,&rh);let lh=learning.content_hash().unwrap();
+        let rules=b39_union_descriptors();let reps=b39_canonical_ordinals();
+        let mask=|e:&TransformExample|{
+            let mut m=vec![0u8;7];for j in 0..54{
+                if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{m[j/8]|=1<<(j%8);}
+            }m
+        };
+        let bucket=|c:&[usize],x:&[u8]|{
+            let mut bins=std::collections::BTreeMap::<u32,u32>::new();
+            for &j in c{if reps.contains(&j){*bins.entry(b39_rule_value(b39_ordinal_rule(j),x)).or_default()+=1;}}
+            bins.values().copied().max().unwrap_or(0)
+        };
+        println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
+        for mode in 0..4usize{for ordinal in [1usize,19]{
+            let outside=mode!=0;let deep=mode>=2;let negative=mode==3;
+            let prior=b39_ordinal_rule(ordinal);
+            let mut target=prior.to_vec();if deep{target.extend([0,3,0,3]);}else if outside{target.extend([1,3]);}
+            let inputs=vec![vec![0,0],vec![0],vec![1,0]];
+            let truth=|x:&[u8]|->u32{
+                let base=b39_rule_value(prior,x);
+                if !outside{return base;}
+                let last=*x.last().unwrap() as u32;
+                if deep{base+last+last}else{base^last}
+            };
+            let mut examples=inputs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
+            let initial=serde_json::to_vec(&examples).unwrap();
+            let candidates=(0..54).filter(|&j|examples.iter().all(|e|b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output)).collect::<Vec<_>>();
+            assert_eq!(candidates.iter().filter(|j|reps.contains(j)).count(),4);
+            let mut alt=inputs[0].clone();alt[0]^=1;
+            let probes=[[inputs[0].clone(),inputs[1].clone()].concat(),[inputs[0].clone(),inputs[2].clone()].concat(),alt.clone()];
+            let q1=probes[(0..3).min_by_key(|&k|(bucket(&candidates,&probes[k]),k)).unwrap()].clone();
+            assert_eq!(q1,vec![0,0,1,0]);
+            examples.push(TransformExample{input:q1.clone(),output:truth(&q1)});
+            let residual=candidates.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&q1)==examples[3].output).collect::<Vec<_>>();
+            assert_eq!(residual.iter().filter(|j|reps.contains(j)).count(),2);
+            let mut tail=q1.clone();*tail.last_mut().unwrap()^=1;
+            assert_eq!((bucket(&residual,&alt),bucket(&residual,&tail)),(2,2));
+            let mut scores=probes.to_vec();scores.extend([alt,tail]);
+            let mut q2=None;for q in [vec![3,0],vec![0,1]]{
+                scores.push(q.clone());if bucket(&residual,&q)==1{q2=Some(q);break;}
+            }
+            let q2=q2.unwrap();
+            examples.push(TransformExample{input:q2.clone(),output:truth(&q2)});
+            let final_set=residual.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&q2)==examples[4].output).collect::<Vec<_>>();
+            assert_eq!(final_set.iter().filter(|j|reps.contains(j)).count(),1);
+            let selected=b39_ordinal_rule(final_set[0]);assert_eq!(selected,prior);assert_eq!(q2,vec![3,0]);
+            let q3=vec![q2[1],q2[0]];
+            assert!(!examples.iter().any(|e|e.input==q3));
+            examples.push(TransformExample{input:q3.clone(),output:truth(&q3)});
+            assert_eq!(b39_rule_value(selected,&q3)!=examples[5].output,outside);
+            let mut q4=q3.clone();q4.push(q4[0]);
+            assert!(!examples.iter().any(|e|e.input==q4));
+            examples.push(TransformExample{input:q4.clone(),output:truth(&q4)});
+            assert_eq!(q3,vec![0,3]);assert_eq!(q4,vec![0,3,0]);
+            let mut expected_calls=vec![];let mut survivors=vec![];
+            if outside{
+                assert!(rules.iter().all(|&d|examples.iter().any(|e|b39_union_value(d,&e.input)!=e.output)));
+                for o in 0..2u8{for k in 0..4u8{
+                    let mut d=selected.to_vec();d.extend([o,k]);let mut fits=true;
+                    for e in &examples{
+                        let pred=b39_append_expression_value(&d,&e.input);
+                        let mut input=d.clone();input.extend(&e.input);expected_calls.push((input,pred));
+                        if pred!=e.output{fits=false;break;}
+                    }
+                    if fits{survivors.push(d);}
+                }}
+                assert_eq!(survivors,if deep{vec![]}else{vec![target.clone()]});
+                assert_eq!(expected_calls.len(),if deep{26}else{27});
+            }
+            let q5=vec![1];let mut masks=vec![];let mut live=vec![255u8;8];
+            if deep{
+                assert!(!examples.iter().any(|e|e.input==q5));
+                examples.push(TransformExample{input:q5.clone(),output:if negative{99}else{truth(&q5)}});
+                for e in &examples{
+                    let mut mask=vec![0u8;8];
+                    for a in 0..8u8{for b in 0..8u8{
+                        let mut d=prior.to_vec();d.extend([a/4,a%4,b/4,b%4]);
+                        if b39_double_expression_value(&d,&e.input)==e.output{mask[a as usize]|=1<<b;}
+                    }}
+                    masks.push(mask);
+                }
+                let mut intersection=vec![255u8;8];
+                for m in &masks{for (a,b) in intersection.iter_mut().zip(m){*a&=*b;}}
+                let mut survivors=vec![];
+                for a in 0..8u8{for b in 0..8u8{
+                    if intersection[a as usize]&(1<<b)!=0{
+                        let mut d=prior.to_vec();d.extend([a/4,a%4,b/4,b%4]);survivors.push(d);
+                    }
+                }}
+                assert_eq!(survivors,if negative{vec![]}else{vec![target.clone()]});
+            }
+            let labels=(3..=examples.len()).map(|n|serde_json::to_vec(&examples[..n]).unwrap()).collect::<Vec<_>>();
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut fees=0u64;let mut response=0u64;
+            for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{fh}"),filter.canonical_bytes()),
+                (format!("/self/versions/{dh}"),partition.canonical_bytes()),(format!("/self/versions/{mh}"),mutation.canonical_bytes()),
+                (format!("/self/versions/{ih}"),interp.canonical_bytes()),
+                (format!("/self/versions/{bh}"),deep_filter.canonical_bytes()),(format!("/self/versions/{sh}"),selector.canonical_bytes()),
+                (format!("/self/versions/{dv}"),deep_verify.canonical_bytes()),(format!("/self/versions/{rh}"),recovery.canonical_bytes()),(format!("/self/versions/{lh}"),learning.canonical_bytes()),
+                (B39_EXAMPLES.into(),initial.clone()),("/self/active".into(),lh.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            let setup=fees;let mut filters=0usize;let mut scored=0usize;let mut requests=0usize;let mut trials=0usize;
+            let mut reads=0usize;let mut screens=0usize;let mut ext_trials=0usize;let mut execs=0usize;
+            let mut candidate=false;let mut switched=false;let mut old_reads=0usize;let mut saved=false;let mut loaded=false;
+            let mut switch_fee=0u64;let mut batches=0usize;let mut selections=0usize;
+            println!("B39_DEPTH_HANDOFF_START ordinal={ordinal} mode={mode} setup_A={setup}");
+            while w.state.step<256{
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(t.code,Code::Ok,"ordinal={ordinal} mode={mode} step={} spent={fees} requests={requests} screens={screens} batches={batches} trials={ext_trials} outputs={execs}",w.state.step);assert_eq!(t.a_credited,0);
+                let fee=t.gas_charged+t.vm_gas_charged;fees+=fee;
+                match w.audit.last().unwrap().action.clone(){
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
+                        assert_eq!(t.payload,labels[requests].clone());reads+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
+                        assert!(!switched&&filters<5);let e=&examples[filters];
+                        assert_eq!(serde_json::from_slice::<TransformExample>(&input).unwrap(),*e);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask(e)));filters+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{
+                        assert!(!switched&&scored<scores.len());let mut expected=mask(&examples[0]);expected.extend(mask(&examples[1]));
+                        let mut third=mask(&examples[2]);if scored>=3{
+                            assert_eq!((filters,requests),(4,1));for (a,b) in third.iter_mut().zip(mask(&examples[3])){*a&=b;}
+                        }else{assert_eq!((filters,requests),(3,0));}
+                        expected.extend(third);expected.extend(&scores[scored]);assert_eq!(input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(bucket(if scored>=3{&residual}else{&candidates},&scores[scored])));scored+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST||key==B39_QUERY_REQUEST_2||key==B39_CHALLENGE||key==B39_EXPANSION_QUERY||key==B39_DEEP_QUERY=>{
+                        assert_eq!(expected_version,None);
+                        match requests{
+                            0=>{assert!(!switched);assert_eq!(key,B39_QUERY_REQUEST);assert_eq!(bytes,q1);assert_eq!((filters,scored),(3,3));},
+                            1=>{assert!(!switched);assert_eq!(key,B39_QUERY_REQUEST_2);assert_eq!(bytes,q2);assert_eq!((filters,scored),(4,scores.len()));},
+                            2=>{assert!(switched&&old_reads==1);assert_eq!(key,B39_CHALLENGE);assert_eq!(bytes,q3);assert_eq!(trials,5);},
+                            3=>{assert!(switched&&outside&&trials==6);assert_eq!(key,B39_EXPANSION_QUERY);assert_eq!(bytes,q4);},
+                            4=>{assert!(switched&&deep&&screens==26&&batches==0);assert_eq!(key,B39_DEEP_QUERY);assert_eq!(bytes,q5);},
+                            _=>panic!("unexpected extra query")
+                        }
+                        let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:labels[requests+1].clone(),expected_version:Some(requests as u64)};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                        let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;response+=cost;requests+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==oh&&!saved=>{
+                        assert!(trials<6);assert_eq!(switched,trials==5);
+                        let e=&examples[trials];let mut expected=selected.to_vec();expected.extend(&e.input);
+                        assert_eq!(input,expected);let prediction=b39_rule_value(selected,&e.input);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(prediction));
+                        assert_eq!(prediction!=e.output,outside&&trials==5);trials+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_OLD_CANDIDATE=>{
+                        assert!(!candidate&&!switched&&trials==5&&requests==2);assert_eq!(bytes,selected);assert_eq!(expected_version,None);candidate=true;
+                        assert!(!w.state.objects.contains_key(B39_RULE));
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/active"=>{
+                        assert!(candidate&&!switched);assert_eq!(bytes,rh.as_bytes());assert_eq!(expected_version,Some(0));
+                        assert_eq!(w.state.objects["/self/active"].version,1);
+                        let actor=&w.state.organisms[&ORGANISM_ID];assert_eq!(actor.active_program_hash.as_ref(),Some(&rh));
+                        assert!(actor.vm_continuation.is_none());assert!(actor.pending_feedback.is_none());
+                        switch_fee=fee;switched=true;
+                    },
+                    Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>{
+                        assert!(switched&&(old_reads==0||(old_reads==1&&outside&&requests==4&&trials==6)||(old_reads==2&&deep&&requests==5&&screens==26)));assert_eq!(t.payload,selected);old_reads+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==mh=>{
+                        assert!(switched&&outside&&requests==4&&old_reads==2&&screens<expected_calls.len()&&ext_trials==0);
+                        let (expected,pred)=&expected_calls[screens];assert_eq!(&input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(*pred));screens+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==bh=>{
+                        assert!(deep&&requests==5&&old_reads==3&&screens==26&&batches<8&&selections==0);
+                        let mut expected=prior.to_vec();expected.extend(serde_json::to_vec(&examples[batches]).unwrap());
+                        assert_eq!(input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(masks[batches].clone()));
+                        for (a,b) in live.iter_mut().zip(&masks[batches]){*a&=*b;}batches+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{
+                        assert!(deep&&batches==8&&selections==0&&ext_trials==0);
+                        let mut expected=prior.to_vec();expected.extend(&live);assert_eq!(input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(if negative{vec![]}else{target.clone()}));selections+=1;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if (program_hash==ih||program_hash==dv)&&!saved=>{
+                        assert!(outside&&!negative&&screens==expected_calls.len()&&ext_trials<examples.len());
+                        assert_eq!(program_hash,if deep{dv.clone()}else{ih.clone()});
+                        assert_eq!((batches,selections),if deep{(8,1)}else{(0,0)});
+                        let e=&examples[ext_trials];let mut expected=target.to_vec();expected.extend(&e.input);
+                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(e.output));ext_trials+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE||key==B39_EXPANDED_RULE=>{
+                        assert!(!negative&&!saved&&switched&&trials==6);
+                        if outside{assert_eq!(key,B39_EXPANDED_RULE);assert_eq!(bytes,target);assert_eq!(ext_trials,if deep{8}else{7});}
+                        else{assert_eq!(key,B39_RULE);assert_eq!(bytes,selected);assert_eq!(ext_trials,0);}
+                        assert_eq!(expected_version,None);saved=true;
+                    },
+                    Some(Action::Read{key,..}) if key==B39_RULE||key==B39_EXPANDED_RULE=>{
+                        assert!(saved&&!loaded);assert_eq!(key,if outside{B39_EXPANDED_RULE}else{B39_RULE});
+                        assert_eq!(t.payload,if outside{target.to_vec()}else{selected.to_vec()});loaded=true;
+                    },
+                    Some(Action::Exec{program_hash,input,..})=>{
+                        assert!(saved&&loaded&&!negative&&execs<24);
+                        assert_eq!(program_hash,if deep{dv.clone()}else if outside{ih.clone()}else{oh.clone()});
+                        let x=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        let mut expected=if outside{target.to_vec()}else{selected.to_vec()};expected.extend(&x);
+                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));execs+=1;
+                    },
+                    None=>{},_=>panic!("unexpected B39 module handoff action")
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(if switched{&rh}else{&lh}));
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert!(candidate&&switched);assert_eq!(old_reads,if deep{3}else if outside{2}else{1});assert_eq!((filters,scored,trials),(5,scores.len(),6));
+            assert_eq!((reads,requests,screens,ext_trials,execs),
+                if !outside{(5,3,0,0,24)}else if negative{(7,5,26,0,0)}else if deep{(7,5,26,8,24)}else{(6,4,27,7,24)});
+            assert_eq!((batches,selections),if deep{(8,1)}else{(0,0)});
+            assert_eq!((saved,loaded),(!negative,!negative));
+            assert_eq!(w.state.objects.contains_key(B39_RULE),!outside);assert_eq!(w.state.objects.contains_key(B39_EXPANDED_RULE),outside&&!negative);
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if negative{u32::MAX}else{24})));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_DEPTH_HANDOFF batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} screens={screens} trials={trials} ext_trials={ext_trials} correct={execs} wrong=0 rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true");
+        }}
+    }
