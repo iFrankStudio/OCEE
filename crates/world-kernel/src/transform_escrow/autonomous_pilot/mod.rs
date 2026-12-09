@@ -71,3 +71,5 @@ include!("b39_module_handoff.rs");
 
 include!("b39_union_grammar.rs");
 include!("b39_union_baseline.rs");
+
+include!("b39_runtime_expression.rs");
