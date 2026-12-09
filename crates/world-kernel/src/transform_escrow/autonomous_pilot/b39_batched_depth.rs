@@ -74,6 +74,58 @@
         p.validate().expect("B39 batched unique descriptor");p
     }
 
+    fn b39_compact_depth_selector()->Program{
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};let b=|id|Param{id,ty:Type::Bytes};
+        let mut ins=vec![i(1,Op::ConstU32(0)),i(2,Op::ConstU32(1)),i(3,Op::ConstU32(4)),i(4,Op::ConstU32(8)),
+            i(5,Op::Slice(0,1,3)),i(6,Op::Slice(0,3,4)),i(7,Op::ConstU32(0x80000000))];
+        let mut next=100u32;let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let mut count=1;let mut offset=1;let mut multi=1;let mut combined=1;
+        for j in 0..8u32{
+            let index=emit(Op::ConstU32(j));
+            let x=emit(Op::ByteAt(6,index));
+            let prev=emit(Op::Sub(x,2));
+            let zero_bit=emit(Op::And(prev,7));
+            let zero=emit(Op::Div(zero_bit,7));
+            let nonzero=emit(Op::Sub(2,zero));
+            count=emit(Op::Add(count,nonzero));
+            let many=emit(Op::And(x,prev));
+            multi=emit(Op::Add(multi,many));
+            combined=emit(Op::Xor(combined,x));
+            let weight=emit(Op::ConstU32(j*8));
+            let mask=emit(Op::Sub(1,nonzero));
+            let position=emit(Op::And(weight,mask));
+            offset=emit(Op::Add(offset,position));
+        }
+        let mut ordinal=offset;
+        for (group,weight) in [(0xaau32,1u32),(0xcc,2),(0xf0,4)]{
+            let g=emit(Op::ConstU32(group));let x=emit(Op::And(combined,g));
+            let prev=emit(Op::Sub(x,2));let bit=emit(Op::And(prev,7));
+            let zero=emit(Op::Div(bit,7));let flag=emit(Op::Sub(2,zero));
+            let mask=emit(Op::Sub(1,flag));let w=emit(Op::ConstU32(weight));
+            let position=emit(Op::And(mask,w));ordinal=emit(Op::Add(ordinal,position));
+        }
+        // count=1 AND multi=0: both terms are nonnegative, so
+        // (count-1)^2 is zero exactly at one nonzero byte.
+        // Avoid multiplication: XOR with one is zero iff count is one.
+        let different=emit(Op::Xor(count,2));
+        let invalid=emit(Op::Add(different,multi));
+        let unique=emit(Op::EqU32(invalid,1));
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                Block{id:"entry".into(),params:vec![b(0)],instructions:ins,
+                    terminator:Terminator::Branch{condition:unique,if_true:"one".into(),true_args:vec![5,ordinal],if_false:"none".into(),false_args:vec![]}},
+                Block{id:"one".into(),params:vec![b(91),u(71)],instructions:vec![
+                    i(10,Op::ConstU32(8)),i(11,Op::Div(71,10)),i(12,Op::Mod(71,10)),
+                    i(13,Op::ConstU32(4)),i(14,Op::Div(11,13)),i(15,Op::Mod(11,13)),
+                    i(16,Op::Div(12,13)),i(17,Op::Mod(12,13)),
+                    i(18,Op::PackByte(14)),i(19,Op::PackByte(15)),i(20,Op::PackByte(16)),i(21,Op::PackByte(17)),
+                    i(22,Op::Concat4(18,19,20,21)),i(90,Op::Concat(91,22))],
+                    terminator:Terminator::Return{value:90}},
+                Block{id:"none".into(),params:vec![],instructions:vec![i(1,literal(b""))],terminator:Terminator::Return{value:1}}
+            ]}]};
+        p.validate().expect("B39 compact unique descriptor");p
+    }
+
     fn b39_batched_depth_root(old:&str,mh:&str,vh:&str,bh:&str,sh:&str,dv:&str)->Program{
         let mut p=b39_second_depth_root(old,mh,vh,bh,dv);
         let blocks=&mut p.functions[0].blocks;
@@ -116,15 +168,18 @@
     }
 
     #[test]
-    fn s29_b39_batched_depth_native(){
+    fn s29_b39_batched_depth_native(){b39_depth_native_matrix(false);}
+    #[test]
+    fn s29_b39_compact_depth_native(){b39_depth_native_matrix(true);}
+    fn b39_depth_native_matrix(compact:bool){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let one=b39_append_expression_interpreter(false);let mh=one.content_hash().unwrap();
         let verify=b39_append_expression_interpreter(true);let vh=verify.content_hash().unwrap();
         let two=b39_batched_depth_filter();let dm=two.content_hash().unwrap();
-        let selector=b39_batched_depth_selector();let sh=selector.content_hash().unwrap();
+        let selector=if compact{b39_compact_depth_selector()}else{b39_batched_depth_selector()};let sh=selector.content_hash().unwrap();
         let deep_verify=b39_double_expression_interpreter(true);let dv=deep_verify.content_hash().unwrap();
         let root=b39_batched_depth_root(&oh,&mh,&vh,&dm,&sh,&dv);let rh=root.content_hash().unwrap();
-        println!("B39_BATCH_DEPTH_SIZE root={rh} bytes={} blocks={} deep_screen_B={} deep_verify_B={} selector_B={}",
+        println!("B39_BATCH_DEPTH_SIZE compact={compact} root={rh} bytes={} blocks={} deep_screen_B={} deep_verify_B={} selector_B={}",
             root.canonical_bytes().len(),root.functions[0].blocks.len(),two.canonical_bytes().len(),deep_verify.canonical_bytes().len(),selector.canonical_bytes().len());
         for ordinal in [1usize,19]{for mode in 0..3usize{
             let negative=mode==1;let shallow=mode==2;
@@ -268,6 +323,6 @@
             assert_eq!((saved,loaded,w.state.objects.contains_key(B39_EXPANDED_RULE)),(!negative,!negative,!negative));
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if negative{u32::MAX}else{24})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_BATCH_DEPTH ordinal={ordinal} mode={mode} requests={requests} first_calls={first} second_calls={second} selections={selections} trials={trials} correct={execs} wrong=0 published={saved} setup_A={setup} response_A={response} total_A={fees} replay=true");
+            println!("B39_BATCH_DEPTH compact={compact} ordinal={ordinal} mode={mode} requests={requests} first_calls={first} second_calls={second} selections={selections} trials={trials} correct={execs} wrong=0 published={saved} setup_A={setup} response_A={response} total_A={fees} replay=true");
         }}
     }
