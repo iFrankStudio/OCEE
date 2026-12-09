@@ -66,3 +66,5 @@ include!("b39_outside_grammar.rs");
 include!("b39_expanded_grammar.rs");
 
 include!("b39_active_recovery.rs");
+
+include!("b39_module_handoff.rs");
