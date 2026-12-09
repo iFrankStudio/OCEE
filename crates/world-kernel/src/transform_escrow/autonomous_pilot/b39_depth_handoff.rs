@@ -103,7 +103,7 @@
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
             let mut fees=0u64;let mut response=0u64;
             for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{fh}"),filter.canonical_bytes()),
-                (format!("/self/versions/{dh}"),partition.canonical_bytes()),(format!("/self/versions/{mh}"),mutation.canonical_bytes()),
+                (format!("/self/versions/{dh}"),partition.canonical_bytes()),(format!("/self/versions/{mh}"),single_filter.canonical_bytes()),
                 (format!("/self/versions/{ih}"),interp.canonical_bytes()),
                 (format!("/self/versions/{bh}"),deep_filter.canonical_bytes()),(format!("/self/versions/{sh}"),selector.canonical_bytes()),
                 (format!("/self/versions/{dv}"),deep_verify.canonical_bytes()),(format!("/self/versions/{rh}"),recovery.canonical_bytes()),(format!("/self/versions/{lh}"),learning.canonical_bytes()),
@@ -192,7 +192,7 @@
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(if negative{vec![]}else{target.clone()}));selections+=1;
                     },
                     Some(Action::Exec{program_hash,input,..}) if (program_hash==ih||program_hash==dv)&&!saved=>{
-                        assert!(outside&&!negative&&screens==expected_calls.len()&&ext_trials<examples.len());
+                        assert!(outside&&!negative&&single_batches==7&&ext_trials<examples.len());
                         assert_eq!(program_hash,if deep{dv.clone()}else{ih.clone()});
                         assert_eq!((batches,selections),if deep{(8,1)}else{(0,0)});
                         let e=&examples[ext_trials];let mut expected=target.to_vec();expected.extend(&e.input);
