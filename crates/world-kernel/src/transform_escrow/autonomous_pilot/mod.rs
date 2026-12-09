@@ -79,3 +79,5 @@ include!("b39_runtime_handoff.rs");
 include!("b39_second_depth.rs");
 
 include!("b39_batched_depth.rs");
+
+include!("b39_depth_handoff.rs");
