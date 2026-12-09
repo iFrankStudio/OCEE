@@ -43,7 +43,12 @@
     // Stage two creates the sixth label request itself. The old candidate
     // is checked against the actual new label before either publication path.
     fn b39_handoff_recovery_root(old:&str,fh:&str,sh:&str,ih:&str)->Program{
-        let mut p=b39_active_recovery_root(old,fh,sh,ih);
+        b39_add_handoff_challenge(b39_active_recovery_root(old,fh,sh,ih),old,ih)
+    }
+
+    // Shared handoff wrapper: both recovery algorithms start from the
+    // same actual fifth label and use the same old-rule publication path.
+    fn b39_add_handoff_challenge(mut p:Program,old:&str,ih:&str)->Program{
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
         let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
