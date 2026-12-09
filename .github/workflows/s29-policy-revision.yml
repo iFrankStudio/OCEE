@@ -1,4 +1,4 @@
-name: S29 B39f3f End-to-end Depth Budget
+name: S29 B39f3g Batched Single-depth Recovery
 on:
   push:
     branches: [main]
@@ -15,4 +15,5 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_b39_depth_handoff_native -- --show-output
+      - run: cargo test -p ocee-world-kernel s29_b39_compact_depth_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_compact_depth_native -- --show-output
