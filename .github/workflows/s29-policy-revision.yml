@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/s29-policy-revision.yml'
+      - 'crates/world-kernel/src/transform_escrow/autonomous_pilot/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,5 +16,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p ocee-world-kernel s29_b39_depth_handoff_native -- --show-output
-      - run: cargo test -p ocee-world-kernel s29_b39_compact_depth_native -- --show-output
       - run: cargo test -p ocee-world-kernel s29_b39_compact_depth_native -- --show-output
