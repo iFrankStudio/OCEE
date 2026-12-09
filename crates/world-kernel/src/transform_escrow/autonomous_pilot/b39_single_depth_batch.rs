@@ -3,8 +3,8 @@
     // Candidate descriptors are generated from the observed prior rule inside
     // the VM; the host supplies neither candidates nor a winner.
     fn b39_single_depth_filter()->Program{
-        let i=|id,op|Instruction{id,op};
-        let mut ins=vec![
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};
+        let entry=Block{id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],instructions:vec![
             i(1,Op::ConstU32(0)),i(2,Op::ConstU32(1)),i(3,Op::ConstU32(2)),i(4,Op::ConstU32(3)),i(5,Op::ConstU32(4)),
             i(6,Op::Len(0)),i(7,Op::Sub(6,5)),i(8,Op::Slice(0,5,7)),
             i(9,literal(b"input")),i(10,Op::JsonFieldBytes(8,9)),i(11,literal(b"output")),i(12,Op::JsonFieldU32(8,11)),
@@ -18,23 +18,35 @@
             i(33,Op::And(13,31)),i(34,Op::Add(13,13)),i(35,Op::And(34,32)),i(36,Op::Add(33,35)),
             i(37,Op::Add(27,28)),i(38,Op::Xor(27,28)),i(39,Op::Sub(1,25)),i(40,Op::Sub(25,2)),
             i(41,Op::And(38,39)),i(42,Op::And(37,40)),i(43,Op::Add(41,42)),i(44,Op::Add(43,36))
-        ];
-        let mut next=100u32;let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
-        let features=[13,14,15,17];let mut flags=vec![];
-        for op in 0..2{for feature in features{
-            let prediction=emit(if op==0{Op::Add(44,feature)}else{Op::Xor(44,feature)});
-            flags.push(emit(Op::EqU32(prediction,12)));
-        }}
-        let mut packed=flags[7];
-        for &flag in flags[..7].iter().rev(){
-            let doubled=emit(Op::Add(packed,packed));
-            packed=emit(Op::Add(doubled,flag));
+        ],terminator:Terminator::Jump{target:"candidate_7".into(),args:vec![44,13,14,15,17,12,1]}};
+        let params=(50..=56).map(u).collect::<Vec<_>>();
+        let context=vec![50,51,52,53,54,55,56];
+        let mut blocks=vec![entry];
+        for k in (0..8u32).rev(){
+            let feature=51+(k%4);let prediction=if k<4{Op::Add(50,feature)}else{Op::Xor(50,feature)};
+            let yes=format!("candidate_{k}_yes");let no=format!("candidate_{k}_no");
+            let next=if k==0{None}else{Some(format!("candidate_{}",k-1))};
+            blocks.push(Block{id:format!("candidate_{k}"),params:params.clone(),instructions:vec![
+                i(60,prediction),i(61,Op::EqU32(60,55))],
+                terminator:Terminator::Branch{condition:61,if_true:yes.clone(),true_args:context.clone(),
+                    if_false:no.clone(),false_args:context.clone()}});
+            let mut yes_ins=vec![i(62,Op::Add(56,56)),i(63,Op::ConstU32(1)),i(64,Op::Add(62,63))];
+            let yes_term=if let Some(target)=&next{
+                Terminator::Jump{target:target.clone(),args:vec![50,51,52,53,54,55,64]}
+            }else{
+                yes_ins.push(i(65,Op::PackByte(64)));Terminator::Return{value:65}
+            };
+            blocks.push(Block{id:yes,params:params.clone(),instructions:yes_ins,terminator:yes_term});
+            let mut no_ins=vec![i(62,Op::Add(56,56))];
+            let no_term=if let Some(target)=&next{
+                Terminator::Jump{target:target.clone(),args:vec![50,51,52,53,54,55,62]}
+            }else{
+                no_ins.push(i(65,Op::PackByte(62)));Terminator::Return{value:65}
+            };
+            blocks.push(Block{id:no,params:params.clone(),instructions:no_ins,terminator:no_term});
         }
-        let result=emit(Op::PackByte(packed));
         let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
-            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![Block{
-                id:"entry".into(),params:vec![Param{id:0,ty:Type::Bytes}],instructions:ins,
-                terminator:Terminator::Return{value:result}}]}]};
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks}]};
         p.validate().expect("B39 single-depth batch filter");p
     }
 
