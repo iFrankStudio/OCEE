@@ -1,0 +1,11 @@
+B39f.3c [CI #48218376286](https://github.com/iFrankStudio/OCEE/actions/runs/48218376286/job/148011922737) @77589cb：原生1/1（28.64s）6轨迹、f.3a回归1/1（11.34s）12轨迹，精确复演。二阶两正例48正确，单阶两正例48正确，2拒绝、0错；序号1/19二阶全费24296/23741A（26+87/83筛选），负17995/17440A（26+72/68筛选），单阶10173/10178A（27筛选）。安装各2683A、根28181B/70块、深筛2169B、深验2613B。恢复模块本身近预算，直接接入f.3b前序估计超30000A，不当作实测失败。
+
+2026-12-09T03:07:45.7945563Z B39_DEPTH_SIZE root=ad3df4a966e3e4e6589164dcee42a1c59091c6c149924796cdde0e9cd23595e7 bytes=28181 blocks=70 deep_screen_B=2169 deep_verify_B=2613
+2026-12-09T03:07:45.7946545Z B39_DEPTH ordinal=1 mode=0 requests=2 first_calls=26 second_calls=87 trials=8 correct=24 wrong=0 published=true setup_A=2683 response_A=31 total_A=24296 replay=true
+2026-12-09T03:07:45.7947383Z B39_DEPTH ordinal=1 mode=1 requests=2 first_calls=26 second_calls=72 trials=0 correct=0 wrong=0 published=false setup_A=2683 response_A=31 total_A=17995 replay=true
+2026-12-09T03:07:45.7947970Z B39_DEPTH ordinal=1 mode=2 requests=1 first_calls=27 second_calls=0 trials=7 correct=24 wrong=0 published=true setup_A=2683 response_A=15 total_A=10173 replay=true
+2026-12-09T03:07:45.7948793Z B39_DEPTH ordinal=19 mode=0 requests=2 first_calls=26 second_calls=83 trials=8 correct=24 wrong=0 published=true setup_A=2683 response_A=31 total_A=23741 replay=true
+2026-12-09T03:07:45.7949812Z B39_DEPTH ordinal=19 mode=1 requests=2 first_calls=26 second_calls=68 trials=0 correct=0 wrong=0 published=false setup_A=2683 response_A=31 total_A=17440 replay=true
+2026-12-09T03:07:45.7950676Z B39_DEPTH ordinal=19 mode=2 requests=1 first_calls=27 second_calls=0 trials=7 correct=24 wrong=0 published=true setup_A=2683 response_A=15 total_A=10178 replay=true
+2026-12-09T03:07:45.7952482Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 28.64s
+2026-12-09T03:07:57.1806506Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 249 filtered out; finished in 11.34s
