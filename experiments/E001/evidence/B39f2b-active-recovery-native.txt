@@ -1,0 +1,14 @@
+B39f.2b [CI #48207518094](https://github.com/iFrankStudio/OCEE/actions/runs/48207518094/job/147975058814) @4c96676：原生1/1（14.51s）9轨迹，f.2a回归1/1（3.64s）6轨迹。恢复72正确0错，三无解、三相符控制均无新发布，全复演。正例全费12287/12272/12295A，无解8989/8977/8991A，相符3885/3874/3877A；根15008B/36块，选择器20923B。根214571567bb6c741c2ac204ce1cab6120b7b4a0fa079badebf0dbc02cbae6ec7。旧候选及六证据仍由宿主提供。
+
+2026-12-09T01:46:19.0025796Z B39_RECOVER_SIZE root=214571567bb6c741c2ac204ce1cab6120b7b4a0fa079badebf0dbc02cbae6ec7 bytes=15008 blocks=36 selector_B=20923
+2026-12-09T01:46:19.0028511Z B39_RECOVER kind=0 negative=false unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=7 correct=24 wrong=0 published=true setup_A=3729 response_A=14 total_A=12287 replay=true
+2026-12-09T01:46:19.0030889Z B39_RECOVER kind=0 negative=true unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=0 correct=0 wrong=0 published=false setup_A=3729 response_A=14 total_A=8989 replay=true
+2026-12-09T01:46:19.0033507Z B39_RECOVER kind=0 negative=false unchanged=true old_calls=1 requests=0 filters=0 selections=0 trials=0 correct=0 wrong=0 published=false setup_A=3729 response_A=0 total_A=3885 replay=true
+2026-12-09T01:46:19.0035909Z B39_RECOVER kind=1 negative=false unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=7 correct=24 wrong=0 published=true setup_A=3728 response_A=14 total_A=12272 replay=true
+2026-12-09T01:46:19.0038598Z B39_RECOVER kind=1 negative=true unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=0 correct=0 wrong=0 published=false setup_A=3728 response_A=14 total_A=8977 replay=true
+2026-12-09T01:46:19.0040750Z B39_RECOVER kind=1 negative=false unchanged=true old_calls=1 requests=0 filters=0 selections=0 trials=0 correct=0 wrong=0 published=false setup_A=3728 response_A=0 total_A=3874 replay=true
+2026-12-09T01:46:19.0042448Z B39_RECOVER kind=2 negative=false unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=7 correct=24 wrong=0 published=true setup_A=3729 response_A=15 total_A=12295 replay=true
+2026-12-09T01:46:19.0044594Z B39_RECOVER kind=2 negative=true unchanged=false old_calls=1 requests=1 filters=7 selections=1 trials=0 correct=0 wrong=0 published=false setup_A=3729 response_A=15 total_A=8991 replay=true
+2026-12-09T01:46:19.0046279Z B39_RECOVER kind=2 negative=false unchanged=true old_calls=1 requests=0 filters=0 selections=0 trials=0 correct=0 wrong=0 published=false setup_A=3729 response_A=0 total_A=3877 replay=true
+2026-12-09T01:46:19.0047966Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 244 filtered out; finished in 14.51s
+2026-12-09T01:46:22.7004507Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 244 filtered out; finished in 3.64s
