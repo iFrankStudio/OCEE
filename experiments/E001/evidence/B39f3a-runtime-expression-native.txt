@@ -1,0 +1,17 @@
+B39f.3a [CI #48217295917](https://github.com/iFrankStudio/OCEE/actions/runs/48217295917/job/148008292767) @ebfd988：原生1/1（17.53s）12轨迹，f.2d回归1/1（25.44s）9轨迹。4恢复96正确0错、4无解拒绝、4相符不扩展，全复演。序号1/10/19/28正例9054/9054/9059/9059A、负例5305/5305/5310/5310A、相符1712/1712/1717/1717A，安装各1564A。每次扩展生成8候选，实际筛选27次；正例再7次独立复验，根15149B/39块，筛选解释器1794B、复验2019B。初始旧候选及六证据仍为夹具，非端到端。
+
+2026-12-09T02:59:28.7786700Z B39_RUNTIME_SIZE root=df31a8dc42ee486c197347984c5fd7b6ae538696491de19acf56466ab176b9b5 root_B=15149 blocks=39 mutation=0dabc036926d58742d3a3a60073ed0b45ea034d9384c864a31d346d5135c7307 mutation_B=1794 verification=2ef20a5ef9988d67167dd3953dece45a045bb2a9e1401b3a4d7ba37dea33fae0 verification_B=2019
+2026-12-09T02:59:28.7789631Z B39_RUNTIME ordinal=1 mode=0 old_calls=1 requests=1 generated=8 screen_calls=27 trials=7 correct=24 wrong=0 published=true setup_A=1564 response_A=15 total_A=9054 replay=true
+2026-12-09T02:59:28.7791121Z B39_RUNTIME ordinal=1 mode=1 old_calls=1 requests=1 generated=8 screen_calls=27 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=15 total_A=5305 replay=true
+2026-12-09T02:59:28.7792763Z B39_RUNTIME ordinal=1 mode=2 old_calls=1 requests=0 generated=0 screen_calls=0 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=0 total_A=1712 replay=true
+2026-12-09T02:59:28.7794071Z B39_RUNTIME ordinal=10 mode=0 old_calls=1 requests=1 generated=8 screen_calls=27 trials=7 correct=24 wrong=0 published=true setup_A=1564 response_A=15 total_A=9054 replay=true
+2026-12-09T02:59:28.7795349Z B39_RUNTIME ordinal=10 mode=1 old_calls=1 requests=1 generated=8 screen_calls=27 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=15 total_A=5305 replay=true
+2026-12-09T02:59:28.7796622Z B39_RUNTIME ordinal=10 mode=2 old_calls=1 requests=0 generated=0 screen_calls=0 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=0 total_A=1712 replay=true
+2026-12-09T02:59:28.7797792Z B39_RUNTIME ordinal=19 mode=0 old_calls=1 requests=1 generated=8 screen_calls=27 trials=7 correct=24 wrong=0 published=true setup_A=1564 response_A=15 total_A=9059 replay=true
+2026-12-09T02:59:28.7798928Z B39_RUNTIME ordinal=19 mode=1 old_calls=1 requests=1 generated=8 screen_calls=27 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=15 total_A=5310 replay=true
+2026-12-09T02:59:28.7800231Z B39_RUNTIME ordinal=19 mode=2 old_calls=1 requests=0 generated=0 screen_calls=0 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=0 total_A=1717 replay=true
+2026-12-09T02:59:28.7801536Z B39_RUNTIME ordinal=28 mode=0 old_calls=1 requests=1 generated=8 screen_calls=27 trials=7 correct=24 wrong=0 published=true setup_A=1564 response_A=15 total_A=9059 replay=true
+2026-12-09T02:59:28.7802980Z B39_RUNTIME ordinal=28 mode=1 old_calls=1 requests=1 generated=8 screen_calls=27 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=15 total_A=5310 replay=true
+2026-12-09T02:59:28.7804324Z B39_RUNTIME ordinal=28 mode=2 old_calls=1 requests=0 generated=0 screen_calls=0 trials=0 correct=0 wrong=0 published=false setup_A=1564 response_A=0 total_A=1717 replay=true
+2026-12-09T02:59:28.7806677Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 17.53s
+2026-12-09T02:59:54.2773975Z test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 247 filtered out; finished in 25.44s
