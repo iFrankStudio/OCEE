@@ -273,7 +273,7 @@
                 (format!("/self/versions/{bh}"),deep.canonical_bytes()),(format!("/self/versions/{sh}"),score.canonical_bytes()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),
                 (B39_EXAMPLES.into(),initial.clone()),("/self/active".into(),if full{lh.as_bytes().to_vec()}else{rh.as_bytes().to_vec()})]{
-                if full&&key==B39_OLD_CANDIDATE{continue;}
+                if full&&(key==B39_OLD_CANDIDATE||key=="/self/active"){continue;}
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
@@ -289,6 +289,10 @@
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
                 }
+            }
+            if full{
+                let a=Action::Write{actor:ORGANISM_ID,key:"/self/active".into(),bytes:lh.as_bytes().to_vec(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;let mut switched=false;let mut selected=false;let mut trials=0usize;let mut saved=false;let mut loaded=false;let mut outputs=0usize;
             let mut target=prior.to_vec();target.extend([1,3,0,3]);let mut record=vec![];
