@@ -204,6 +204,34 @@
         p.validate().expect("B39 indexed canonical partition");p
     }
 
+    // B39f.3n: canonical representatives have static feature indices,
+    // combine masks and depth flags. Decode these once at tool generation,
+    // not once per live candidate. Actual feature values are still read
+    // from the current query; no prediction or observation is cached.
+    fn b39_decoded_partition_tool()->Program{
+        let mut p=b39_indexed_partition_tool();
+        let reps=b39_canonical_ordinals();
+        let desc=reps.iter().map(|&j|b39_ordinal_rule(j)).collect::<Vec<_>>();
+        let mut table=vec![];
+        for field in 0..4{table.extend(desc.iter().map(|d|d[field]));}
+        let i=|id,op|Instruction{id,op};
+        let blocks=&mut p.functions[0].blocks;
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.iter_mut().find(|i|i.id==6).unwrap().op=literal(&table);
+        let predict=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        predict.instructions.retain(|i|!matches!(i.id,50|10|11|12|13|17|18|19|20|21|22));
+        let mut prefix=vec![i(17,Op::ByteAt(6,3)),i(10,Op::ConstU32(29)),
+            i(11,Op::Add(3,10)),i(19,Op::ByteAt(6,11)),
+            i(12,Op::Add(11,10)),i(21,Op::ByteAt(6,12)),
+            i(13,Op::Add(12,10)),i(22,Op::ByteAt(6,13)),
+            i(51,Op::ConstU32(2))];
+        for ins in &mut predict.instructions{
+            if let Op::Div(a,b)=&mut ins.op{if *a==22&&*b==12{*b=51;}}
+        }
+        prefix.append(&mut predict.instructions);predict.instructions=prefix;
+        p.validate().expect("B39 decoded canonical partition");p
+    }
+
     // B39e.1: decide sufficiency by exact live representative count,
     // not by how many syntactic descriptors happen to survive.
     fn b39_query_sufficiency_root(ih:&str,fh:&str,dh:&str)->Program{
