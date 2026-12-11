@@ -5,7 +5,7 @@
         let partition=b39_sparse_partition_tool();let dh=partition.content_hash().unwrap();
         let single_filter=b39_single_depth_filter();let mh=single_filter.content_hash().unwrap();
         let interp=b39_append_expression_interpreter(true);let ih=interp.content_hash().unwrap();
-        let deep_filter=b39_batched_depth_filter();let bh=deep_filter.content_hash().unwrap();
+        let deep_filter=b39_compact_depth_filter();let bh=deep_filter.content_hash().unwrap();
         let selector=b39_compact_depth_selector();let sh=selector.content_hash().unwrap();
         let deep_verify=b39_double_expression_interpreter(true);let dv=deep_verify.content_hash().unwrap();
         let recovery=b39_add_handoff_challenge(b39_single_batch_depth_root(&oh,&mh,&ih,&bh,&sh,&dv),&oh,&ih);let rh=recovery.content_hash().unwrap();
@@ -122,6 +122,7 @@
             // Include every canonical prior and all 0/1/2 appended edits.
             // Group surviving descriptions by finite holdout prediction signature;
             // equal signatures are not a proof of global semantic equivalence.
+            let observed=&examples[..if outside{examples.len()}else{6}];
             let mut holdouts=(1..=24usize).map(|n|(0..8*n).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>()).collect::<Vec<_>>();
             let alphabet=[0u8,1,2,3,127,128,255];
             for &a in &alphabet{
@@ -131,7 +132,7 @@
                     for &c in &alphabet{holdouts.push(vec![a,b,c]);}
                 }
             }
-            holdouts.retain(|x|!examples.iter().any(|e|e.input==*x));
+            holdouts.retain(|x|!observed.iter().any(|e|e.input==*x));
             let truth_signature=holdouts.iter().map(|x|truth(x)).collect::<Vec<_>>();
             let mut global_counts=[0usize;3];
             let mut global_live=[0usize;3];
@@ -145,7 +146,7 @@
                     2=>b39_double_expression_value(d,x),
                     _=>unreachable!(),
                 };
-                if examples.iter().all(|e|value(&e.input)==e.output){
+                if observed.iter().all(|e|value(&e.input)==e.output){
                     global_live[depth]+=1;
                     let signature=holdouts.iter().map(|x|value(x)).collect::<Vec<_>>();
                     *global_signatures.entry(signature).or_default()+=1;
@@ -164,7 +165,7 @@
             assert_eq!(global_counts,[reps.len(),reps.len()*8,reps.len()*64]);
             let global_correct=global_signatures.get(&truth_signature).copied().unwrap_or(0);
             if !negative{assert!(global_correct>0,"true description absent from matched fixed grammar");}
-            println!("B39_DEPTH_MATCHED_AUDIT ordinal={ordinal} mode={mode} observations={} holdouts={} counts={global_counts:?} live={global_live:?} signatures={} correct_descriptions={global_correct}",examples.len(),holdouts.len(),global_signatures.len());
+            println!("B39_DEPTH_MATCHED_AUDIT ordinal={ordinal} mode={mode} observations={} holdouts={} counts={global_counts:?} live={global_live:?} signatures={} correct_descriptions={global_correct}",observed.len(),holdouts.len(),global_signatures.len());
             let labels=(3..=examples.len()).map(|n|serde_json::to_vec(&examples[..n]).unwrap()).collect::<Vec<_>>();
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
