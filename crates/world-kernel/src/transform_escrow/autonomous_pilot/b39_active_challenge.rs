@@ -381,7 +381,7 @@
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         // B39f.4m: same unified installation, with two causal seventh-label controls.
-        for arm in 0..21usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
+        for arm in 0..23usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
             if arm!=0&&arm!=4&&arm!=17&&!changed{continue;}
             if arm==17&&changed{continue;}
             // B39f.4n: cross-check the shared graph on a second prior for
@@ -396,14 +396,15 @@
             if matches!(arm,10|11)&&ordinal!=1{continue;}
             if arm==12&&!matches!(ordinal,1|28){continue;}
             if matches!(arm,2|3)&&ordinal!=28{continue;}
-            let full=arm>=4;let unified_case=arm>=13;let shallow_case=matches!(arm,5|6|13|14);let ambiguous=arm==7;
+            let full=arm>=4;let unified_case=arm>=13;let shallow_case=matches!(arm,5|6|13|14|21);let ambiguous=arm==7;
             let pair_zero=matches!(arm,10|19);let pair_stale=matches!(arm,11|20);
-            let recover=arm==1||(full&&changed&&!ambiguous&&!pair_zero&&!pair_stale);let retain=full&&!changed;
+            let handoff_stale=matches!(arm,21|22);
+            let recover=arm==1||(full&&changed&&!ambiguous&&!pair_zero&&!pair_stale&&!handoff_stale);let retain=full&&!changed;
             let pair_case=(8..12).contains(&arm)||matches!(arm,15|18|19|20);let adaptive_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if unified_case{&uch}else if adaptive_case{&pch}else if expanded{&mch}else{&ch};
             let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,if full{&sph}else{&sh},true,if arm==0{None}else{Some(consumer_hash)},u32::from(full),full);let rh=root.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&fh,if unified_case{&lph}else{&ph},&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
-            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if matches!(arm,5|13){y+last}else if matches!(arm,6|14){y^last}else if ambiguous||matches!(arm,8|10|11|15|19|20){y+last+last}else if matches!(arm,9|18){(y+last)^last}else{(y^last)+last}};
+            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if matches!(arm,5|13|21){y+last}else if matches!(arm,6|14){y^last}else if ambiguous||matches!(arm,8|10|11|15|19|20){y+last+last}else if matches!(arm,9|18){(y+last)^last}else{(y^last)+last}};
             let mut labels=observations.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
             assert!(labels.iter().all(|e|b39_rule_value(prior,&e.input)==e.output));
             let initial=serde_json::to_vec(&labels[..if full{3}else{5}]).unwrap();
@@ -455,7 +456,7 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;let mut switched=false;let mut selected=false;let mut trials=0usize;let mut saved=false;let mut loaded=false;let mut outputs=0usize;
-            let mut target=prior.to_vec();if matches!(arm,5|13){target.extend([0,3]);}else if matches!(arm,6|14){target.extend([1,3]);}else if ambiguous||matches!(arm,8|10|11|15|19|20){target.extend([0,3,0,3]);}else if matches!(arm,9|18){target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
+            let mut target=prior.to_vec();if matches!(arm,5|13|21){target.extend([0,3]);}else if matches!(arm,6|14){target.extend([1,3]);}else if ambiguous||matches!(arm,8|10|11|15|19|20){target.extend([0,3,0,3]);}else if matches!(arm,9|18){target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
             let mut response_cost=0u64;
@@ -588,7 +589,8 @@
                         if unified_case{
                             let deep_count=bytes[37..45].iter().map(|v|v.count_ones()).sum::<u32>();
                             if pair_case{assert_eq!(bytes[36],0);assert_eq!(deep_count,2);}
-                            if arm==16{assert_eq!(bytes[36],0);assert_eq!(deep_count,1);}
+                            if matches!(arm,16|22){assert_eq!(bytes[36],0);assert_eq!(deep_count,1);}
+                            if arm==21{assert_eq!(bytes[36].count_ones(),1);}
                         }
                         record=bytes;carried=true;
                     },
@@ -598,9 +600,9 @@
                         assert!(w.state.organisms[&ORGANISM_ID].vm_continuation.is_none());
                         // Causal interventions occur after the genuine producer
                         // writes the record, before the consumer reads it.
-                        if arm==2{
+                        if arm==2||handoff_stale{
                             labels[0].output+=1;
-                            let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(1)};
+                            let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(if handoff_stale{3}else{1})};
                             let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;
                         }else if arm==3{
                             let a=Action::Write{actor:ORGANISM_ID,key:B39_OLD_CANDIDATE.into(),bytes:b39_ordinal_rule(19).to_vec(),expected_version:Some(0)};
@@ -644,7 +646,7 @@
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
             assert!(requested&&verified);assert_eq!(carried,changed);
-            assert_eq!((s,d,scored,reads),if pair_stale{(6,6,4,4)}else if pair_case{(7,7,4,4)}else if changed{(6,6,4,if recover||arm==2||ambiguous{3}else{2})}else{(5,5,4,2)});
+            assert_eq!((s,d,scored,reads),if pair_stale{(6,6,4,4)}else if pair_case{(7,7,4,4)}else if changed{(6,6,4,if recover||arm==2||ambiguous||handoff_stale{3}else{2})}else{(5,5,4,2)});
             assert_eq!(w.state.objects.contains_key(B39_RULE),retain);assert_eq!(w.state.objects.contains_key(B39_EXPANDED_RULE),recover);
             assert_eq!((switched,selected,saved,loaded),(arm!=0&&changed,recover||ambiguous||pair_zero,recover||retain,recover||retain));assert_eq!((trials,outputs),if recover{(if pair_case{7}else{6},24)}else if retain{(0,24)}else{(0,0)});
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if recover||retain{24}else if arm>=2{u32::MAX}else{u32::from(changed)})));
