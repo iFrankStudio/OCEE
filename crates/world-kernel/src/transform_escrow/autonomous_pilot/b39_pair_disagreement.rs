@@ -186,3 +186,56 @@
         ]);
         p.validate().expect("B39 pair recovery");p
     }
+
+
+    // B39f.4i: one common two-depth consumer chooses direct recovery or
+    // an additional probe from the actual bound survivor cardinality.
+    // Nonzero shallow mask is still outside this module's contract.
+    fn b39_adaptive_double_recovery_root(old:&str,selector:&str,verify:&str,pair:&str,filter:&str)->Program{
+        let mut p=b39_pair_recovery_root(old,selector,verify,pair,filter);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let q=blocks.iter_mut().find(|q|q.id=="pair_init").unwrap();
+        q.instructions.truncate(3);
+        // Count all 9 bytes (the preceding gate guarantees single=0).
+        // Static table contains only byte population counts.
+        let table=(0..=255u32).map(|v|v.count_ones() as u8).collect::<Vec<_>>();
+        q.instructions.extend([i(10+10,literal(&table)),i(21,Op::ConstU32(0))]);
+        let mut n=100u32;let mut count=21;
+        for k in 0..9u32{
+            q.instructions.extend([i(n,Op::ConstU32(k)),i(n+1,Op::ByteAt(81,n)),i(n+2,Op::ByteAt(20,n+1)),i(n+3,Op::Add(count,n+2))]);
+            count=n+3;n+=4;
+        }
+        q.instructions.extend([i(22,Op::ConstU32(1)),i(23,Op::EqU32(count,22)),i(75,Op::ConstU32(6))]);
+        q.terminator=Terminator::Branch{condition:23,if_true:"select".into(),true_args:vec![81,90,70,75],
+            if_false:"adaptive_pair_gate".into(),false_args:vec![81,90,70,count]};
+        blocks.push(Block{id:"adaptive_pair_gate".into(),params:vec![b(80),b(90),b(70),u(73)],
+            instructions:vec![i(10,Op::ConstU32(2)),i(11,Op::EqU32(73,10)),i(71,Op::ConstU32(0))],
+            terminator:Terminator::Branch{condition:11,if_true:"pair_loop".into(),true_args:vec![80,90,70,71],
+                if_false:"failed".into(),false_args:vec![]}});
+        let q=blocks.iter_mut().find(|q|q.id=="pair_intersect").unwrap();
+        q.instructions.push(i(75,Op::ConstU32(7)));
+        if let Terminator::Jump{args,..}=&mut q.terminator{args.push(75);}else{unreachable!()}
+        // Preserve the evidence count across yields (before feedback).
+        // The seven-iteration bound remains a hard limit; direct recovery
+        // reaches the same publication block after exactly six checks.
+        for name in ["select","select_ok","select_decode","verify_loop","verify_call","verify_ok","verify_compare"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            if let Some(pos)=q.params.iter().position(|p|p.id==2){q.params.insert(pos,u(75));}else{q.params.push(u(75));}
+            match &mut q.terminator{
+                Terminator::Yield{next_args,..}=>next_args.push(75),
+                Terminator::Branch{true_args,..}=>{
+                    if let Some(pos)=true_args.iter().position(|&id|id==2){true_args.insert(pos,75);}else{true_args.push(75);}
+                },
+                Terminator::RepeatBounded{body_args,..}=>body_args.push(75),
+                _=>unreachable!()
+            }
+        }
+        let q=blocks.iter_mut().find(|q|q.id=="verify_call").unwrap();
+        q.id="verify_call_actual".into();
+        blocks.push(Block{id:"verify_call".into(),params:vec![b(70),b(90),u(71),u(75)],
+            instructions:vec![i(10,Op::EqU32(71,75))],
+            terminator:Terminator::Branch{condition:10,if_true:"save".into(),true_args:vec![90],
+                if_false:"verify_call_actual".into(),false_args:vec![70,90,71,75]}});
+        p.validate().expect("B39 adaptive double recovery");p
+    }
