@@ -62,6 +62,59 @@
         p.validate().expect("B39 compact depth mask");p
     }
 
+    // B39f.3l: factor the second edit into eight inverse targets.
+    // Contract: a valid prior and 1..=255 input bytes imply all predictions
+    // are <= 6*255=1530. Reject labels >=2048 before bounded equality.
+    // For Add, (label-feature) mod 2048 is sufficient: both the actual
+    // prediction and the admitted label are below 2048. For XOR, inversion
+    // is exact. All 64 ordered candidate bits are still evaluated.
+    fn b39_factored_depth_filter()->Program{
+        let mut p=b39_compact_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let entry=&mut blocks[0];
+        entry.instructions.retain(|i|i.id<100);
+        entry.instructions.extend([
+            Instruction{id:46,op:Op::ConstU32(2048)},
+            Instruction{id:47,op:Op::Div(12,46)},
+            Instruction{id:48,op:Op::EqU32(47,1)},
+        ]);
+        let ctx=vec![44,13,14,15,17,12,2,45];
+        entry.terminator=Terminator::Branch{condition:48,if_true:"compare".into(),
+            true_args:ctx.clone(),if_false:"empty".into(),false_args:vec![]};
+        let mut ins=vec![Instruction{id:49,op:Op::ConstU32(2047)}];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(Instruction{id,op});id};
+        let features=[13,14,15,17];
+        let mut first=vec![];let mut inverse=vec![];
+        for o in 0..2{for f in features{
+            first.push(emit(if o==0{Op::Add(44,f)}else{Op::Xor(44,f)}));
+            let z=emit(if o==0{Op::Sub(12,f)}else{Op::Xor(12,f)});
+            inverse.push(if o==0{emit(Op::And(z,49))}else{z});
+        }}
+        let mut bytes=vec![];
+        for a in first{
+            let mut flags=vec![];
+            for &z in &inverse{
+                let d=emit(Op::Xor(a,z));
+                let minus=emit(Op::Sub(d,2));
+                flags.push(emit(Op::Div(minus,45)));
+            }
+            let mut acc=flags[7];
+            for &f in flags[..7].iter().rev(){
+                let double=emit(Op::Add(acc,acc));acc=emit(Op::Add(double,f));
+            }
+            bytes.push(emit(Op::PackByte(acc)));
+        }
+        let lo=emit(Op::Concat4(bytes[0],bytes[1],bytes[2],bytes[3]));
+        let hi=emit(Op::Concat4(bytes[4],bytes[5],bytes[6],bytes[7]));
+        let result=emit(Op::Concat(lo,hi));
+        blocks.push(Block{id:"compare".into(),params:ctx.into_iter().map(|id|Param{id,ty:Type::U32}).collect(),
+            instructions:ins,terminator:Terminator::Return{value:result}});
+        blocks.push(Block{id:"empty".into(),params:vec![],instructions:vec![Instruction{id:1,op:literal(&[0u8;8])}],
+            terminator:Terminator::Return{value:1}});
+        p.validate().expect("B39 factored exact depth mask");p
+    }
+
     // Only one set bit permits construction. The ordinal is decoded
     // arithmetically, with no table of complete expression descriptions.
     fn b39_batched_depth_selector()->Program{
