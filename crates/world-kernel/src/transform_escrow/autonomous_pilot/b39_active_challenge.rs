@@ -373,24 +373,28 @@
         let mixed_consumer=b39_bound_recovery_root(&oh,&msh,&vh,Some(&avh));let mch=mixed_consumer.content_hash().unwrap();
         let pair=b39_pair_disagreement_tool();let psh=pair.content_hash().unwrap();
         let pair_consumer=b39_adaptive_double_recovery_root(&oh,&dh,&vh,&psh,&jh);let pch=pair_consumer.content_hash().unwrap();
+        let shared=b39_shared_depth_interpreter();let uvh=shared.content_hash().unwrap();
+        let unified=b39_unified_recovery_root(&oh,&dh,&uvh,&psh,&jh);let uch=unified.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_growing_partition_tool();let ph=partition.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
-        for arm in 0..13usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
-            if arm!=0&&arm!=4&&!changed{continue;}
+        for arm in 0..19usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
+            if arm!=0&&arm!=4&&arm!=17&&!changed{continue;}
+            if arm==17&&changed{continue;}
+            if arm>=13&&ordinal!=1{continue;}
             if (7..12).contains(&arm)&&ordinal>=19{continue;}
             if matches!(arm,10|11)&&ordinal!=1{continue;}
             if arm==12&&!matches!(ordinal,1|28){continue;}
             if matches!(arm,2|3)&&ordinal!=28{continue;}
-            let full=arm>=4;let shallow_case=matches!(arm,5|6);let ambiguous=arm==7;
+            let full=arm>=4;let unified_case=arm>=13;let shallow_case=matches!(arm,5|6|13|14);let ambiguous=arm==7;
             let pair_zero=arm==10;let pair_stale=arm==11;
             let recover=arm==1||(full&&changed&&!ambiguous&&!pair_zero&&!pair_stale);let retain=full&&!changed;
-            let pair_case=(8..12).contains(&arm);let adaptive_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if adaptive_case{&pch}else if expanded{&mch}else{&ch};
+            let pair_case=(8..12).contains(&arm)||matches!(arm,15|18);let adaptive_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if unified_case{&uch}else if adaptive_case{&pch}else if expanded{&mch}else{&ch};
             let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,if full{&sph}else{&sh},true,if arm==0{None}else{Some(consumer_hash)},u32::from(full),full);let rh=root.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&fh,&ph,&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
-            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if arm==5{y+last}else if arm==6{y^last}else if ambiguous||arm==8||matches!(arm,10|11){y+last+last}else if arm==9{(y+last)^last}else{(y^last)+last}};
+            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if matches!(arm,5|13){y+last}else if matches!(arm,6|14){y^last}else if ambiguous||matches!(arm,8|10|11|15){y+last+last}else if matches!(arm,9|18){(y+last)^last}else{(y^last)+last}};
             let mut labels=observations.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
             assert!(labels.iter().all(|e|b39_rule_value(prior,&e.input)==e.output));
             let initial=serde_json::to_vec(&labels[..if full{3}else{5}]).unwrap();
@@ -427,7 +431,7 @@
                 assert!(!w.state.objects.contains_key(B39_OLD_CANDIDATE));
             }
             if arm!=0{
-                for (key,bytes) in [(format!("/self/versions/{}",if expanded{&msh}else{&dh}),if expanded{multi.canonical_bytes()}else{selector.canonical_bytes()}),(format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{consumer_hash}"),if adaptive_case{pair_consumer.canonical_bytes()}else if expanded{mixed_consumer.canonical_bytes()}else{consumer.canonical_bytes()}),(format!("/self/versions/{avh}"),shallow.canonical_bytes())]{
+                for (key,bytes) in [(format!("/self/versions/{}",if expanded{&msh}else{&dh}),if expanded{multi.canonical_bytes()}else{selector.canonical_bytes()}),(format!("/self/versions/{}",if unified_case{&uvh}else{&vh}),if unified_case{shared.canonical_bytes()}else{verify.canonical_bytes()}),(format!("/self/versions/{consumer_hash}"),if unified_case{unified.canonical_bytes()}else if adaptive_case{pair_consumer.canonical_bytes()}else if expanded{mixed_consumer.canonical_bytes()}else{consumer.canonical_bytes()}),(format!("/self/versions/{avh}"),shallow.canonical_bytes())]{
                     if !expanded&&key==format!("/self/versions/{avh}"){continue;}
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
@@ -442,7 +446,7 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;let mut switched=false;let mut selected=false;let mut trials=0usize;let mut saved=false;let mut loaded=false;let mut outputs=0usize;
-            let mut target=prior.to_vec();if arm==5{target.extend([0,3]);}else if arm==6{target.extend([1,3]);}else if ambiguous||arm==8||matches!(arm,10|11){target.extend([0,3,0,3]);}else if arm==9{target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
+            let mut target=prior.to_vec();if matches!(arm,5|13){target.extend([0,3]);}else if matches!(arm,6|14){target.extend([1,3]);}else if ambiguous||matches!(arm,8|10|11|15){target.extend([0,3,0,3]);}else if matches!(arm,9|18){target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
             let mut response_cost=0u64;
@@ -598,11 +602,12 @@
                         if arm==12{assert_eq!(record[37..45].iter().map(|v|v.count_ones()).sum::<u32>(),1);assert!(!pair_requested);}
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(if ambiguous||pair_zero{vec![]}else{target.clone()}));selected=true;
                     },
-                    Some(Action::Exec{program_hash,input,..}) if program_hash==vh||program_hash==avh=>{
-                        assert!(recover&&selected);assert_eq!(program_hash,if shallow_case{avh.clone()}else{vh.clone()});
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==vh||program_hash==avh||program_hash==uvh=>{
+                        if unified_case&&shallow_case&&!selected{assert!(switched&&record[36].count_ones()==1);selected=true;}
+                        assert!(recover&&selected);assert_eq!(program_hash,if unified_case{uvh.clone()}else if shallow_case{avh.clone()}else{vh.clone()});
                         let x=if !saved{assert!(trials<if pair_case{7}else{6});let x=labels[trials].input.clone();trials+=1;x}
                             else{assert!(loaded&&outputs<24);let x=(0..8*(outputs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();outputs+=1;x};
-                        let mut expected=target.clone();expected.extend(&x);assert_eq!(input,expected);
+                        let mut expected=if unified_case{vec![target.len() as u8]}else{vec![]};expected.extend(&target);expected.extend(&x);assert_eq!(input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key==B39_RULE=>{
