@@ -372,24 +372,25 @@
         let shallow=b39_append_expression_interpreter(true);let avh=shallow.content_hash().unwrap();
         let mixed_consumer=b39_bound_recovery_root(&oh,&msh,&vh,Some(&avh));let mch=mixed_consumer.content_hash().unwrap();
         let pair=b39_pair_disagreement_tool();let psh=pair.content_hash().unwrap();
-        let pair_consumer=b39_pair_recovery_root(&oh,&dh,&vh,&psh,&jh);let pch=pair_consumer.content_hash().unwrap();
+        let pair_consumer=b39_adaptive_double_recovery_root(&oh,&dh,&vh,&psh,&jh);let pch=pair_consumer.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_growing_partition_tool();let ph=partition.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
-        for arm in 0..12usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
+        for arm in 0..13usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
             if arm!=0&&arm!=4&&!changed{continue;}
-            if arm>=7&&ordinal>=19{continue;}
-            if arm>=10&&ordinal!=1{continue;}
+            if (7..12).contains(&arm)&&ordinal>=19{continue;}
+            if matches!(arm,10|11)&&ordinal!=1{continue;}
+            if arm==12&&!matches!(ordinal,1|28){continue;}
             if matches!(arm,2|3)&&ordinal!=28{continue;}
             let full=arm>=4;let shallow_case=matches!(arm,5|6);let ambiguous=arm==7;
             let pair_zero=arm==10;let pair_stale=arm==11;
             let recover=arm==1||(full&&changed&&!ambiguous&&!pair_zero&&!pair_stale);let retain=full&&!changed;
-            let pair_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if pair_case{&pch}else if expanded{&mch}else{&ch};
+            let pair_case=(8..12).contains(&arm);let adaptive_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if adaptive_case{&pch}else if expanded{&mch}else{&ch};
             let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,if full{&sph}else{&sh},true,if arm==0{None}else{Some(consumer_hash)},u32::from(full),full);let rh=root.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&fh,&ph,&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
-            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if arm==5{y+last}else if arm==6{y^last}else if ambiguous||arm==8||arm>=10{y+last+last}else if arm==9{(y+last)^last}else{(y^last)+last}};
+            let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if arm==5{y+last}else if arm==6{y^last}else if ambiguous||arm==8||matches!(arm,10|11){y+last+last}else if arm==9{(y+last)^last}else{(y^last)+last}};
             let mut labels=observations.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
             assert!(labels.iter().all(|e|b39_rule_value(prior,&e.input)==e.output));
             let initial=serde_json::to_vec(&labels[..if full{3}else{5}]).unwrap();
@@ -426,13 +427,13 @@
                 assert!(!w.state.objects.contains_key(B39_OLD_CANDIDATE));
             }
             if arm!=0{
-                for (key,bytes) in [(format!("/self/versions/{}",if expanded{&msh}else{&dh}),if expanded{multi.canonical_bytes()}else{selector.canonical_bytes()}),(format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{consumer_hash}"),if pair_case{pair_consumer.canonical_bytes()}else if expanded{mixed_consumer.canonical_bytes()}else{consumer.canonical_bytes()}),(format!("/self/versions/{avh}"),shallow.canonical_bytes())]{
+                for (key,bytes) in [(format!("/self/versions/{}",if expanded{&msh}else{&dh}),if expanded{multi.canonical_bytes()}else{selector.canonical_bytes()}),(format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{consumer_hash}"),if adaptive_case{pair_consumer.canonical_bytes()}else if expanded{mixed_consumer.canonical_bytes()}else{consumer.canonical_bytes()}),(format!("/self/versions/{avh}"),shallow.canonical_bytes())]{
                     if !expanded&&key==format!("/self/versions/{avh}"){continue;}
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
                 }
             }
-            if pair_case{
+            if adaptive_case{
                 let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{psh}"),bytes:pair.canonical_bytes(),expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
@@ -441,7 +442,7 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;let mut switched=false;let mut selected=false;let mut trials=0usize;let mut saved=false;let mut loaded=false;let mut outputs=0usize;
-            let mut target=prior.to_vec();if arm==5{target.extend([0,3]);}else if arm==6{target.extend([1,3]);}else if ambiguous||arm==8||arm>=10{target.extend([0,3,0,3]);}else if arm==9{target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
+            let mut target=prior.to_vec();if arm==5{target.extend([0,3]);}else if arm==6{target.extend([1,3]);}else if ambiguous||arm==8||matches!(arm,10|11){target.extend([0,3,0,3]);}else if arm==9{target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
             let mut response_cost=0u64;
@@ -594,6 +595,7 @@
                         assert_eq!(program_hash,if expanded{msh.clone()}else{dh.clone()});
                         let mut expected=prior.to_vec();if pair_case{assert!(pair_requested);expected.extend(record[37..45].iter().zip(&masks[6][1..]).map(|(a,b)|a&b));if pair_zero{assert!(expected[4..].iter().all(|&v|v==0));}}else{expected.extend(&record[if expanded{36}else{37}..45]);}assert_eq!(input,expected);
                         if shallow_case{assert_eq!(record[36].count_ones(),1);}else{assert_eq!(record[36],0);}
+                        if arm==12{assert_eq!(record[37..45].iter().map(|v|v.count_ones()).sum::<u32>(),1);assert!(!pair_requested);}
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(if ambiguous||pair_zero{vec![]}else{target.clone()}));selected=true;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==vh||program_hash==avh=>{
