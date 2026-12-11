@@ -368,3 +368,101 @@
             println!("B39_DEPTH_HANDOFF alternate={alternate} batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={} wrong={wrong} rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true",execs-wrong);
         }}
     }
+
+
+    // B39f.3r: paid primitive for prior-agreement scoring.
+    // Input = prior4 || live-single byte || live-double8 || nonempty query.
+    // Score counts surviving edit descriptors agreeing with the prior's
+    // prediction, not an observed label. No candidate answer is supplied.
+    fn b39_prior_agreement_tool()->Program{
+        let mut p=b39_factored_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        blocks.retain(|q|q.id=="entry");
+        let entry=&mut blocks[0];
+        entry.instructions.retain(|i|i.id<=5||(13..=45).contains(&i.id));
+        let i=|id,op|Instruction{id,op};
+        entry.instructions.splice(5..5,[
+            i(6,Op::ConstU32(13)),i(7,Op::Len(0)),i(8,Op::Sub(7,6)),
+            i(10,Op::Slice(0,6,8)),i(9,Op::ConstU32(9)),
+            i(50,Op::Slice(0,5,9)),
+        ]);
+        let ctx=vec![44,13,14,15,17,1,2,45,50];
+        entry.terminator=Terminator::Jump{target:"score".into(),args:ctx.clone()};
+        let mut ins=vec![];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let features=[13,14,15,17];
+        let mut first=vec![];
+        for o in 0..2{for f in features{
+            first.push(emit(if o==0{Op::Add(44,f)}else{Op::Xor(44,f)}));
+        }}
+        let mut count=1u32;
+        // Direct per-bit intersection, using live mask bytes from the caller.
+        for row in 0..9u32{
+            let index=emit(Op::ConstU32(row));
+            let live=emit(Op::ByteAt(50,index));
+            for k in 0..8u32{
+                let feature=features[(k%4) as usize];
+                let pred=if row==0{first[k as usize]}else{
+                    let a=first[(row-1) as usize];
+                    emit(if k<4{Op::Add(a,feature)}else{Op::Xor(a,feature)})
+                };
+                // All predictions <2048 under the existing input contract.
+                let diff=emit(Op::Xor(pred,44));
+                let prev=emit(Op::Sub(diff,2));
+                let equal=emit(Op::Div(prev,45));
+                let weight=emit(Op::ConstU32(1<<k));
+                let masked=emit(Op::And(live,weight));
+                let bit=emit(Op::Div(masked,weight));
+                let surviving=emit(Op::And(equal,bit));
+                count=emit(Op::Add(count,surviving));
+            }
+        }
+        blocks.push(Block{id:"score".into(),params:ctx.into_iter().map(|id|Param{id,ty:if id==50{Type::Bytes}else{Type::U32}}).collect(),
+            instructions:ins,terminator:Terminator::Return{value:count}});
+        p.functions[0].returns=Type::U32;
+        p.validate().expect("B39 prior-agreement score");p
+    }
+
+    // Isolated native calibration; masks are independently constructed by
+    // the host from five observations, not yet acquired by an active root.
+    #[test]
+    fn s29_b39_depth_handoff_native_prior_agreement(){
+        let tool=b39_prior_agreement_tool();let hash=tool.content_hash().unwrap();
+        let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
+        let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            let predict=|row:usize,k:usize,x:&[u8]|{
+                let mut d=prior.to_vec();
+                if row==0{d.extend([(k/4) as u8,(k%4) as u8]);b39_append_expression_value(&d,x)}
+                else{let a=row-1;d.extend([(a/4) as u8,(a%4) as u8,(k/4) as u8,(k%4) as u8]);b39_double_expression_value(&d,x)}
+            };
+            let mut live=vec![0u8;9];
+            for row in 0..9{for k in 0..8{
+                if observations.iter().all(|x|predict(row,k,x)==b39_rule_value(prior,x)){live[row]|=1<<k;}
+            }}
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+            let setup=t.gas_charged+t.vm_gas_charged;let mut fees=setup;
+            let mut scores=vec![];
+            for x in &menu{
+                let mut expected=0u32;
+                for row in 0..9{for k in 0..8{
+                    if live[row]&(1<<k)!=0&&predict(row,k,x)==b39_rule_value(prior,x){expected+=1;}
+                }}
+                let mut input=prior.to_vec();input.extend(&live);input.extend(x);
+                let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;scores.push(expected);
+            }
+            let chosen=(0..menu.len()).min_by_key(|&j|(scores[j],j)).unwrap();
+            assert_eq!(chosen,match ordinal{1|10=>0,19=>2,28=>3,_=>unreachable!()});
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_PRIOR_AGREEMENT ordinal={ordinal} scores={scores:?} chosen={chosen} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+        }
+    }
