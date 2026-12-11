@@ -5,7 +5,7 @@
         let partition=b39_sparse_partition_tool();let dh=partition.content_hash().unwrap();
         let single_filter=b39_single_depth_filter();let mh=single_filter.content_hash().unwrap();
         let interp=b39_append_expression_interpreter(true);let ih=interp.content_hash().unwrap();
-        let deep_filter=b39_compact_depth_filter();let bh=deep_filter.content_hash().unwrap();
+        let deep_filter=b39_factored_depth_filter();let bh=deep_filter.content_hash().unwrap();
         let selector=b39_compact_depth_selector();let sh=selector.content_hash().unwrap();
         let deep_verify=b39_double_expression_interpreter(true);let dv=deep_verify.content_hash().unwrap();
         let recovery=b39_add_handoff_challenge(b39_single_batch_depth_root(&oh,&mh,&ih,&bh,&sh,&dv),&oh,&ih);let rh=recovery.content_hash().unwrap();
@@ -22,10 +22,12 @@
             bins.values().copied().max().unwrap_or(0)
         };
         println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
-        for mode in 0..5usize{for ordinal in [1usize,10,19,28]{
+        for mode in 0..6usize{for ordinal in [1usize,10,19,28]{
             // Mode 4 is the supplemental Add Last positive control for ordinal 10.
             if mode==4&&ordinal!=10{continue;}
-            let outside=mode!=0;let deep=mode==2||mode==3;let negative=mode==3;
+            // Out-of-range U32 label: all 64 bits must be zero, not a false match.
+            if mode==5&&ordinal!=28{continue;}
+            let outside=mode!=0;let deep=mode==2||mode==3||mode==5;let negative=mode==3||mode==5;
             let single_op=if mode==4{0u8}else{1u8};
             let expected_single_mask=if deep{0u8}else{1u8<<(single_op*4+3)};
             let prior=b39_ordinal_rule(ordinal);
@@ -98,7 +100,7 @@
             let q5=vec![1];let mut masks=vec![];let mut live=vec![255u8;8];
             if deep{
                 assert!(!examples.iter().any(|e|e.input==q5));
-                examples.push(TransformExample{input:q5.clone(),output:if negative{99}else{truth(&q5)}});
+                examples.push(TransformExample{input:q5.clone(),output:if mode==5{0x80000000}else if negative{99}else{truth(&q5)}});
                 for e in &examples{
                     let mut mask=vec![0u8;8];
                     for a in 0..8u8{for b in 0..8u8{
