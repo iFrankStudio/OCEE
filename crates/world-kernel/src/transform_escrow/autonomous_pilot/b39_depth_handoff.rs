@@ -22,16 +22,20 @@
             bins.values().copied().max().unwrap_or(0)
         };
         println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
-        for mode in 0..4usize{for ordinal in [1usize,10,19,28]{
-            let outside=mode!=0;let deep=mode>=2;let negative=mode==3;
+        for mode in 0..5usize{for ordinal in [1usize,10,19,28]{
+            // Mode 4 is the supplemental Add Last positive control for ordinal 10.
+            if mode==4&&ordinal!=10{continue;}
+            let outside=mode!=0;let deep=mode==2||mode==3;let negative=mode==3;
+            let single_op=if mode==4{0u8}else{1u8};
+            let expected_single_mask=if deep{0u8}else{1u8<<(single_op*4+3)};
             let prior=b39_ordinal_rule(ordinal);
-            let mut target=prior.to_vec();if deep{target.extend([0,3,0,3]);}else if outside{target.extend([1,3]);}
+            let mut target=prior.to_vec();if deep{target.extend([0,3,0,3]);}else if outside{target.extend([single_op,3]);}
             let inputs=vec![vec![0,0],vec![0],vec![1,0]];
             let truth=|x:&[u8]|->u32{
                 let base=b39_rule_value(prior,x);
                 if !outside{return base;}
                 let last=*x.last().unwrap() as u32;
-                if deep{base+last+last}else{base^last}
+                if deep{base+last+last}else if single_op==0{base+last}else{base^last}
             };
             let mut examples=inputs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
             let initial=serde_json::to_vec(&examples).unwrap();
@@ -66,10 +70,12 @@
             let mut single_masks=vec![];let mut single_live=255u8;
             if outside{
                 let union_matches=rules.iter().filter(|&&d|examples.iter().all(|e|b39_union_value(d,&e.input)==e.output)).count();
-                if union_matches!=0 {
+                if mode==1&&ordinal==10 {
+                    assert_eq!(union_matches,1,"expected diagnostic overlap changed");
                     println!("B39_DEPTH_HANDOFF_INELIGIBLE ordinal={ordinal} mode={mode} reason=union_overlap survivors={union_matches}");
                     continue;
                 }
+                assert_eq!(union_matches,0,"unexpected union overlap ordinal={ordinal} mode={mode}");
                 for e in &examples{
                     let mut mask=0u8;
                     for o in 0..2u8{for k in 0..4u8{
@@ -78,10 +84,7 @@
                     }}
                     single_masks.push(mask);single_live&=mask;
                 }
-                if single_live!=if deep{0}else{128}{
-                    println!("B39_DEPTH_HANDOFF_INELIGIBLE ordinal={ordinal} mode={mode} reason=single_depth_overlap mask={single_live}");
-                    continue;
-                }
+                assert_eq!(single_live,expected_single_mask,"unexpected single-depth ambiguity ordinal={ordinal} mode={mode}");
             }
             let q5=vec![1];let mut masks=vec![];let mut live=vec![255u8;8];
             if deep{
@@ -231,7 +234,7 @@
             assert!(candidate&&switched);assert_eq!(old_reads,if deep{3}else if outside{2}else{1});assert_eq!((filters,scored,trials),(5,scores.len(),6));
             assert_eq!((reads,requests,single_batches,ext_trials,execs),
                 if !outside{(5,3,0,0,24)}else if negative{(7,5,7,0,0)}else if deep{(7,5,7,8,24)}else{(6,4,7,7,24)});
-            if outside{assert_eq!(single_live,if deep{0}else{128});}
+            if outside{assert_eq!(single_live,expected_single_mask);}
             assert_eq!((batches,selections),if deep{(8,1)}else{(0,0)});
             assert_eq!((saved,loaded),(!negative,!negative));
             assert_eq!(w.state.objects.contains_key(B39_RULE),!outside);assert_eq!(w.state.objects.contains_key(B39_EXPANDED_RULE),outside&&!negative);
