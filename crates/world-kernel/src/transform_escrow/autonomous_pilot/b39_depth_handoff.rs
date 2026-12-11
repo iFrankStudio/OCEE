@@ -465,12 +465,63 @@
         p.validate().expect("B39 packed prior agreement");p
     }
 
+    // B39f.4a: exact score over the actual live bits only. The byte table
+    // maps a nonzero mask to its least-set-bit index; no predictions cached.
+    fn b39_sparse_prior_agreement_tool()->Program{
+        let mut p=b39_prior_agreement_tool();
+        let blocks=&mut p.functions[0].blocks;
+        blocks.retain(|q|q.id=="entry");
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let branch=|condition,yes:&str,ya,no:&str,na|Terminator::Branch{condition,if_true:yes.into(),true_args:ya,if_false:no.into(),false_args:na};
+        // features, live bytes, prior prediction, row index, count.
+        let ctx=||vec![b(22),b(50),u(44),u(71),u(72)];
+        let a=||vec![22,50,44,71,72];
+        let row=||{let mut v=ctx();v.push(u(73));v};
+        let ra=||{let mut v=a();v.push(73);v};
+        let bit=||{let mut v=row();v.push(u(74));v};
+        let ba=||{let mut v=ra();v.push(74);v};
+        blocks[0].terminator=jump("rows",vec![22,50,44,1,1]);
+        let table=(0..=255u32).map(|n|if n==0{0}else{n.trailing_zeros() as u8}).collect::<Vec<_>>();
+        blocks.extend([
+            block("rows",ctx(),vec![],Terminator::RepeatBounded{limit:9,body:"row_read".into(),body_args:a(),done:"done".into(),done_args:vec![72]}),
+            block("row_read",ctx(),vec![i(10,Op::ConstU32(0)),i(73,Op::ByteAt(50,71)),i(11,Op::EqU32(73,10))],
+                branch(11,"row_next",a(),"row_kind",ra())),
+            block("row_kind",row(),vec![i(10,Op::ConstU32(0)),i(11,Op::EqU32(71,10))],
+                branch(11,"bits",vec![22,50,44,71,72,73,44],"row_first",ra())),
+            block("row_first",row(),vec![i(10,Op::ConstU32(1)),i(11,Op::Sub(71,10)),i(12,Op::ConstU32(4)),
+                i(13,Op::Mod(11,12)),i(14,Op::ByteAt(22,13)),i(15,Op::Div(11,12)),i(16,Op::ConstU32(0)),i(17,Op::EqU32(15,16)),
+                i(18,Op::Add(44,14)),i(19,Op::Xor(44,14))],
+                branch(17,"bits",vec![22,50,44,71,72,73,18],"bits",vec![22,50,44,71,72,73,19])),
+            block("bits",bit(),vec![],Terminator::RepeatScoped{limit:8,aggregate_limit:72,scope:71,
+                body:"bit_check".into(),body_args:ba(),done:"row_next".into(),done_args:a()}),
+            block("bit_check",bit(),vec![i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
+                branch(11,"row_next",a(),"bit_eval",ba())),
+            block("bit_eval",bit(),vec![
+                i(10,literal(&table)),i(11,Op::ByteAt(10,73)),i(12,Op::ConstU32(4)),i(13,Op::Mod(11,12)),
+                i(14,Op::ByteAt(22,13)),i(15,Op::Div(11,12)),i(16,Op::ConstU32(0)),i(17,Op::EqU32(15,16)),
+                i(18,Op::Add(74,14)),i(19,Op::Xor(74,14)),i(20,Op::ConstU32(1)),
+                i(21,Op::Sub(73,20)),i(75,Op::And(73,21))],
+                branch(17,"bit_count",vec![22,50,44,71,72,75,74,18],"bit_count",vec![22,50,44,71,72,75,74,19])),
+            block("bit_count",{let mut v=bit();v.push(u(76));v},vec![
+                i(10,Op::Xor(76,44)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),
+                i(13,Op::ConstU32(0x80000000)),i(14,Op::Div(12,13)),i(77,Op::Add(72,14))],
+                jump("bits",vec![22,50,44,71,77,73,74])),
+            block("row_next",ctx(),vec![i(10,Op::ConstU32(1)),i(78,Op::Add(71,10))],
+                jump("rows",vec![22,50,44,78,72])),
+            block("done",vec![u(72)],vec![],Terminator::Return{value:72})
+        ]);
+        p.validate().expect("B39 sparse prior agreement");p
+    }
+
     // Isolated native calibration; masks are independently constructed by
     // the host from five observations, not yet acquired by an active root.
     #[test]
     fn s29_b39_depth_handoff_native_prior_agreement(){
-        for packed in [false,true]{
-        let tool=if packed{b39_packed_prior_agreement_tool()}else{b39_prior_agreement_tool()};let hash=tool.content_hash().unwrap();
+        for variant in 0..3usize{
+        let packed=variant==1;
+        let tool=match variant{0=>b39_prior_agreement_tool(),1=>b39_packed_prior_agreement_tool(),_=>b39_sparse_prior_agreement_tool()};let hash=tool.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for ordinal in [1usize,10,19,28]{
@@ -505,6 +556,6 @@
             assert_eq!(chosen,match ordinal{1|10=>0,19=>2,28=>3,_=>unreachable!()});
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_PRIOR_AGREEMENT packed={packed} ordinal={ordinal} scores={scores:?} chosen={chosen} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+            println!("B39_PRIOR_AGREEMENT variant={variant} packed={packed} ordinal={ordinal} scores={scores:?} chosen={chosen} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
         }}
     }
