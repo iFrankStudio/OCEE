@@ -424,11 +424,53 @@
         p.validate().expect("B39 prior-agreement score");p
     }
 
+    // B39f.3t: count matching live descriptors by row masks and an
+    // eight-bit population-count table. The table contains only popcounts
+    // of bytes, not rule predictions, observations, or query rankings.
+    fn b39_packed_prior_agreement_tool()->Program{
+        let mut p=b39_prior_agreement_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let q=blocks.iter_mut().find(|q|q.id=="score").unwrap();
+        let i=|id,op|Instruction{id,op};
+        let table=(0..=255u32).map(|x|x.count_ones() as u8).collect::<Vec<_>>();
+        let mut ins=vec![i(51,literal(&table)),i(52,Op::ConstU32(2047))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let features=[13,14,15,17];
+        let mut first=vec![];let mut inverse=vec![];
+        for o in 0..2{for f in features{
+            first.push(emit(if o==0{Op::Add(44,f)}else{Op::Xor(44,f)}));
+            let z=emit(if o==0{Op::Sub(44,f)}else{Op::Xor(44,f)});
+            inverse.push(if o==0{emit(Op::And(z,52))}else{z});
+        }}
+        let weights=(0..8u32).map(|k|emit(Op::ConstU32(1<<k))).collect::<Vec<_>>();
+        let mut count=1u32;
+        for row in 0..9usize{
+            let index=emit(Op::ConstU32(row as u32));
+            let live=emit(Op::ByteAt(50,index));
+            let mut flags=vec![];
+            for k in 0..8usize{
+                let (a,z)=if row==0{(first[k],44)}else{(first[row-1],inverse[k])};
+                let diff=emit(Op::Xor(a,z));let prev=emit(Op::Sub(diff,2));
+                let flag=emit(Op::Div(prev,45));
+                let negative=emit(Op::Sub(1,flag));
+                flags.push(emit(Op::And(negative,weights[k])));
+            }
+            let mut mask=1u32;
+            for bit in flags{mask=emit(Op::Add(mask,bit));}
+            let matching=emit(Op::And(mask,live));
+            let n=emit(Op::ByteAt(51,matching));count=emit(Op::Add(count,n));
+        }
+        q.instructions=ins;q.terminator=Terminator::Return{value:count};
+        p.validate().expect("B39 packed prior agreement");p
+    }
+
     // Isolated native calibration; masks are independently constructed by
     // the host from five observations, not yet acquired by an active root.
     #[test]
     fn s29_b39_depth_handoff_native_prior_agreement(){
-        let tool=b39_prior_agreement_tool();let hash=tool.content_hash().unwrap();
+        for packed in [false,true]{
+        let tool=if packed{b39_packed_prior_agreement_tool()}else{b39_prior_agreement_tool()};let hash=tool.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for ordinal in [1usize,10,19,28]{
@@ -463,6 +505,6 @@
             assert_eq!(chosen,match ordinal{1|10=>0,19=>2,28=>3,_=>unreachable!()});
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_PRIOR_AGREEMENT ordinal={ordinal} scores={scores:?} chosen={chosen} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
-        }
+            println!("B39_PRIOR_AGREEMENT packed={packed} ordinal={ordinal} scores={scores:?} chosen={chosen} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+        }}
     }
