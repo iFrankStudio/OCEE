@@ -117,6 +117,54 @@
                 }}
                 assert_eq!(survivors,if negative{vec![]}else{vec![target.clone()]});
             }
+            // Host-only matched-evidence audit. Compare local recovery against the
+            // full fixed depth<=2 grammar, not merely the smaller f.2d union.
+            // Include every canonical prior and all 0/1/2 appended edits.
+            // Group surviving descriptions by finite holdout prediction signature;
+            // equal signatures are not a proof of global semantic equivalence.
+            let mut holdouts=(1..=24usize).map(|n|(0..8*n).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let alphabet=[0u8,1,2,3,127,128,255];
+            for &a in &alphabet{
+                holdouts.push(vec![a]);
+                for &b in &alphabet{
+                    holdouts.push(vec![a,b]);
+                    for &c in &alphabet{holdouts.push(vec![a,b,c]);}
+                }
+            }
+            holdouts.retain(|x|!examples.iter().any(|e|e.input==*x));
+            let truth_signature=holdouts.iter().map(|x|truth(x)).collect::<Vec<_>>();
+            let mut global_counts=[0usize;3];
+            let mut global_live=[0usize;3];
+            let mut global_signatures=std::collections::BTreeMap::<Vec<u32>,usize>::new();
+            let mut audit_desc=|d:&[u8]|{
+                let depth=(d.len()-4)/2;
+                global_counts[depth]+=1;
+                let value=|x:&[u8]|match depth{
+                    0=>b39_rule_value([d[0],d[1],d[2],d[3]],x),
+                    1=>b39_append_expression_value(d,x),
+                    2=>b39_double_expression_value(d,x),
+                    _=>unreachable!(),
+                };
+                if examples.iter().all(|e|value(&e.input)==e.output){
+                    global_live[depth]+=1;
+                    let signature=holdouts.iter().map(|x|value(x)).collect::<Vec<_>>();
+                    *global_signatures.entry(signature).or_default()+=1;
+                }
+            };
+            for &j in &reps{
+                let p=b39_ordinal_rule(j);
+                audit_desc(&p);
+                for a in 0..8u8{
+                    let mut d=p.to_vec();d.extend([a/4,a%4]);audit_desc(&d);
+                    for b in 0..8u8{
+                        let mut dd=d.clone();dd.extend([b/4,b%4]);audit_desc(&dd);
+                    }
+                }
+            }
+            assert_eq!(global_counts,[reps.len(),reps.len()*8,reps.len()*64]);
+            let global_correct=global_signatures.get(&truth_signature).copied().unwrap_or(0);
+            if !negative{assert!(global_correct>0,"true description absent from matched fixed grammar");}
+            println!("B39_DEPTH_MATCHED_AUDIT ordinal={ordinal} mode={mode} observations={} holdouts={} counts={global_counts:?} live={global_live:?} signatures={} correct_descriptions={global_correct}",examples.len(),holdouts.len(),global_signatures.len());
             let labels=(3..=examples.len()).map(|n|serde_json::to_vec(&examples[..n]).unwrap()).collect::<Vec<_>>();
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
