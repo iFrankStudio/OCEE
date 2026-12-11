@@ -166,6 +166,44 @@
         p.validate().expect("B39 sparse canonical partition");p
     }
 
+    // B39f.3m: precompute only static representative membership metadata.
+    // Runtime masks, query features, predictions, and histogram remain exact.
+    // Dead representatives no longer decode their ordinal or divide/mod by 8.
+    fn b39_indexed_partition_tool()->Program{
+        let mut p=b39_sparse_partition_tool();
+        let reps=b39_canonical_ordinals();
+        let bits=reps.iter().map(|j|1u8<<(j%8)).collect::<Vec<_>>();
+        let offsets=reps.iter().map(|j|(j/8) as u8).collect::<Vec<_>>();
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};
+        let blocks=&mut p.functions[0].blocks;
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.iter_mut().find(|i|i.id==5).unwrap().op=literal(&bits);
+        init.instructions.push(i(7,literal(&offsets)));
+        match &mut init.terminator{Terminator::Jump{args,..}=>args.push(7),_=>unreachable!()}
+        for name in ["scan","member","predict","advance"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            if name=="predict"{q.params.retain(|p|p.id!=50);}
+            q.params.push(b(7));
+            match &mut q.terminator{
+                Terminator::RepeatBounded{body_args,..}=>body_args.push(7),
+                Terminator::Jump{args,..}=>args.push(7),
+                Terminator::Branch{true_args,false_args,..}=>{
+                    if name=="member"{assert_eq!(false_args.pop(),Some(50));}
+                    true_args.push(7);false_args.push(7);
+                },
+                _=>unreachable!()
+            }
+        }
+        let member=blocks.iter_mut().find(|q|q.id=="member").unwrap();
+        member.instructions=vec![i(11,Op::ByteAt(7,3)),i(13,Op::ByteAt(5,3)),
+            i(17,Op::ByteAt(0,11)),i(22,Op::And(17,13)),
+            i(23,Op::ConstU32(0)),i(24,Op::EqU32(22,23))];
+        let predict=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        predict.instructions.insert(0,i(50,Op::ByteAt(6,3)));
+        p.validate().expect("B39 indexed canonical partition");p
+    }
+
     // B39e.1: decide sufficiency by exact live representative count,
     // not by how many syntactic descriptors happen to survive.
     fn b39_query_sufficiency_root(ih:&str,fh:&str,dh:&str)->Program{
