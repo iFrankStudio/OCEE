@@ -85,10 +85,17 @@
             if let Terminator::RepeatBounded{done_args,..}=&mut q.terminator{done_args.push(80);}else{unreachable!()}
             for name in ["request","request_ok","response","response_status","response_bind","verify","verify_ok","decision"]{
                 let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
-                q.params.push(b(80));
+                // A Yield appends its response after forwarded arguments.
+                // Keep the feedback register last, rather than treating the
+                // carried mask as the world response (both have Bytes type).
+                if let Some(pos)=q.params.iter().position(|p|p.id==2){q.params.insert(pos,b(80));}
+                else{q.params.push(b(80));}
                 match &mut q.terminator{
                     Terminator::Yield{next_args,..}=>next_args.push(80),
-                    Terminator::Branch{true_args,..} if name!="decision"=>true_args.push(80),
+                    Terminator::Branch{true_args,..} if name!="decision"=>{
+                        if let Some(pos)=true_args.iter().position(|&id|id==2){true_args.insert(pos,80);}
+                        else{true_args.push(80);}
+                    },
                     Terminator::Branch{if_false,false_args,..} if name=="decision"=>{
                         *if_false="carry_read".into();false_args.push(80);
                     },
@@ -171,7 +178,7 @@
             }
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;
             while w.state.step<256{
-                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge step={} spent={fees}",w.state.step);
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge ordinal={ordinal} changed={changed} step={} spent={fees} continuation={:?}",w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 match w.audit.last().unwrap().action.clone(){
                     Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>assert_eq!(t.payload,prior),
