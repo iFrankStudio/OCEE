@@ -239,3 +239,71 @@
                 if_false:"verify_call_actual".into(),false_args:vec![70,90,71,75]}});
         p.validate().expect("B39 adaptive double recovery");p
     }
+
+
+    // B39f.4j: explicit descriptor length followed by descriptor and input.
+    // Both depths share feature extraction and the first edit. The length
+    // byte is transport metadata, never part of the published descriptor.
+    fn b39_shared_depth_interpreter()->Program{
+        let mut p=b39_append_expression_interpreter(true);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};let b=|id|Param{id,ty:Type::Bytes};
+        let q=blocks.iter_mut().find(|q|q.id=="entry").unwrap();
+        q.id="shared_eval".into();q.params.extend([u(70)]);
+        q.instructions.iter_mut().find(|i|i.id==7).unwrap().op=Op::Add(70,1);
+        if let Terminator::Branch{true_args,false_args,..}=&mut q.terminator{
+            true_args.extend([0,70,19]);false_args.extend([0,70,19]);
+        }else{unreachable!()}
+        let q=blocks.iter_mut().find(|q|q.id=="append").unwrap();
+        q.params.extend([b(0),u(70),b(19)]);
+        q.terminator=Terminator::Branch{condition:48,if_true:"shared_depth".into(),true_args:vec![45,0,70,19],
+            if_false:"shared_depth".into(),false_args:vec![46,0,70,19]};
+        blocks.splice(0..0,[Block{id:"entry".into(),params:vec![b(0)],instructions:vec![
+            i(1,Op::ConstU32(0)),i(2,Op::ByteAt(0,1)),i(3,Op::ConstU32(1)),i(4,Op::Len(0)),
+            i(5,Op::Sub(4,3)),i(6,Op::Slice(0,3,5))],
+            terminator:Terminator::Jump{target:"shared_eval".into(),args:vec![6,2]}}]);
+        blocks.extend([
+            Block{id:"shared_depth".into(),params:vec![u(49),b(0),u(70),b(19)],instructions:vec![
+                i(10,Op::ConstU32(6)),i(11,Op::EqU32(70,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"done".into(),true_args:vec![49],
+                    if_false:"shared_second".into(),false_args:vec![49,0,19]}},
+            Block{id:"shared_second".into(),params:vec![u(49),b(0),b(19)],instructions:vec![
+                i(10,Op::ConstU32(6)),i(11,Op::ConstU32(7)),i(12,Op::ByteAt(0,10)),i(13,Op::ByteAt(0,11)),
+                i(14,Op::ByteAt(19,13)),i(15,Op::Add(49,14)),i(16,Op::Xor(49,14)),i(17,Op::ConstU32(0)),i(18,Op::EqU32(12,17))],
+                terminator:Terminator::Branch{condition:18,if_true:"done".into(),true_args:vec![15],
+                    if_false:"done".into(),false_args:vec![16]}}
+        ]);
+        p.validate().expect("B39 shared depth interpreter");p
+    }
+
+    // Unified recovery graph. A unique shallow descriptor uses the same
+    // verification and publication blocks as direct/deferred deep selection.
+    // Multiple shallow survivors still reject rather than choosing by bias.
+    fn b39_unified_recovery_root(old:&str,selector:&str,verify:&str,pair:&str,filter:&str)->Program{
+        let mut p=b39_adaptive_double_recovery_root(old,selector,verify,pair,filter);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let q=blocks.iter_mut().find(|q|q.id=="single_gate").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut q.terminator{
+            *if_false="shallow_unique".into();*false_args=vec![90,70,11];
+        }else{unreachable!()}
+        let table=(0..=255u32).map(|n|if n==0{0}else{n.trailing_zeros() as u8}).collect::<Vec<_>>();
+        blocks.extend([
+            Block{id:"shallow_unique".into(),params:vec![b(90),b(70),u(73)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::Sub(73,10)),i(12,Op::And(73,11)),
+                i(13,Op::ConstU32(0)),i(14,Op::EqU32(12,13))],
+                terminator:Terminator::Branch{condition:14,if_true:"shallow_build".into(),true_args:vec![90,70,73],
+                    if_false:"failed".into(),false_args:vec![]}},
+            Block{id:"shallow_build".into(),params:vec![b(90),b(70),u(73)],instructions:vec![
+                i(10,literal(&table)),i(11,Op::ByteAt(10,73)),i(12,Op::ConstU32(4)),i(13,Op::Div(11,12)),
+                i(14,Op::Mod(11,12)),i(15,Op::PackByte(13)),i(16,Op::PackByte(14)),i(17,Op::Concat(15,16)),
+                i(91,Op::Concat(90,17)),i(71,Op::ConstU32(0)),i(75,Op::ConstU32(6))],
+                terminator:Terminator::Jump{target:"verify_loop".into(),args:vec![70,91,71,75]}}
+        ]);
+        for (name,argument) in [("verify_call_actual",82u32),("produce_call",19u32)]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            q.instructions.extend([i(300,Op::Len(90)),i(301,Op::PackByte(300)),i(302,Op::Concat(301,argument))]);
+            if let Terminator::Yield{args,..}=&mut q.terminator{args[1]=302;}else{unreachable!()}
+        }
+        p.validate().expect("B39 shared-depth adaptive recovery");p
+    }
