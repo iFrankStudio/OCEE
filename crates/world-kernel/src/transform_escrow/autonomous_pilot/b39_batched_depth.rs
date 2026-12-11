@@ -42,6 +42,26 @@
         p.validate().expect("B39 batched depth mask");p
     }
 
+    // B39f.3k: same forward predictions and same bounded-label equality
+    // arithmetic as the validated batch filter. Div(x, 2^31) is already
+    // exactly the high bit of a U32; the preceding And is redundant.
+    fn b39_compact_depth_filter()->Program{
+        let mut p=b39_batched_depth_filter();
+        let block=&mut p.functions[0].blocks[0];
+        let redundant=block.instructions.iter().filter_map(|i|match i.op{
+            Op::And(a,45) if i.id>=100=>Some((i.id,a)),
+            _=>None,
+        }).collect::<std::collections::BTreeMap<_,_>>();
+        assert_eq!(redundant.len(),64);
+        for i in &mut block.instructions{
+            if let Op::Div(a,45)=&mut i.op{
+                if let Some(&source)=redundant.get(a){*a=source;}
+            }
+        }
+        block.instructions.retain(|i|!redundant.contains_key(&i.id));
+        p.validate().expect("B39 compact depth mask");p
+    }
+
     // Only one set bit permits construction. The ordinal is decoded
     // arithmetically, with no table of complete expression descriptions.
     fn b39_batched_depth_selector()->Program{
