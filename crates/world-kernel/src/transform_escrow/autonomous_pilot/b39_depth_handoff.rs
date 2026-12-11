@@ -72,10 +72,19 @@
                 let union_matches=rules.iter().filter(|&&d|examples.iter().all(|e|b39_union_value(d,&e.input)==e.output)).count();
                 if mode==1&&ordinal==10 {
                     assert_eq!(union_matches,1,"expected diagnostic overlap changed");
-                    println!("B39_DEPTH_HANDOFF_INELIGIBLE ordinal={ordinal} mode={mode} reason=union_overlap survivors={union_matches}");
-                    continue;
+                    // Separate diagnostic stratum: the fixed union also fits the seven observations.
+                    // Audit its predictions on the same post-publication inputs, without sending
+                    // the union candidate or these audit results to the active organism.
+                    let rival=*rules.iter().find(|&&d|examples.iter().all(|e|b39_union_value(d,&e.input)==e.output)).unwrap();
+                    let mut rival_correct=0usize;
+                    for n in 1..=24usize{
+                        let x=(0..8*n).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        if b39_union_value(rival,&x)==truth(&x){rival_correct+=1;}
+                    }
+                    println!("B39_DEPTH_HANDOFF_OVERLAP ordinal={ordinal} mode={mode} survivors={union_matches} rival={rival:?} rival_correct={rival_correct} rival_wrong={}",24-rival_correct);
+                }else{
+                    assert_eq!(union_matches,0,"unexpected union overlap ordinal={ordinal} mode={mode}");
                 }
-                assert_eq!(union_matches,0,"unexpected union overlap ordinal={ordinal} mode={mode}");
                 for e in &examples{
                     let mut mask=0u8;
                     for o in 0..2u8{for k in 0..4u8{
