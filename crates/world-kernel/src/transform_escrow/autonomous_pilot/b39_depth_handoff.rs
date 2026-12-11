@@ -2,7 +2,7 @@
     fn s29_b39_depth_handoff_native(){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let partition=b39_indexed_partition_tool();let dh=partition.content_hash().unwrap();
+        let partition=b39_decoded_partition_tool();let dh=partition.content_hash().unwrap();
         let single_filter=b39_single_depth_filter();let mh=single_filter.content_hash().unwrap();
         let interp=b39_append_expression_interpreter(true);let ih=interp.content_hash().unwrap();
         let deep_filter=b39_factored_depth_filter();let bh=deep_filter.content_hash().unwrap();
