@@ -384,7 +384,14 @@
         for arm in 0..21usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
             if arm!=0&&arm!=4&&arm!=17&&!changed{continue;}
             if arm==17&&changed{continue;}
-            if arm>=13&&ordinal!=1{continue;}
+            // B39f.4n: cross-check the shared graph on a second prior for
+            // each positive/retention route, using previously accepted
+            // separate-graph conditions. Keep the new intervention controls
+            // at ordinal 1 to isolate the structural generalization factor.
+            if arm>=13&&ordinal!=1{
+                let extra=match arm{13|14|15|17|18=>ordinal==10,16=>ordinal==28,_=>false};
+                if !extra{continue;}
+            }
             if (7..12).contains(&arm)&&ordinal>=19{continue;}
             if matches!(arm,10|11)&&ordinal!=1{continue;}
             if arm==12&&!matches!(ordinal,1|28){continue;}
