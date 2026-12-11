@@ -244,6 +244,7 @@
     }
 
     // B39f.4k: traverse only the set bits in the canonical live mask.
+    // B39f.4l: hoist the generic bit decoder into init and drop dead scan metadata.
     // Exact same histogram and query scoring; no precomputed predictions.
     fn b39_live_partition_tool()->Program{
         let mut p=b39_growing_partition_tool();
@@ -278,14 +279,32 @@
                 terminator:Terminator::Branch{condition:11,if_true:"live_next".into(),true_args:args.clone(),
                     if_false:"live_decode".into(),false_args:bit_args}},
             Block{id:"live_decode".into(),params:bit_ctx,instructions:vec![
-                i(10,literal(&table)),i(11,Op::ByteAt(10,73)),i(12,Op::ConstU32(8)),
+                i(11,Op::ByteAt(5,73)),
                 i(13,Op::Add(3,3)),i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),i(78,Op::Add(15,11)),
                 i(16,Op::ConstU32(1)),i(17,Op::Sub(73,16)),i(79,Op::And(73,17))],
                 terminator:Terminator::Jump{target:"predict".into(),args:predict_args}},
             Block{id:"live_next".into(),params:ctx,instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(3,10))],
                 terminator:Terminator::Jump{target:"scan".into(),args:row_args}}
         ]);
-        p.validate().expect("B39 live-only canonical partition");p
+        // IDs 6/7 carry the old representative ordinal/offset tables. After
+        // removing member and decoding the actual live ordinal, neither is read.
+        // Reuse slot 5 for the generic decoder, once per tool invocation.
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.iter_mut().find(|i|i.id==5).unwrap().op=literal(&table);
+        init.instructions.retain(|i|!matches!(i.id,6|7));
+        let strip=|args:&mut Vec<u32>|args.retain(|id|!matches!(*id,6|7));
+        for q in blocks.iter_mut(){
+            q.params.retain(|p|!matches!(p.id,6|7));
+            match &mut q.terminator{
+                Terminator::Jump{args,..}=>strip(args),
+                Terminator::Branch{true_args,false_args,..}=>{strip(true_args);strip(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}|
+                Terminator::RepeatScoped{body_args,done_args,..}=>{strip(body_args);strip(done_args);},
+                Terminator::Return{..}=>{},
+                _=>unreachable!("unexpected live partition terminator")
+            }
+        }
+        p.validate().expect("B39 hoisted live-only canonical partition");p
     }
 
     // B39f.3n: canonical representatives have static feature indices,
