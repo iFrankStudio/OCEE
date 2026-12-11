@@ -22,7 +22,7 @@
             bins.values().copied().max().unwrap_or(0)
         };
         println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
-        for mode in 0..8usize{for ordinal in [1usize,10,19,28]{
+        for mode in 0..9usize{for ordinal in [1usize,10,19,28]{
             // Mode 4 is the supplemental Add Last positive control for ordinal 10.
             if mode==4&&ordinal!=10{continue;}
             // Out-of-range U32 label: all 64 bits must be zero, not a false match.
@@ -30,7 +30,10 @@
             // Mode 6: Add then Xor Last; mode 7: Xor then Add Last.
             // Only the first two priors pass the existing challenge gate in mode 7.
             if mode==7&&ordinal>=19{continue;}
-            let outside=mode!=0;let deep=matches!(mode,2|3|5|6|7);let negative=mode==3||mode==5;
+            // Mode 8 measures false-negative challenge acceptance separately.
+            if mode==8&&ordinal<19{continue;}
+            let missed=mode==8;
+            let outside=mode!=0&&!missed;let deep=matches!(mode,2|3|5|6|7);let negative=mode==3||mode==5;
             let single_op=if mode==4{0u8}else{1u8};
             let expected_single_mask=if deep{0u8}else{1u8<<(single_op*4+3)};
             let prior=b39_ordinal_rule(ordinal);
@@ -38,6 +41,7 @@
             let inputs=vec![vec![0,0],vec![0],vec![1,0]];
             let truth=|x:&[u8]|->u32{
                 let base=b39_rule_value(prior,x);
+                if missed{return (base^u32::from(*x.last().unwrap()))+u32::from(*x.last().unwrap());}
                 if !outside{return base;}
                 let last=*x.last().unwrap() as u32;
                 if mode==6{(base+last)^last}else if mode==7{(base^last)+last}else if deep{base+last+last}else if single_op==0{base+last}else{base^last}
@@ -189,7 +193,7 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             let setup=fees;let mut filters=0usize;let mut scored=0usize;let mut requests=0usize;let mut trials=0usize;
-            let mut reads=0usize;let mut single_batches=0usize;let mut ext_trials=0usize;let mut execs=0usize;
+            let mut reads=0usize;let mut single_batches=0usize;let mut ext_trials=0usize;let mut execs=0usize;let mut wrong=0usize;
             let mut candidate=false;let mut switched=false;let mut old_reads=0usize;let mut saved=false;let mut loaded=false;
             let mut switch_fee=0u64;let mut batches=0usize;let mut selections=0usize;
             // Non-invasive accounting: each autonomous tick is assigned exactly once.
@@ -315,7 +319,12 @@
                         assert_eq!(program_hash,if deep{dv.clone()}else if outside{ih.clone()}else{oh.clone()});
                         let x=(0..8*(execs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
                         let mut expected=if outside{target.to_vec()}else{selected.to_vec()};expected.extend(&x);
-                        assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));execs+=1;
+                        assert_eq!(input,expected);
+                        let actual=serde_json::from_slice::<Value>(&t.payload).unwrap();
+                        let expected_value=if missed{b39_rule_value(selected,&x)}else{truth(&x)};
+                        assert_eq!(actual,Value::U32(expected_value));
+                        if actual!=Value::U32(truth(&x)){wrong+=1;}
+                        execs+=1;
                     },
                     None=>{},_=>panic!("unexpected B39 module handoff action")
                 }
@@ -323,6 +332,8 @@
                 assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(if switched{&rh}else{&lh}));
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
+            assert_eq!(wrong,if missed{24}else{0});
+            if missed{println!("B39_DEPTH_FALSE_NEGATIVE ordinal={ordinal} published_old=true wrong={wrong} checked={execs} recovery_triggered=false");}
             assert!(candidate&&switched);assert_eq!(old_reads,if deep{3}else if outside{2}else{1});assert_eq!((filters,scored,trials),(5,scores.len(),6));
             assert_eq!((reads,requests,single_batches,ext_trials,execs),
                 if !outside{(5,3,0,0,24)}else if negative{(7,5,7,0,0)}else if deep{(7,5,7,8,24)}else{(6,4,7,7,24)});
@@ -339,6 +350,6 @@
                 println!("B39_DEPTH_COST ordinal={ordinal} mode={mode} phase={phase} ticks={ticks} action_A={action_a} vm_A={vm_a} total_A={}",action_a+vm_a);
             }
             println!("B39_DEPTH_COST_SUM ordinal={ordinal} mode={mode} setup_A={setup} response_A={response} autonomous_A={autonomous_fee} total_A={fees} steps={} remaining_A={}",w.state.step,30000-fees);
-            println!("B39_DEPTH_HANDOFF batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={execs} wrong=0 rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true");
+            println!("B39_DEPTH_HANDOFF batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={} wrong={wrong} rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true",execs-wrong);
         }}
     }
