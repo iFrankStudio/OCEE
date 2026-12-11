@@ -78,39 +78,80 @@
             blocks.push(block(name,vec![],vec![i(1,Op::ConstU32(value))],Terminator::Return{value:1}));
         }
         if carry{
-            // Preserve the exact endogenous five-observation mask until the
-            // sixth label is acquired. Incremental filtering only touches
-            // that new observation, without replaying the first five.
-            let q=blocks.iter_mut().find(|q|q.id=="score_loop").unwrap();
-            if let Terminator::RepeatBounded{done_args,..}=&mut q.terminator{done_args.push(80);}else{unreachable!()}
-            for name in ["request","request_ok","response","response_status","response_bind","verify","verify_ok","decision"]{
+            // Carry the exact observation snapshot and prior through scoring.
+            // Never reread a different prior or evidence prefix when updating
+            // a mask calculated against the original snapshot.
+            let q=blocks.iter_mut().find(|q|q.id=="filter_loop").unwrap();
+            if let Terminator::RepeatBounded{done_args,..}=&mut q.terminator{done_args.push(70);}else{unreachable!()}
+            for name in ["score_init","score_loop","score_call","score_ok","score_compare"]{
                 let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
-                // A Yield appends its response after forwarded arguments.
-                // Keep the feedback register last, rather than treating the
-                // carried mask as the world response (both have Bytes type).
-                if let Some(pos)=q.params.iter().position(|p|p.id==2){q.params.insert(pos,b(80));}
-                else{q.params.push(b(80));}
+                if let Some(pos)=q.params.iter().position(|p|p.id==2){q.params.insert(pos,b(73));}
+                else{q.params.push(b(73));}
                 match &mut q.terminator{
-                    Terminator::Yield{next_args,..}=>next_args.push(80),
-                    Terminator::Branch{true_args,..} if name!="decision"=>{
-                        if let Some(pos)=true_args.iter().position(|&id|id==2){true_args.insert(pos,80);}
-                        else{true_args.push(80);}
+                    Terminator::Jump{args,..}=>args.push(73),
+                    Terminator::RepeatBounded{body_args,done_args,..}=>{
+                        body_args.push(73);done_args.extend([80,73]);
                     },
-                    Terminator::Branch{if_false,false_args,..} if name=="decision"=>{
-                        *if_false="carry_read".into();false_args.push(80);
+                    Terminator::Yield{next_args,..}=>next_args.push(73),
+                    Terminator::Branch{true_args,false_args,..}=>{
+                        if let Some(pos)=true_args.iter().position(|&id|id==2){true_args.insert(pos,73);}
+                        else{true_args.push(73);}
+                        if name=="score_compare"{false_args.push(73);}
                     },
                     _=>unreachable!()
                 }
             }
-            blocks.extend([
-                block("carry_read",vec![b(80)],vec![i(10,literal(B39_EXAMPLES.as_bytes()))],
-                    y(WorldCall::ReadBinary,vec![10],"carry_labels_status",vec![80])),
-                block("carry_labels_status",vec![b(80),b(2)],status(),guard(12,"carry_labels",vec![80,2])),
-                block("carry_labels",vec![b(80),b(2)],{let mut v=strip(70);v.push(i(20,literal(B39_OLD_CANDIDATE.as_bytes())));v},
-                    y(WorldCall::ReadBinary,vec![20],"carry_prior_status",vec![70,80])),
-                block("carry_prior_status",vec![b(70),b(80),b(2)],status(),guard(12,"carry_init",vec![70,80,2])),
-                block("carry_init",vec![b(70),b(80),b(2)],{let mut v=strip(90);v.push(i(71,Op::ConstU32(5)));v},jump("single_call",args())),
+            for name in ["request","request_ok","response","response_status","response_bind"]{
+                let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+                if let Some(pos)=q.params.iter().position(|p|p.id==2){q.params.splice(pos..pos,[b(80),b(73)]);}
+                else{q.params.extend([b(80),b(73)]);}
+                match &mut q.terminator{
+                    Terminator::Yield{next_args,..}=>next_args.extend([80,73]),
+                    Terminator::Branch{true_args,..} if name!="response_bind"=>{
+                        if let Some(pos)=true_args.iter().position(|&id|id==2){true_args.splice(pos..pos,[80,73]);}
+                        else{true_args.extend([80,73]);}
+                    },
+                    Terminator::Branch{if_true,true_args,..} if name=="response_bind"=>{
+                        *if_true="prefix_guard".into();true_args.extend([80,70,600]);
+                    },
+                    _=>unreachable!()
+                }
+            }
+            // Bind all five canonical observation objects, not just the new
+            // query input. Concatenated complete JSON values have unambiguous
+            // boundaries; JsonIndex produces canonical serialized values.
+            let q=blocks.iter_mut().find(|q|q.id=="response_bind").unwrap();
+            let mut before=vec![];let mut after=vec![];
+            for k in 0..5u32{
+                let n=500+3*k;
+                q.instructions.extend([i(n,Op::ConstU32(k)),i(n+1,Op::JsonIndex(73,n)),i(n+2,Op::JsonIndex(70,n))]);
+                before.push(n+1);after.push(n+2);
+            }
+            q.instructions.extend([
+                i(550,Op::Concat4(before[0],before[1],before[2],before[3])),
+                i(551,Op::Concat(550,before[4])),
+                i(552,Op::Concat4(after[0],after[1],after[2],after[3])),
+                i(553,Op::Concat(552,after[4])),i(600,Op::EqBytes(551,553)),
             ]);
+            blocks.push(block("prefix_guard",vec![b(90),b(83),u(81),b(80),b(70),Param{id:600,ty:Type::Bool}],
+                vec![],guard(600,"verify",vec![90,83,81,80,70])));
+            let q=blocks.iter_mut().find(|q|q.id=="verify").unwrap();
+            q.params.extend([b(80),b(70)]);
+            if let Terminator::Yield{next_args,..}=&mut q.terminator{next_args.extend([80,70,90]);}else{unreachable!()}
+            for name in ["verify_ok","decision"]{
+                let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+                let pos=q.params.iter().position(|p|p.id==2).unwrap();
+                q.params.splice(pos..pos,[b(80),b(70),b(90)]);
+                match &mut q.terminator{
+                    Terminator::Branch{true_args,..} if name=="verify_ok"=>{*true_args=vec![81,80,70,90,2];},
+                    Terminator::Branch{if_false,false_args,..} if name=="decision"=>{
+                        *if_false="carry_init".into();*false_args=vec![70,90,80];
+                    },
+                    _=>unreachable!()
+                }
+            }
+            blocks.push(block("carry_init",vec![b(70),b(90),b(80)],
+                vec![i(71,Op::ConstU32(5))],jump("single_call",args())));
             // For the incremental arm, use a separate copy of the shared
             // filtering chain to avoid re-entering the five-label loop.
             let names=["single_call","single_ok","single_decode","deep_call","deep_ok","deep_decode","intersect"];
@@ -121,15 +162,16 @@
                 match &mut q.terminator{
                     Terminator::Yield{next,..}=>rename(next),
                     Terminator::Branch{if_true,if_false,..}=>{rename(if_true);rename(if_false);},
-                    Terminator::Jump{target,args}=>{assert_eq!(target,"filter_loop");*target="carry_save".into();*args=vec![203];},
+                    Terminator::Jump{target,args}=>{assert_eq!(target,"filter_loop");*target="carry_save".into();*args=vec![70,90,203];},
                     _=>unreachable!()
                 }
             }
             blocks.extend(copied);
             let q=blocks.iter_mut().find(|q|q.id=="carry_init").unwrap();q.terminator=jump("carry_single_call",args());
             blocks.extend([
-                block("carry_save",vec![b(80)],vec![i(10,literal(b"/self/b39-challenge-live")),i(11,Op::ConstU32(u32::MAX))],
-                    y(WorldCall::Write,vec![10,80,11],"carry_saved",vec![])),
+                block("carry_save",vec![b(70),b(90),b(80)],vec![i(10,literal(b"/self/b39-challenge-live")),i(11,Op::ConstU32(u32::MAX)),
+                    i(12,Op::Sha256(70)),i(13,Op::Concat(90,12)),i(14,Op::Concat(13,80))],
+                    y(WorldCall::Write,vec![10,14,11],"carry_saved",vec![])),
                 block("carry_saved",vec![b(2)],ok(),guard(13,"contradiction",vec![])),
             ]);
         }
@@ -210,8 +252,11 @@
                     Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/b39-challenge-live"=>{
                         assert!(changed&&verified&&!carried);assert_eq!((s,d),(6,6));
                         assert_eq!(expected_version,None);
-                        let expected=live.iter().zip(&masks[5]).map(|(a,b)|a&b).collect::<Vec<_>>();
-                        assert_eq!(bytes,expected);carried=true;
+                        let mut expected=prior.to_vec();
+                        use sha2::Digest as _;
+                        expected.extend(sha2::Sha256::digest(serde_json::to_vec(&labels).unwrap()));
+                        expected.extend(live.iter().zip(&masks[5]).map(|(a,b)|a&b));
+                        assert_eq!(bytes,expected);assert_eq!(bytes.len(),45);carried=true;
                     },
                     None=>{},_=>panic!("unexpected active challenge action")
                 }
@@ -219,7 +264,7 @@
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
             assert!(requested&&verified);assert_eq!(carried,changed);
-            assert_eq!((s,d,scored,reads),if changed{(6,6,4,3)}else{(5,5,4,2)});
+            assert_eq!((s,d,scored,reads),if changed{(6,6,4,2)}else{(5,5,4,2)});
             assert!(!w.state.objects.contains_key(B39_RULE)&&!w.state.objects.contains_key(B39_EXPANDED_RULE));
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(u32::from(changed))));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
