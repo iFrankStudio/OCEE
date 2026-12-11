@@ -243,6 +243,51 @@
         p.validate().expect("B39 dynamically bounded histogram");p
     }
 
+    // B39f.4k: traverse only the set bits in the canonical live mask.
+    // Exact same histogram and query scoring; no precomputed predictions.
+    fn b39_live_partition_tool()->Program{
+        let mut p=b39_growing_partition_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};
+        let scan=blocks.iter_mut().find(|q|q.id=="scan").unwrap();
+        let ctx=scan.params.clone();
+        let args=ctx.iter().map(|p|p.id).collect::<Vec<_>>();
+        scan.terminator=Terminator::RepeatBounded{limit:7,body:"live_row".into(),body_args:args.clone(),done:"done".into(),done_args:vec![4]};
+        let mut bit_ctx=ctx.clone();bit_ctx.push(u(73));
+        let mut bit_args=args.clone();bit_args.push(73);
+        let table=(0..=255u32).map(|n|if n==0{0}else{n.trailing_zeros() as u8}).collect::<Vec<_>>();
+        let predict=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        predict.instructions.retain(|i|i.id!=50);
+        predict.params.extend([u(73),u(50)]);
+        if let Terminator::Branch{true_args,false_args,..}=&mut predict.terminator{
+            true_args.push(73);false_args.push(73);
+        }else{unreachable!()}
+        let advance=blocks.iter_mut().find(|q|q.id=="advance").unwrap();
+        advance.params=bit_ctx.clone();advance.instructions.clear();
+        advance.terminator=Terminator::Jump{target:"live_bits".into(),args:bit_args.clone()};
+        blocks.retain(|q|q.id!="member");
+        let mut predict_args=args.clone();predict_args.extend([79,78]);
+        let mut row_args=args.clone();row_args[3]=11;
+        blocks.extend([
+            Block{id:"live_row".into(),params:ctx.clone(),instructions:vec![i(73,Op::ByteAt(0,3))],
+                terminator:Terminator::Jump{target:"live_bits".into(),args:bit_args.clone()}},
+            Block{id:"live_bits".into(),params:bit_ctx.clone(),instructions:vec![],
+                terminator:Terminator::RepeatScoped{limit:8,aggregate_limit:56,scope:3,body:"live_check".into(),body_args:bit_args.clone(),
+                    done:"live_next".into(),done_args:args.clone()}},
+            Block{id:"live_check".into(),params:bit_ctx.clone(),instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"live_next".into(),true_args:args.clone(),
+                    if_false:"live_decode".into(),false_args:bit_args}},
+            Block{id:"live_decode".into(),params:bit_ctx,instructions:vec![
+                i(10,literal(&table)),i(11,Op::ByteAt(10,73)),i(12,Op::ConstU32(8)),
+                i(13,Op::Add(3,3)),i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),i(78,Op::Add(15,11)),
+                i(16,Op::ConstU32(1)),i(17,Op::Sub(73,16)),i(79,Op::And(73,17))],
+                terminator:Terminator::Jump{target:"predict".into(),args:predict_args}},
+            Block{id:"live_next".into(),params:ctx,instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(3,10))],
+                terminator:Terminator::Jump{target:"scan".into(),args:row_args}}
+        ]);
+        p.validate().expect("B39 live-only canonical partition");p
+    }
+
     // B39f.3n: canonical representatives have static feature indices,
     // combine masks and depth flags. Decode these once at tool generation,
     // not once per live candidate. Actual feature values are still read
