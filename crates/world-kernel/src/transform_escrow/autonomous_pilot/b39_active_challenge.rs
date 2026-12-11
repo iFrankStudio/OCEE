@@ -377,6 +377,7 @@
         let unified=b39_unified_recovery_root(&oh,&dh,&uvh,&psh,&jh);let uch=unified.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
         let partition=b39_growing_partition_tool();let ph=partition.content_hash().unwrap();
+        let live_partition=b39_live_partition_tool();let lph=live_partition.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for arm in 0..19usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
@@ -392,7 +393,7 @@
             let recover=arm==1||(full&&changed&&!ambiguous&&!pair_zero&&!pair_stale);let retain=full&&!changed;
             let pair_case=(8..12).contains(&arm)||matches!(arm,15|18);let adaptive_case=arm>=8;let expanded=(5..8).contains(&arm);let consumer_hash=if unified_case{&uch}else if adaptive_case{&pch}else if expanded{&mch}else{&ch};
             let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,if full{&sph}else{&sh},true,if arm==0{None}else{Some(consumer_hash)},u32::from(full),full);let rh=root.content_hash().unwrap();
-            let learning=b39_handoff_learning_root(&oh,&fh,&ph,&rh);let lh=learning.content_hash().unwrap();
+            let learning=b39_handoff_learning_root(&oh,&fh,if unified_case{&lph}else{&ph},&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
             let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if !changed{y}else if matches!(arm,5|13){y+last}else if matches!(arm,6|14){y^last}else if ambiguous||matches!(arm,8|10|11|15){y+last+last}else if matches!(arm,9|18){(y+last)^last}else{(y^last)+last}};
             let mut labels=observations.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
@@ -424,7 +425,7 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             if full{
-                for (key,bytes) in [(format!("/self/versions/{fh}"),filter.canonical_bytes()),(format!("/self/versions/{ph}"),partition.canonical_bytes()),(format!("/self/versions/{lh}"),learning.canonical_bytes())]{
+                for (key,bytes) in [(format!("/self/versions/{fh}"),filter.canonical_bytes()),(format!("/self/versions/{}",if unified_case{&lph}else{&ph}),if unified_case{live_partition.canonical_bytes()}else{partition.canonical_bytes()}),(format!("/self/versions/{lh}"),learning.canonical_bytes())]{
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
                 }
@@ -471,7 +472,8 @@
                             for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{m[j/8]|=1<<(j%8);}}
                             assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(m));learn_filters+=1;
                         },
-                        Some(Action::Exec{program_hash,input,..}) if program_hash==ph=>{
+                        Some(Action::Exec{program_hash,input,..}) if program_hash==ph||program_hash==lph=>{
+                            assert_eq!(program_hash,if unified_case{lph.clone()}else{ph.clone()});
                             // Exact independent partition audit over canonical live representatives.
                             assert!(input.len()>21);
                             let mut bins=std::collections::BTreeMap::<u32,u32>::new();
