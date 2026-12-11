@@ -82,3 +82,5 @@ include!("b39_batched_depth.rs");
 include!("b39_single_depth_batch.rs");
 
 include!("b39_depth_handoff.rs");
+
+include!("b39_active_challenge.rs");
