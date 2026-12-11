@@ -1,14 +1,28 @@
     #[test]
-    fn s29_b39_depth_handoff_native(){
+    fn s29_b39_depth_handoff_native(){b39_depth_challenge_matrix(false);b39_depth_challenge_matrix(true);}
+
+    fn b39_depth_challenge_matrix(alternate:bool){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let partition=b39_decoded_partition_tool();let dh=partition.content_hash().unwrap();
+        let partition=b39_indexed_partition_tool();let dh=partition.content_hash().unwrap();
         let single_filter=b39_single_depth_filter();let mh=single_filter.content_hash().unwrap();
         let interp=b39_append_expression_interpreter(true);let ih=interp.content_hash().unwrap();
         let deep_filter=b39_factored_depth_filter();let bh=deep_filter.content_hash().unwrap();
         let selector=b39_compact_depth_selector();let sh=selector.content_hash().unwrap();
         let deep_verify=b39_double_expression_interpreter(true);let dv=deep_verify.content_hash().unwrap();
-        let recovery=b39_add_handoff_challenge(b39_single_batch_depth_root(&oh,&mh,&ih,&bh,&sh,&dv),&oh,&ih);let rh=recovery.content_hash().unwrap();
+        let mut recovery=b39_add_handoff_challenge(b39_single_batch_depth_root(&oh,&mh,&ih,&bh,&sh,&dv),&oh,&ih);
+        if alternate{
+            // Controlled intervention: change only the sixth probe from
+            // reversed fifth input [0,3] to [0,5]. No target supplied.
+            let q=recovery.functions[0].blocks.iter_mut().find(|q|q.id=="six_request").unwrap();
+            let at=q.instructions.iter().position(|i|i.id==15).unwrap();
+            q.instructions.insert(at,Instruction{id:30,op:Op::ConstU32(2)});
+            q.instructions.insert(at+1,Instruction{id:31,op:Op::Add(12,30)});
+            q.instructions.iter_mut().find(|i|i.id==15).unwrap().op=Op::PackByte(31);
+            recovery.validate().expect("B39 alternate challenge");
+        }
+        let rh=recovery.content_hash().unwrap();
+        println!("B39_CHALLENGE_ARM alternate={alternate}");
         let learning=b39_handoff_learning_root(&oh,&fh,&dh,&rh);let lh=learning.content_hash().unwrap();
         let rules=b39_union_descriptors();let reps=b39_canonical_ordinals();
         let mask=|e:&TransformExample|{
@@ -32,16 +46,17 @@
             if mode==7&&ordinal>=19{continue;}
             // Mode 8 measures false-negative challenge acceptance separately.
             if mode==8&&ordinal<19{continue;}
-            let missed=mode==8;
-            let outside=mode!=0&&!missed;let deep=matches!(mode,2|3|5|6|7);let negative=mode==3||mode==5;
+            if alternate&&(ordinal<19||!matches!(mode,0|8)){continue;}
+            let missed=mode==8&&!alternate;
+            let outside=mode!=0&&!missed;let deep=matches!(mode,2|3|5|6|7)||(mode==8&&alternate);let negative=mode==3||mode==5;
             let single_op=if mode==4{0u8}else{1u8};
             let expected_single_mask=if deep{0u8}else{1u8<<(single_op*4+3)};
             let prior=b39_ordinal_rule(ordinal);
-            let mut target=prior.to_vec();if deep{target.extend(match mode{6=>[0,3,1,3],7=>[1,3,0,3],_=>[0,3,0,3]});}else if outside{target.extend([single_op,3]);}
+            let mut target=prior.to_vec();if deep{target.extend(match mode{6=>[0,3,1,3],7|8=>[1,3,0,3],_=>[0,3,0,3]});}else if outside{target.extend([single_op,3]);}
             let inputs=vec![vec![0,0],vec![0],vec![1,0]];
             let truth=|x:&[u8]|->u32{
                 let base=b39_rule_value(prior,x);
-                if missed{return (base^u32::from(*x.last().unwrap()))+u32::from(*x.last().unwrap());}
+                if mode==8{return (base^u32::from(*x.last().unwrap()))+u32::from(*x.last().unwrap());}
                 if !outside{return base;}
                 let last=*x.last().unwrap() as u32;
                 if mode==6{(base+last)^last}else if mode==7{(base^last)+last}else if deep{base+last+last}else if single_op==0{base+last}else{base^last}
@@ -68,14 +83,14 @@
             let final_set=residual.iter().copied().filter(|&j|b39_rule_value(b39_ordinal_rule(j),&q2)==examples[4].output).collect::<Vec<_>>();
             assert_eq!(final_set.iter().filter(|j|reps.contains(j)).count(),1);
             let selected=b39_ordinal_rule(final_set[0]);assert_eq!(selected,prior);assert_eq!(q2,vec![3,0]);
-            let q3=vec![q2[1],q2[0]];
+            let q3=vec![q2[1],q2[0]+if alternate{2}else{0}];
             assert!(!examples.iter().any(|e|e.input==q3));
             examples.push(TransformExample{input:q3.clone(),output:truth(&q3)});
             assert_eq!(b39_rule_value(selected,&q3)!=examples[5].output,outside);
             let mut q4=q3.clone();q4.push(q4[0]);
             assert!(!examples.iter().any(|e|e.input==q4));
             examples.push(TransformExample{input:q4.clone(),output:truth(&q4)});
-            assert_eq!(q3,vec![0,3]);assert_eq!(q4,vec![0,3,0]);
+            assert_eq!(q3,vec![0,if alternate{5}else{3}]);assert_eq!(q4,vec![0,if alternate{5}else{3},0]);
             let mut single_masks=vec![];let mut single_live=255u8;
             if outside{
                 let union_matches=rules.iter().filter(|&&d|examples.iter().all(|e|b39_union_value(d,&e.input)==e.output)).count();
@@ -350,6 +365,6 @@
                 println!("B39_DEPTH_COST ordinal={ordinal} mode={mode} phase={phase} ticks={ticks} action_A={action_a} vm_A={vm_a} total_A={}",action_a+vm_a);
             }
             println!("B39_DEPTH_COST_SUM ordinal={ordinal} mode={mode} setup_A={setup} response_A={response} autonomous_A={autonomous_fee} total_A={fees} steps={} remaining_A={}",w.state.step,30000-fees);
-            println!("B39_DEPTH_HANDOFF batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={} wrong={wrong} rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true",execs-wrong);
+            println!("B39_DEPTH_HANDOFF alternate={alternate} batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={} wrong={wrong} rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true",execs-wrong);
         }}
     }
