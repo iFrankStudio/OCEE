@@ -101,3 +101,88 @@
             println!("B39_PAIR_DISAGREEMENT ordinal={ordinal} scores={scores:?} chosen={:?} setup_A={setup} menu_total_A={positive_cost} control_total_A={fees} tool_B={} replay=true",menu[chosen],tool.canonical_bytes().len());
         }
     }
+
+
+    // B39f.4e: bounded pair-only recovery arm. Reuse the genuine six-label
+    // record, choose the first fresh discriminating menu input, intersect
+    // one new observation, then independently verify all seven labels.
+    fn b39_pair_recovery_root(old:&str,selector:&str,verify:&str,pair:&str,filter:&str)->Program{
+        let mut p=b39_bound_recovery_root(old,selector,verify,None);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let y=|call,args,next:&str,next_args|Terminator::Yield{call,args,next:next.into(),next_args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let status=||vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        let ctx=||vec![b(80),b(90),b(70),u(71)];
+        let args=||vec![80,90,70,71];
+        let q=blocks.iter_mut().find(|q|q.id=="single_gate").unwrap();
+        q.terminator=guard(13,"pair_init",vec![80,90,70]);
+        let q=blocks.iter_mut().find(|q|q.id=="verify_loop").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=7;}else{unreachable!()}
+        // Replace selector entry with a direct selection on the incrementally
+        // updated mask, not another full scan of the original observations.
+        let q=blocks.iter_mut().find(|q|q.id=="select").unwrap();
+        q.params=vec![b(80),b(90),b(70)];
+        q.instructions=vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(8)),i(12,Op::Slice(80,10,11)),
+            i(13,Op::Concat(90,12)),i(14,literal(selector.as_bytes()))];
+        blocks.extend([
+            block("pair_init",vec![b(80),b(90),b(70)],vec![i(10,Op::ConstU32(36)),i(11,Op::ConstU32(9)),
+                i(81,Op::Slice(80,10,11)),i(71,Op::ConstU32(0))],jump("pair_loop",vec![81,90,70,71])),
+            block("pair_loop",ctx(),vec![],Terminator::RepeatBounded{limit:4,body:"pair_menu".into(),body_args:args(),done:"failed".into(),done_args:vec![]}),
+            block("pair_menu",ctx(),vec![i(10,literal(&[2,0,3,0,2,0,5,0,3,1,0,7,3,1,2,7])),
+                i(11,Op::Add(71,71)),i(12,Op::Add(11,11)),i(13,Op::ByteAt(10,12)),i(14,Op::ConstU32(1)),i(15,Op::Add(12,14)),
+                i(83,Op::Slice(10,15,13)),i(72,Op::Add(71,14))],jump("fresh_0",vec![80,90,70,72,83])),
+        ]);
+        // Exact freshness checks, bounded by the six-label contract.
+        for k in 0..6u32{
+            let next=if k==5{"pair_call".into()}else{format!("fresh_{}",k+1)};
+            blocks.push(block(&format!("fresh_{k}"),vec![b(80),b(90),b(70),u(71),b(83)],vec![
+                i(10,Op::ConstU32(k)),i(11,Op::JsonIndex(70,10)),i(12,literal(b"input")),i(13,Op::JsonFieldBytes(11,12)),i(14,Op::EqBytes(13,83))],
+                Terminator::Branch{condition:14,if_true:"pair_loop".into(),true_args:args(),if_false:next,false_args:vec![80,90,70,71,83]}));
+        }
+        blocks.extend([
+            block("pair_call",vec![b(80),b(90),b(70),u(71),b(83)],vec![i(10,Op::Concat(90,80)),i(11,Op::Concat(10,83)),i(12,literal(pair.as_bytes()))],
+                y(WorldCall::Exec,vec![12,11],"pair_ok",vec![80,90,70,71,83])),
+            block("pair_ok",vec![b(80),b(90),b(70),u(71),b(83),b(2)],ok(),guard(13,"pair_result",vec![80,90,70,71,83,2])),
+            block("pair_result",vec![b(80),b(90),b(70),u(71),b(83),b(2)],vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),
+                i(14,Op::ConstU32(2)),i(15,Op::EqU32(13,14))],
+                Terminator::Branch{condition:15,if_true:"pair_request".into(),true_args:vec![80,90,70,83],if_false:"pair_nondiscriminating".into(),false_args:vec![80,90,70,71,13]}),
+            block("pair_nondiscriminating",vec![b(80),b(90),b(70),u(71),u(73)],vec![i(10,Op::ConstU32(1)),i(11,Op::EqU32(73,10))],
+                guard(11,"pair_loop",args())),
+            block("pair_request",vec![b(80),b(90),b(70),b(83)],vec![i(10,literal(B39_EXPANSION_QUERY.as_bytes())),i(11,Op::ConstU32(u32::MAX))],
+                y(WorldCall::Write,vec![10,83,11],"pair_written",vec![80,90,70,83])),
+            block("pair_written",vec![b(80),b(90),b(70),b(83),b(2)],ok(),guard(13,"pair_read",vec![80,90,70,83])),
+            block("pair_read",vec![b(80),b(90),b(70),b(83)],vec![i(10,literal(B39_EXAMPLES.as_bytes()))],
+                y(WorldCall::ReadBinary,vec![10],"pair_status",vec![80,90,70,83])),
+            block("pair_status",vec![b(80),b(90),b(70),b(83),b(2)],status(),guard(12,"pair_bind",vec![80,90,70,83,2])),
+            block("pair_bind",vec![b(80),b(90),b(70),b(83),b(2)],{
+                let mut v=vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),i(84,Op::Slice(2,11,12)),
+                    i(20,Op::ConstU32(6)),i(21,Op::JsonIndex(84,20)),i(22,literal(b"input")),i(23,Op::JsonFieldBytes(21,22)),i(24,Op::EqBytes(23,83))];
+                let mut before=vec![];let mut after=vec![];
+                for k in 0..6u32{let n=100+3*k;v.extend([i(n,Op::ConstU32(k)),i(n+1,Op::JsonIndex(70,n)),i(n+2,Op::JsonIndex(84,n))]);before.push(n+1);after.push(n+2);}
+                v.extend([i(150,Op::Concat4(before[0],before[1],before[2],before[3])),i(151,Op::Concat(before[4],before[5])),
+                    i(152,Op::Concat(150,151)),i(153,Op::Concat4(after[0],after[1],after[2],after[3])),
+                    i(154,Op::Concat(after[4],after[5])),i(155,Op::Concat(153,154)),i(156,Op::EqBytes(152,155))]);v
+            },guard(24,"pair_prefix",vec![80,90,84,21,156])),
+            block("pair_prefix",vec![b(80),b(90),b(70),b(21),Param{id:156,ty:Type::Bool}],vec![],
+                guard(156,"pair_filter",vec![80,90,70,21])),
+            block("pair_filter",vec![b(80),b(90),b(70),b(21)],vec![i(10,Op::Concat(90,21)),i(11,literal(filter.as_bytes()))],
+                y(WorldCall::Exec,vec![11,10],"pair_filter_ok",vec![80,90,70])),
+            block("pair_filter_ok",vec![b(80),b(90),b(70),b(2)],ok(),guard(13,"pair_filter_decode",vec![80,90,70,2])),
+            block("pair_filter_decode",vec![b(80),b(90),b(70),b(2)],vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
+                i(12,literal(b"Bytes")),i(85,Op::JsonFieldBytes(11,12)),i(13,Op::Len(85)),i(14,Op::ConstU32(9)),i(15,Op::EqU32(13,14))],
+                guard(15,"pair_intersect",vec![80,90,70,85])),
+            block("pair_intersect",vec![b(80),b(90),b(70),b(85)],{
+                let mut v=vec![];let mut bytes=vec![];
+                for k in 0..9u32{let n=100+5*k;v.extend([i(n,Op::ConstU32(k)),i(n+1,Op::ByteAt(80,n)),i(n+2,Op::ByteAt(85,n)),
+                    i(n+3,Op::And(n+1,n+2)),i(n+4,Op::PackByte(n+3))]);bytes.push(n+4);}
+                v.extend([i(200,Op::Concat4(bytes[0],bytes[1],bytes[2],bytes[3])),i(201,Op::Concat4(bytes[4],bytes[5],bytes[6],bytes[7])),
+                    i(202,Op::Concat(200,201)),i(203,Op::Concat(202,bytes[8]))]);v
+            },jump("select",vec![203,90,70]))
+        ]);
+        p.validate().expect("B39 pair recovery");p
+    }
