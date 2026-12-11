@@ -2,7 +2,7 @@
     // B39f.3s: isolated active challenge acquisition. Prior and five
     // observations are fixture inputs; no live masks, scores or query choice
     // are installed. Stop at contradiction decision, before any publication.
-    fn b39_active_challenge_root(old:&str,single:&str,deep:&str,score:&str)->Program{
+    fn b39_active_challenge_root(old:&str,single:&str,deep:&str,score:&str,carry:bool)->Program{
         let i=|id,op|Instruction{id,op};
         let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
         let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
@@ -77,6 +77,55 @@
         for (name,value) in [("agree",0u32),("contradiction",1),("failed",u32::MAX)]{
             blocks.push(block(name,vec![],vec![i(1,Op::ConstU32(value))],Terminator::Return{value:1}));
         }
+        if carry{
+            // Preserve the exact endogenous five-observation mask until the
+            // sixth label is acquired. Incremental filtering only touches
+            // that new observation, without replaying the first five.
+            let q=blocks.iter_mut().find(|q|q.id=="score_loop").unwrap();
+            if let Terminator::RepeatBounded{done_args,..}=&mut q.terminator{done_args.push(80);}else{unreachable!()}
+            for name in ["request","request_ok","response","response_status","response_bind","verify","verify_ok","decision"]{
+                let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+                q.params.push(b(80));
+                match &mut q.terminator{
+                    Terminator::Yield{next_args,..}=>next_args.push(80),
+                    Terminator::Branch{true_args,..} if name!="decision"=>true_args.push(80),
+                    Terminator::Branch{if_false,false_args,..} if name=="decision"=>{
+                        *if_false="carry_read".into();false_args.push(80);
+                    },
+                    _=>unreachable!()
+                }
+            }
+            blocks.extend([
+                block("carry_read",vec![b(80)],vec![i(10,literal(B39_EXAMPLES.as_bytes()))],
+                    y(WorldCall::ReadBinary,vec![10],"carry_labels_status",vec![80])),
+                block("carry_labels_status",vec![b(80),b(2)],status(),guard(12,"carry_labels",vec![80,2])),
+                block("carry_labels",vec![b(80),b(2)],{let mut v=strip(70);v.push(i(20,literal(B39_OLD_CANDIDATE.as_bytes())));v},
+                    y(WorldCall::ReadBinary,vec![20],"carry_prior_status",vec![70,80])),
+                block("carry_prior_status",vec![b(70),b(80),b(2)],status(),guard(12,"carry_init",vec![70,80,2])),
+                block("carry_init",vec![b(70),b(80),b(2)],{let mut v=strip(90);v.push(i(71,Op::ConstU32(5)));v},jump("single_call",args())),
+            ]);
+            // For the incremental arm, use a separate copy of the shared
+            // filtering chain to avoid re-entering the five-label loop.
+            let names=["single_call","single_ok","single_decode","deep_call","deep_ok","deep_decode","intersect"];
+            let rename=|s:&mut String|{if names.contains(&s.as_str()){*s=format!("carry_{s}");}};
+            let mut copied=names.iter().map(|name|blocks.iter().find(|q|q.id==*name).unwrap().clone()).collect::<Vec<_>>();
+            for q in &mut copied{
+                rename(&mut q.id);
+                match &mut q.terminator{
+                    Terminator::Yield{next,..}=>rename(next),
+                    Terminator::Branch{if_true,if_false,..}=>{rename(if_true);rename(if_false);},
+                    Terminator::Jump{target,args}=>{assert_eq!(target,"filter_loop");*target="carry_save".into();*args=vec![203];},
+                    _=>unreachable!()
+                }
+            }
+            blocks.extend(copied);
+            let q=blocks.iter_mut().find(|q|q.id=="carry_init").unwrap();q.terminator=jump("carry_single_call",args());
+            blocks.extend([
+                block("carry_save",vec![b(80)],vec![i(10,literal(b"/self/b39-challenge-live")),i(11,Op::ConstU32(u32::MAX))],
+                    y(WorldCall::Write,vec![10,80,11],"carry_saved",vec![])),
+                block("carry_saved",vec![b(2)],ok(),guard(13,"contradiction",vec![])),
+            ]);
+        }
         let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
             name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks}]};
         p.validate().expect("B39 active challenge acquisition");p
@@ -87,8 +136,8 @@
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let single=b39_single_depth_filter();let mh=single.content_hash().unwrap();
         let deep=b39_factored_depth_filter();let bh=deep.content_hash().unwrap();
-        let score=b39_prior_agreement_tool();let sh=score.content_hash().unwrap();
-        let root=b39_active_challenge_root(&oh,&mh,&bh,&sh);let rh=root.content_hash().unwrap();
+        let score=b39_packed_prior_agreement_tool();let sh=score.content_hash().unwrap();
+        let root=b39_active_challenge_root(&oh,&mh,&bh,&sh,true);let rh=root.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for ordinal in [1usize,10,19,28]{for changed in [false,true]{
@@ -102,7 +151,7 @@
                 if row==0{d.extend([(k/4) as u8,(k%4) as u8]);b39_append_expression_value(&d,x)}
                 else{let a=row-1;d.extend([(a/4) as u8,(a%4) as u8,(k/4) as u8,(k%4) as u8]);b39_double_expression_value(&d,x)}
             };
-            let masks=labels.iter().map(|e|{
+            let mut masks=labels.iter().map(|e|{
                 let mut m=vec![0u8;9];for row in 0..9{for k in 0..8{if pred(row,k,&e.input)==e.output{m[row]|=1<<k;}}}m
             }).collect::<Vec<_>>();
             let mut live=vec![255u8;9];for m in &masks{for (a,b) in live.iter_mut().zip(m){*a&=*b;}}
@@ -120,7 +169,7 @@
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
-            let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;
+            let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge step={} spent={fees}",w.state.step);
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
@@ -142,6 +191,7 @@
                     Some(Action::Write{key,bytes,expected_version,..}) if key==B39_CHALLENGE=>{
                         assert!(!requested&&scored==4);assert_eq!(bytes,q);assert_eq!(expected_version,None);requested=true;
                         labels.push(TransformExample{input:bytes.clone(),output:truth(&bytes)});
+                        let mut m=vec![0u8;9];for row in 0..9{for k in 0..8{if pred(row,k,&bytes)==truth(&bytes){m[row]|=1<<k;}}}masks.push(m);
                         let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(0)};
                         let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
                     },
@@ -150,12 +200,19 @@
                         let mut e=prior.to_vec();e.extend(&q);assert_eq!(input,e);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(b39_rule_value(prior,&q)));verified=true;
                     },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/b39-challenge-live"=>{
+                        assert!(changed&&verified&&!carried);assert_eq!((s,d),(6,6));
+                        assert_eq!(expected_version,None);
+                        let expected=live.iter().zip(&masks[5]).map(|(a,b)|a&b).collect::<Vec<_>>();
+                        assert_eq!(bytes,expected);carried=true;
+                    },
                     None=>{},_=>panic!("unexpected active challenge action")
                 }
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
-            assert!(requested&&verified);assert_eq!((s,d,scored,reads),(5,5,4,2));
+            assert!(requested&&verified);assert_eq!(carried,changed);
+            assert_eq!((s,d,scored,reads),if changed{(6,6,4,3)}else{(5,5,4,2)});
             assert!(!w.state.objects.contains_key(B39_RULE)&&!w.state.objects.contains_key(B39_EXPANDED_RULE));
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(u32::from(changed))));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
