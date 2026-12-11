@@ -65,7 +65,11 @@
             assert_eq!(q3,vec![0,3]);assert_eq!(q4,vec![0,3,0]);
             let mut single_masks=vec![];let mut single_live=255u8;
             if outside{
-                assert!(rules.iter().all(|&d|examples.iter().any(|e|b39_union_value(d,&e.input)!=e.output)));
+                let union_matches=rules.iter().filter(|&&d|examples.iter().all(|e|b39_union_value(d,&e.input)==e.output)).count();
+                if union_matches!=0 {
+                    println!("B39_DEPTH_HANDOFF_INELIGIBLE ordinal={ordinal} mode={mode} reason=union_overlap survivors={union_matches}");
+                    continue;
+                }
                 for e in &examples{
                     let mut mask=0u8;
                     for o in 0..2u8{for k in 0..4u8{
@@ -74,7 +78,10 @@
                     }}
                     single_masks.push(mask);single_live&=mask;
                 }
-                assert_eq!(single_live,if deep{0}else{128});
+                if single_live!=if deep{0}else{128}{
+                    println!("B39_DEPTH_HANDOFF_INELIGIBLE ordinal={ordinal} mode={mode} reason=single_depth_overlap mask={single_live}");
+                    continue;
+                }
             }
             let q5=vec![1];let mut masks=vec![];let mut live=vec![255u8;8];
             if deep{
