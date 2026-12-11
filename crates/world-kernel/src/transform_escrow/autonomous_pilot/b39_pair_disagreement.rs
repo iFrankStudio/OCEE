@@ -307,3 +307,63 @@
         }
         p.validate().expect("B39 shared-depth adaptive recovery");p
     }
+
+
+    // B39f.4q isolated representation study: reuse the same base/feature
+    // extraction and first edit, then fold up to two additional edits.
+    // Valid input contract: length tag 6/8/10, legal descriptors, nonempty
+    // input <=255 bytes. This is not installed in the lifecycle organism.
+    fn b39_folded_depth_interpreter()->Program{
+        let mut p=b39_shared_depth_interpreter();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};let b=|id|Param{id,ty:Type::Bytes};
+        let ctx=||vec![u(49),b(0),u(70),b(19),u(74)];
+        let args=||vec![49,0,70,19,74];
+        let q=blocks.iter_mut().find(|q|q.id=="shared_depth").unwrap();
+        q.instructions=vec![i(74,Op::ConstU32(6))];
+        q.terminator=Terminator::Jump{target:"fold_loop".into(),args:args()};
+        blocks.retain(|q|q.id!="shared_second");
+        blocks.extend([
+            Block{id:"fold_loop".into(),params:ctx(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:2,body:"fold_check".into(),body_args:args(),
+                    done:"done".into(),done_args:vec![49]}},
+            Block{id:"fold_check".into(),params:ctx(),instructions:vec![i(10,Op::EqU32(74,70))],
+                terminator:Terminator::Branch{condition:10,if_true:"done".into(),true_args:vec![49],
+                    if_false:"fold_edit".into(),false_args:args()}},
+            Block{id:"fold_edit".into(),params:ctx(),instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::Add(74,10)),i(12,Op::ByteAt(0,74)),i(13,Op::ByteAt(0,11)),
+                i(14,Op::ByteAt(19,13)),i(15,Op::Add(49,14)),i(16,Op::Xor(49,14)),
+                i(17,Op::ConstU32(0)),i(18,Op::EqU32(12,17)),i(75,Op::Add(11,10))],
+                terminator:Terminator::Branch{condition:18,if_true:"fold_loop".into(),true_args:vec![15,0,70,19,75],
+                    if_false:"fold_loop".into(),false_args:vec![16,0,70,19,75]}}
+        ]);
+        p.validate().expect("B39 bounded folded depth interpreter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_folded_interpreter(){
+        let tool=b39_folded_depth_interpreter();let hash=tool.content_hash().unwrap();
+        let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+        let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+        let setup=fees;let prior=b39_ordinal_rule(1);
+        for edits in [vec![0u8,3],vec![1,3,0,3],vec![0,3,0,3,0,3],vec![0,3,1,3,0,3]]{
+            let mut d=prior.to_vec();d.extend(&edits);
+            let before=fees;
+            for x in [vec![0,3],vec![0,5],vec![1,2,7],vec![255;192]]{
+                let features=[x.len() as u32,x.iter().fold(0u8,|a,&b|a^b) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                let expected=edits.chunks_exact(2).fold(b39_rule_value(prior,&x),|y,e|{
+                    let v=features[e[1] as usize];if e[0]==0{y+v}else{y^v}
+                });
+                let mut input=vec![d.len() as u8];input.extend(&d);input.extend(&x);
+                let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+            }
+            println!("B39_FOLDED_INTERPRETER edits={edits:?} correct=4 setup_A={setup} exec_A={} tool_B={} replay=true",fees-before,tool.canonical_bytes().len());
+        }
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+    }
