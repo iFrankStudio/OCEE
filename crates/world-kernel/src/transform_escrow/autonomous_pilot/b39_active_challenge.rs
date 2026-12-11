@@ -443,8 +443,19 @@
             let setup=fees;let mut s=0usize;let mut d=0usize;let mut scored=0usize;let mut requested=false;let mut verified=false;let mut reads=0usize;let mut carried=false;let mut switched=false;let mut selected=false;let mut trials=0usize;let mut saved=false;let mut loaded=false;let mut outputs=0usize;
             let mut target=prior.to_vec();if arm==5{target.extend([0,3]);}else if arm==6{target.extend([1,3]);}else if ambiguous||arm==8||arm>=10{target.extend([0,3,0,3]);}else if arm==9{target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
+            let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
+            let mut response_cost=0u64;
             while w.state.step<256{
-                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge arm={arm} ordinal={ordinal} changed={changed} outputs={outputs} setup_A={setup} step={} spent={fees} continuation={:?}",w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
+                let phase=if !learned{"learning"}else if saved{"production"}else if switched{
+                    if selected{"verification"}else if pair_case&&!pair_requested{"discrimination"}
+                    else if pair_case&&s<7{"incremental"}else{"selection"}
+                }else if carried{"handoff"}else if !requested{"challenge_search"}else{"challenge_feedback"};
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
+                let e=phase_cost.entry(phase).or_default();e.0+=1;e.1+=t.gas_charged;e.2+=t.vm_gas_charged;
+                if t.code!=Code::Ok{
+                    println!("B39_LIFECYCLE_FAULT arm={arm} ordinal={ordinal} code={:?} setup_A={setup} response_A={response_cost} spent_before={fees} failing_A={} outputs={outputs} phases={phase_cost:?}",t.code,t.gas_charged+t.vm_gas_charged);
+                }
+                assert_eq!(t.code,Code::Ok,"active challenge arm={arm} ordinal={ordinal} changed={changed} outputs={outputs} setup_A={setup} step={} spent={fees} continuation={:?}",w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 if !learned{
                     match w.audit.last().unwrap().action.clone(){
@@ -471,7 +482,7 @@
                             assert_eq!(bytes,frozen[3+learn_requests].input);assert_eq!(expected_version,None);
                             labels.push(TransformExample{input:bytes.clone(),output:truth(&bytes)});
                             let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(learn_requests as u64)};
-                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;learn_requests+=1;
+                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;learn_requests+=1;
                         },
                         Some(Action::Exec{program_hash,input,..}) if program_hash==oh=>{
                             assert!(learn_trials<5&&learn_requests==2);let mut expected=prior.to_vec();expected.extend(&labels[learn_trials].input);
@@ -525,7 +536,7 @@
                         labels.push(TransformExample{input:bytes.clone(),output});
                         let mut m=vec![0u8;9];for row in 0..9{for k in 0..8{if pred(row,k,&bytes)==output{m[row]|=1<<k;}}}masks.push(m);
                         let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(3)};
-                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==sh||program_hash==sph=>{
                         assert_eq!(program_hash,if full{sph.clone()}else{sh.clone()});
@@ -538,7 +549,7 @@
                         labels.push(TransformExample{input:bytes.clone(),output:truth(&bytes)});
                         let mut m=vec![0u8;9];for row in 0..9{for k in 0..8{if pred(row,k,&bytes)==truth(&bytes){m[row]|=1<<k;}}}masks.push(m);
                         let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(if full{2}else{0})};
-                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==oh&&saved=>{
                         assert!(retain&&loaded&&outputs<24);
@@ -569,10 +580,10 @@
                         if arm==2{
                             labels[0].output+=1;
                             let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&labels).unwrap(),expected_version:Some(1)};
-                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;
                         }else if arm==3{
                             let a=Action::Write{actor:ORGANISM_ID,key:B39_OLD_CANDIDATE.into(),bytes:b39_ordinal_rule(19).to_vec(),expected_version:Some(0)};
-                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;response_cost+=t.gas_charged+t.vm_gas_charged;
                         }
                     },
                     Some(Action::Read{key,..}) if key=="/self/b39-challenge-live"=>{
@@ -616,6 +627,9 @@
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if recover||retain{24}else if arm>=2{u32::MAX}else{u32::from(changed)})));
             assert_eq!((pair_scored,pair_requested),if pair_case{(1,true)}else{(0,false)});
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let autonomous_cost=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
+            assert_eq!(fees,setup+response_cost+autonomous_cost);
+            println!("B39_LIFECYCLE_COST arm={arm} ordinal={ordinal} changed={changed} setup_A={setup} response_A={response_cost} autonomous_A={autonomous_cost} phases={phase_cost:?}");
             println!("B39_ACTIVE_CHALLENGE sparse={full} joint={full} arm={arm} outputs={outputs} ordinal={ordinal} changed={changed} scores={scores:?} chosen={q:?} setup_A={setup} total_A={fees} root_B={} steps={} replay=true",root.canonical_bytes().len(),w.state.step);
         }}}
     }
