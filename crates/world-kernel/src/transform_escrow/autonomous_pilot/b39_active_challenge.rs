@@ -1,4 +1,30 @@
 
+    // B39f.3z: share feature extraction and first-edit predictions across
+    // the one- and two-edit filters. Exact output = single byte || deep8.
+    fn b39_joint_depth_filter()->Program{
+        let mut p=b39_factored_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let q=blocks.iter_mut().find(|q|q.id=="compare").unwrap();
+        let first=[13u32,14,15,17].iter().map(|&f|q.instructions.iter().find(|i|i.op==Op::Add(44,f)).unwrap().id)
+            .chain([13u32,14,15,17].iter().map(|&f|q.instructions.iter().find(|i|i.op==Op::Xor(44,f)).unwrap().id))
+            .collect::<Vec<_>>();
+        let result=match q.terminator{Terminator::Return{value}=>value,_=>unreachable!()};
+        let mut next=1000u32;
+        let mut emit=|op:Op|{let id=next;next+=1;q.instructions.push(Instruction{id,op});id};
+        let mut flags=vec![];
+        for a in first{
+            let d=emit(Op::Xor(a,12));let minus=emit(Op::Sub(d,2));flags.push(emit(Op::Div(minus,45)));
+        }
+        let mut acc=flags[7];
+        for &flag in flags[..7].iter().rev(){let double=emit(Op::Add(acc,acc));acc=emit(Op::Add(double,flag));}
+        let single=emit(Op::PackByte(acc));let both=emit(Op::Concat(single,result));
+        q.terminator=Terminator::Return{value:both};
+        let q=blocks.iter_mut().find(|q|q.id=="empty").unwrap();
+        q.instructions[0].op=literal(&[0u8;9]);
+        p.validate().expect("B39 joint exact depth mask");p
+    }
+
+
     // B39f.3w: consume an internally produced, evidence-bound record in a
     // fresh active root. This isolated path accepts only a unique two-edit
     // survivor and zero one-edit survivors. It does not claim ambiguity
@@ -43,7 +69,7 @@
     // B39f.3s: isolated active challenge acquisition. Prior and five
     // observations are fixture inputs; no live masks, scores or query choice
     // are installed. Stop at contradiction decision, before any publication.
-    fn b39_active_challenge_root(old:&str,single:&str,deep:&str,score:&str,carry:bool,next_root:Option<&str>,active_version:u32)->Program{
+    fn b39_active_challenge_root(old:&str,single:&str,deep:&str,score:&str,carry:bool,next_root:Option<&str>,active_version:u32,joint:bool)->Program{
         let i=|id,op|Instruction{id,op};
         let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
         let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
@@ -241,6 +267,25 @@
             }else{unreachable!()}
             blocks.retain(|q|q.id!="agree");
         }
+        if joint{
+            // Both existing filtering chains now receive the same 9-byte
+            // exact mask from one paid call instead of two.
+            for prefix in ["","carry_"]{
+                let decode_name=format!("{prefix}single_decode");
+                let intersect_name=format!("{prefix}intersect");
+                let q=blocks.iter_mut().find(|q|q.id==decode_name).unwrap();
+                q.instructions=decode(9);
+                q.terminator=guard(15,&intersect_name,vec![70,90,80,71,85]);
+                let q=blocks.iter_mut().find(|q|q.id==intersect_name).unwrap();
+                q.params.retain(|p|p.id!=86);
+                assert_eq!(q.instructions[0].op,Op::Concat(85,86));
+                q.instructions.remove(0);
+                for ins in &mut q.instructions{
+                    if let Op::ByteAt(a,_) =&mut ins.op{if *a==10{*a=85;}}
+                }
+                blocks.retain(|q|!["deep_call","deep_ok","deep_decode"].iter().any(|s|q.id==format!("{prefix}{s}")));
+            }
+        }
         if let Some(next)=next_root{
             let q=blocks.iter_mut().find(|q|q.id=="carry_saved").unwrap();
             q.terminator=guard(13,"handoff",vec![]);
@@ -258,6 +303,7 @@
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let single=b39_single_depth_filter();let mh=single.content_hash().unwrap();
         let deep=b39_factored_depth_filter();let bh=deep.content_hash().unwrap();
+        let joint=b39_joint_depth_filter();let jh=joint.content_hash().unwrap();
         let score=b39_packed_prior_agreement_tool();let sh=score.content_hash().unwrap();
         let selector=b39_compact_depth_selector();let dh=selector.content_hash().unwrap();
         let verify=b39_double_expression_interpreter(true);let vh=verify.content_hash().unwrap();
@@ -270,7 +316,7 @@
             if arm!=0&&arm!=4&&!changed{continue;}
             if matches!(arm,2|3)&&ordinal!=28{continue;}
             let full=arm==4;let recover=arm==1||(full&&changed);let retain=full&&!changed;
-            let root=b39_active_challenge_root(&oh,&mh,&bh,&sh,true,if arm==0{None}else{Some(&ch)},u32::from(full));let rh=root.content_hash().unwrap();
+            let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,&sh,true,if arm==0{None}else{Some(&ch)},u32::from(full),full);let rh=root.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&fh,&ph,&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
             let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if changed{(y^last)+last}else{y}};
@@ -294,11 +340,11 @@
             let frozen=labels.clone();if full{labels.truncate(3);}
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
-            for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{mh}"),single.canonical_bytes()),
+            for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{}",if full{&jh}else{&mh}),if full{joint.canonical_bytes()}else{single.canonical_bytes()}),
                 (format!("/self/versions/{bh}"),deep.canonical_bytes()),(format!("/self/versions/{sh}"),score.canonical_bytes()),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),
                 (B39_EXAMPLES.into(),initial.clone()),("/self/active".into(),if full{lh.as_bytes().to_vec()}else{rh.as_bytes().to_vec()})]{
-                if full&&(key==B39_OLD_CANDIDATE||key=="/self/active"){continue;}
+                if full&&(key==B39_OLD_CANDIDATE||key=="/self/active"||key==format!("/self/versions/{bh}")){continue;}
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
@@ -375,7 +421,14 @@
                     Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
                         assert_eq!(t.payload,serde_json::to_vec(&labels).unwrap());reads+=1;
                     },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==jh=>{
+                        assert!(full);assert_eq!(s,d);let k=s;
+                        let mut e=prior.to_vec();e.extend(serde_json::to_vec(&labels[k]).unwrap());assert_eq!(input,e);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(masks[k].clone()));
+                        s+=1;d+=1;
+                    },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==mh||program_hash==bh=>{
+                        assert!(!full);
                         let (k,range)=if program_hash==mh{assert_eq!(s,d);let k=s;s+=1;(k,0..1)}else{assert_eq!(s,d+1);let k=d;d+=1;(k,1..9)};
                         let mut e=prior.to_vec();e.extend(serde_json::to_vec(&labels[k]).unwrap());assert_eq!(input,e);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(masks[k][range].to_vec()));
@@ -465,6 +518,6 @@
             assert_eq!((switched,selected,saved,loaded),(arm!=0&&changed,recover,recover||retain,recover||retain));assert_eq!((trials,outputs),if recover{(6,24)}else if retain{(0,24)}else{(0,0)});
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if recover||retain{24}else if arm>=2{u32::MAX}else{u32::from(changed)})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_ACTIVE_CHALLENGE arm={arm} outputs={outputs} ordinal={ordinal} changed={changed} scores={scores:?} chosen={q:?} setup_A={setup} total_A={fees} root_B={} steps={} replay=true",root.canonical_bytes().len(),w.state.step);
+            println!("B39_ACTIVE_CHALLENGE joint={full} arm={arm} outputs={outputs} ordinal={ordinal} changed={changed} scores={scores:?} chosen={q:?} setup_A={setup} total_A={fees} root_B={} steps={} replay=true",root.canonical_bytes().len(),w.state.step);
         }}}
     }
