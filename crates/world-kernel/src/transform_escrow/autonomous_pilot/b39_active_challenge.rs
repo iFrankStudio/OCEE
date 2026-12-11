@@ -374,7 +374,7 @@
         let pair=b39_pair_disagreement_tool();let psh=pair.content_hash().unwrap();
         let pair_consumer=b39_pair_recovery_root(&oh,&dh,&vh,&psh,&jh);let pch=pair_consumer.content_hash().unwrap();
         let filter=b39_sample_filter_format(true,true);let fh=filter.content_hash().unwrap();
-        let partition=b39_indexed_partition_tool();let ph=partition.content_hash().unwrap();
+        let partition=b39_growing_partition_tool();let ph=partition.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for arm in 0..12usize{for ordinal in [1usize,10,19,28]{for changed in [false,true]{
@@ -444,7 +444,7 @@
             let mut target=prior.to_vec();if arm==5{target.extend([0,3]);}else if arm==6{target.extend([1,3]);}else if ambiguous||arm==8||arm>=10{target.extend([0,3,0,3]);}else if arm==9{target.extend([0,3,1,3]);}else{target.extend([1,3,0,3]);}let mut record=vec![];let mut pair_scored=0usize;let mut pair_requested=false;
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
             while w.state.step<256{
-                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge ordinal={ordinal} changed={changed} step={} spent={fees} continuation={:?}",w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok,"active challenge arm={arm} ordinal={ordinal} changed={changed} outputs={outputs} setup_A={setup} step={} spent={fees} continuation={:?}",w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 if !learned{
                     match w.audit.last().unwrap().action.clone(){
