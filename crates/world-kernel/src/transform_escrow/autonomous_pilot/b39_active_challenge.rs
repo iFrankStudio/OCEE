@@ -305,6 +305,7 @@
         let deep=b39_factored_depth_filter();let bh=deep.content_hash().unwrap();
         let joint=b39_joint_depth_filter();let jh=joint.content_hash().unwrap();
         let score=b39_packed_prior_agreement_tool();let sh=score.content_hash().unwrap();
+        let sparse=b39_sparse_prior_agreement_tool();let sph=sparse.content_hash().unwrap();
         let selector=b39_compact_depth_selector();let dh=selector.content_hash().unwrap();
         let verify=b39_double_expression_interpreter(true);let vh=verify.content_hash().unwrap();
         let consumer=b39_bound_recovery_root(&oh,&dh,&vh);let ch=consumer.content_hash().unwrap();
@@ -316,7 +317,7 @@
             if arm!=0&&arm!=4&&!changed{continue;}
             if matches!(arm,2|3)&&ordinal!=28{continue;}
             let full=arm==4;let recover=arm==1||(full&&changed);let retain=full&&!changed;
-            let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,&sh,true,if arm==0{None}else{Some(&ch)},u32::from(full),full);let rh=root.content_hash().unwrap();
+            let root=b39_active_challenge_root(&oh,if full{&jh}else{&mh},&bh,if full{&sph}else{&sh},true,if arm==0{None}else{Some(&ch)},u32::from(full),full);let rh=root.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&fh,&ph,&rh);let lh=learning.content_hash().unwrap();
             let prior=b39_ordinal_rule(ordinal);
             let truth=|x:&[u8]|{let y=b39_rule_value(prior,x);let last=u32::from(*x.last().unwrap());if changed{(y^last)+last}else{y}};
@@ -341,7 +342,7 @@
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
             for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{}",if full{&jh}else{&mh}),if full{joint.canonical_bytes()}else{single.canonical_bytes()}),
-                (format!("/self/versions/{bh}"),deep.canonical_bytes()),(format!("/self/versions/{sh}"),score.canonical_bytes()),
+                (format!("/self/versions/{bh}"),deep.canonical_bytes()),(format!("/self/versions/{}",if full{&sph}else{&sh}),if full{sparse.canonical_bytes()}else{score.canonical_bytes()}),
                 (format!("/self/versions/{rh}"),root.canonical_bytes()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),
                 (B39_EXAMPLES.into(),initial.clone()),("/self/active".into(),if full{lh.as_bytes().to_vec()}else{rh.as_bytes().to_vec()})]{
                 if full&&(key==B39_OLD_CANDIDATE||key=="/self/active"||key==format!("/self/versions/{bh}")){continue;}
@@ -433,7 +434,8 @@
                         let mut e=prior.to_vec();e.extend(serde_json::to_vec(&labels[k]).unwrap());assert_eq!(input,e);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(masks[k][range].to_vec()));
                     },
-                    Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==sh||program_hash==sph=>{
+                        assert_eq!(program_hash,if full{sph.clone()}else{sh.clone()});
                         assert_eq!((s,d),(5,5));assert!(!requested&&scored<4);
                         let mut e=prior.to_vec();e.extend(&live);e.extend(&menu[scored]);assert_eq!(input,e);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(scores[scored]));scored+=1;
@@ -518,6 +520,6 @@
             assert_eq!((switched,selected,saved,loaded),(arm!=0&&changed,recover,recover||retain,recover||retain));assert_eq!((trials,outputs),if recover{(6,24)}else if retain{(0,24)}else{(0,0)});
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if recover||retain{24}else if arm>=2{u32::MAX}else{u32::from(changed)})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_ACTIVE_CHALLENGE joint={full} arm={arm} outputs={outputs} ordinal={ordinal} changed={changed} scores={scores:?} chosen={q:?} setup_A={setup} total_A={fees} root_B={} steps={} replay=true",root.canonical_bytes().len(),w.state.step);
+            println!("B39_ACTIVE_CHALLENGE sparse={full} joint={full} arm={arm} outputs={outputs} ordinal={ordinal} changed={changed} scores={scores:?} chosen={q:?} setup_A={setup} total_A={fees} root_B={} steps={} replay=true",root.canonical_bytes().len(),w.state.step);
         }}}
     }
