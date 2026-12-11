@@ -204,6 +204,45 @@
         p.validate().expect("B39 indexed canonical partition");p
     }
 
+    // B39f.4g: compact exact histogram allocation. Build zero storage
+    // from a 32-byte literal by doubling only until its dynamic upper
+    // bound is covered. Small real probes need small histograms. No
+    // prediction, candidate choice or bound is precomputed from labels.
+    fn b39_growing_partition_tool()->Program{
+        let mut p=b39_indexed_partition_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.retain(|i|!matches!(i.id,26|2));
+        let mut scan_args=match &init.terminator{Terminator::Jump{args,..}=>args.clone(),_=>unreachable!()};
+        assert_eq!(scan_args[2],2);
+        init.instructions.push(i(26,literal(&[0u8;32])));
+        init.instructions.push(i(27,Op::ConstU32(32)));
+        scan_args[2]=26;
+        scan_args.extend([25,27]);
+        init.terminator=Terminator::Jump{target:"hist_grow".into(),args:scan_args.clone()};
+        // scan parameters are reused, with histogram size and required bound
+        // appended. 32*2^6=2048 covers the entire existing admitted domain.
+        let scan=blocks.iter().find(|q|q.id=="scan").unwrap();
+        let mut params=scan.params.clone();params.extend([u(25),u(27)]);
+        let mut args=params.iter().map(|p|p.id).collect::<Vec<_>>();
+        let scan_ctx=args[..args.len()-2].to_vec();
+        assert_eq!(scan_ctx[2],2);
+        let mut grow_args=args.clone();grow_args[2]=102;*grow_args.last_mut().unwrap()=103;
+        blocks.extend([
+            Block{id:"hist_grow".into(),params:params.clone(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:6,body:"hist_check".into(),body_args:args.clone(),
+                    done:"scan".into(),done_args:scan_ctx.clone()}},
+            Block{id:"hist_check".into(),params:params.clone(),instructions:vec![
+                i(100,Op::Sub(27,25)),i(101,Op::ConstU32(0x80000000)),i(104,Op::And(100,101)),i(105,Op::ConstU32(0)),i(106,Op::EqU32(104,105))],
+                terminator:Terminator::Branch{condition:106,if_true:"scan".into(),true_args:scan_ctx,
+                    if_false:"hist_double".into(),false_args:args.clone()}},
+            Block{id:"hist_double".into(),params,instructions:vec![i(102,Op::Concat(2,2)),i(103,Op::Add(27,27))],
+                terminator:Terminator::Jump{target:"hist_grow".into(),args:grow_args}}
+        ]);
+        p.validate().expect("B39 dynamically bounded histogram");p
+    }
+
     // B39f.3n: canonical representatives have static feature indices,
     // combine masks and depth flags. Decode these once at tool generation,
     // not once per live candidate. Actual feature values are still read
