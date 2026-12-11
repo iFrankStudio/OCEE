@@ -182,12 +182,37 @@
             let mut reads=0usize;let mut single_batches=0usize;let mut ext_trials=0usize;let mut execs=0usize;
             let mut candidate=false;let mut switched=false;let mut old_reads=0usize;let mut saved=false;let mut loaded=false;
             let mut switch_fee=0u64;let mut batches=0usize;let mut selections=0usize;
+            // Non-invasive accounting: each autonomous tick is assigned exactly once.
+            // An Exec tick includes the active root's VM overhead, not just the child tool.
+            let mut phase_fees=std::collections::BTreeMap::<&str,(usize,u64,u64)>::new();
             println!("B39_DEPTH_HANDOFF_START ordinal={ordinal} mode={mode} setup_A={setup}");
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
                 assert_eq!(t.code,Code::Ok,"ordinal={ordinal} mode={mode} step={} spent={fees} requests={requests} single_batches={single_batches} batches={batches} trials={ext_trials} outputs={execs}",w.state.step);assert_eq!(t.a_credited,0);
                 let fee=t.gas_charged+t.vm_gas_charged;fees+=fee;
-                match w.audit.last().unwrap().action.clone(){
+                let action=w.audit.last().unwrap().action.clone();
+                let phase=match &action{
+                    Some(Action::Exec{program_hash,..}) if program_hash==&fh=>"old_filter",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&dh=>"partition",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&mh=>"single_filter",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&bh=>"double_filter",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&sh=>"selector",
+                    Some(Action::Exec{..}) if saved=>"output",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&oh=>"old_verify",
+                    Some(Action::Exec{..})=>"expanded_verify",
+                    Some(Action::Write{key,..}) if key=="/self/active"=>"handoff",
+                    Some(Action::Write{key,..}) if key==B39_RULE||key==B39_EXPANDED_RULE=>"publish",
+                    Some(Action::Write{key,..}) if key==B39_OLD_CANDIDATE=>"candidate_write",
+                    Some(Action::Write{..})=>"query_write",
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>"labels_read",
+                    Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>"candidate_read",
+                    Some(Action::Read{..})=>"published_read",
+                    None=>"internal",
+                    _=>"other",
+                };
+                let entry=phase_fees.entry(phase).or_default();
+                entry.0+=1;entry.1+=t.gas_charged;entry.2+=t.vm_gas_charged;
+                match action{
                     Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
                         assert_eq!(t.payload,labels[requests].clone());reads+=1;
                     },
@@ -297,6 +322,13 @@
             assert_eq!(w.state.objects.contains_key(B39_RULE),!outside);assert_eq!(w.state.objects.contains_key(B39_EXPANDED_RULE),outside&&!negative);
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if negative{u32::MAX}else{24})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let autonomous_fee=phase_fees.values().map(|&(_,a,v)|a+v).sum::<u64>();
+            assert_eq!(setup+response+autonomous_fee,fees);
+            assert_eq!(phase_fees.get("handoff").map(|&(_,a,v)|a+v),Some(switch_fee));
+            for (phase,(ticks,action_a,vm_a)) in &phase_fees{
+                println!("B39_DEPTH_COST ordinal={ordinal} mode={mode} phase={phase} ticks={ticks} action_A={action_a} vm_A={vm_a} total_A={}",action_a+vm_a);
+            }
+            println!("B39_DEPTH_COST_SUM ordinal={ordinal} mode={mode} setup_A={setup} response_A={response} autonomous_A={autonomous_fee} total_A={fees} steps={} remaining_A={}",w.state.step,30000-fees);
             println!("B39_DEPTH_HANDOFF batches={batches} selections={selections} ordinal={ordinal} mode={mode} switched={switched} requests={requests} filters={filters} single_batches={single_batches} trials={trials} ext_trials={ext_trials} correct={execs} wrong=0 rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true");
         }}
     }
