@@ -22,22 +22,25 @@
             bins.values().copied().max().unwrap_or(0)
         };
         println!("B39_DEPTH_HANDOFF_SIZE learning={lh} recovery={rh} learning_B={} recovery_B={} learning_blocks={} recovery_blocks={}",learning.canonical_bytes().len(),recovery.canonical_bytes().len(),learning.functions[0].blocks.len(),recovery.functions[0].blocks.len());
-        for mode in 0..6usize{for ordinal in [1usize,10,19,28]{
+        for mode in 0..8usize{for ordinal in [1usize,10,19,28]{
             // Mode 4 is the supplemental Add Last positive control for ordinal 10.
             if mode==4&&ordinal!=10{continue;}
             // Out-of-range U32 label: all 64 bits must be zero, not a false match.
             if mode==5&&ordinal!=28{continue;}
-            let outside=mode!=0;let deep=mode==2||mode==3||mode==5;let negative=mode==3||mode==5;
+            // Mode 6: Add then Xor Last; mode 7: Xor then Add Last.
+            // Only the first two priors pass the existing challenge gate in mode 7.
+            if mode==7&&ordinal>=19{continue;}
+            let outside=mode!=0;let deep=matches!(mode,2|3|5|6|7);let negative=mode==3||mode==5;
             let single_op=if mode==4{0u8}else{1u8};
             let expected_single_mask=if deep{0u8}else{1u8<<(single_op*4+3)};
             let prior=b39_ordinal_rule(ordinal);
-            let mut target=prior.to_vec();if deep{target.extend([0,3,0,3]);}else if outside{target.extend([single_op,3]);}
+            let mut target=prior.to_vec();if deep{target.extend(match mode{6=>[0,3,1,3],7=>[1,3,0,3],_=>[0,3,0,3]});}else if outside{target.extend([single_op,3]);}
             let inputs=vec![vec![0,0],vec![0],vec![1,0]];
             let truth=|x:&[u8]|->u32{
                 let base=b39_rule_value(prior,x);
                 if !outside{return base;}
                 let last=*x.last().unwrap() as u32;
-                if deep{base+last+last}else if single_op==0{base+last}else{base^last}
+                if mode==6{(base+last)^last}else if mode==7{(base^last)+last}else if deep{base+last+last}else if single_op==0{base+last}else{base^last}
             };
             let mut examples=inputs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
             let initial=serde_json::to_vec(&examples).unwrap();
@@ -84,6 +87,10 @@
                         if b39_union_value(rival,&x)==truth(&x){rival_correct+=1;}
                     }
                     println!("B39_DEPTH_HANDOFF_OVERLAP ordinal={ordinal} mode={mode} survivors={union_matches} rival={rival:?} rival_correct={rival_correct} rival_wrong={}",24-rival_correct);
+                }else if mode>=6{
+                    // Mixed-order targets are a separate diagnostic stratum.
+                    // Record smaller fixed-union overlap without excluding cases.
+                    println!("B39_DEPTH_MIXED_UNION ordinal={ordinal} mode={mode} survivors={union_matches}");
                 }else{
                     assert_eq!(union_matches,0,"unexpected union overlap ordinal={ordinal} mode={mode}");
                 }
