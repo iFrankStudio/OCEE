@@ -228,7 +228,7 @@
         let verify=b39_exact_third_interpreter();let vh=verify.content_hash().unwrap();
         let group=b39_first_prefix_groups();let gh=group.content_hash().unwrap();
         let recovery=b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh);let rh=recovery.content_hash().unwrap();
-        let learning_filter=b39_sample_filter_format(true,true);let lfh=learning_filter.content_hash().unwrap();
+        let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
         let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3],vec![0,5]];
@@ -236,8 +236,10 @@
         // B39f.5s: fifth arm changes only the low-depth challenge tool ABI.
         // A budget fault is measured, not counted as recovery acceptance.
         let fused=b39_shared_joint_score_tool();let fused_hash=fused.content_hash().unwrap();
-        for mode in 0..5usize{
-            let full=mode>=3;let shared=mode==4;let positive=mode==0||full;
+        // B39f.5u: sixth arm changes only the initial learning filter.
+        for mode in 0..6usize{
+            let full=mode>=3;let shared=mode>=4;let weighted=mode==5;let positive=mode==0||full;
+            let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};let ch=challenge.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
@@ -486,7 +488,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
