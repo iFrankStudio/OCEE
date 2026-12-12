@@ -94,3 +94,5 @@ include!("b39_gated_third_recovery.rs");
 include!("b39_challenge_third.rs");
 
 include!("b39_shared_joint_score.rs");
+
+include!("b39_indexed_third_filter.rs");
