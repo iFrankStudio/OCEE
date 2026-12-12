@@ -273,8 +273,9 @@
         // B39f.6a: tenth arm changes only the three cardinality gates.
         // B39f.6b: cumulative arm combines only individually accepted
         // changes, keeping the pending 6a count rewrite isolated.
-        for mode in 0..11usize{
-            let cumulative=mode==10;
+        // B39f.6c: add the now accepted cardinality rewrite to mode10.
+        for mode in 0..12usize{
+            let cumulative=mode>=10;let compact_counts=mode==9||mode==11;
             let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
             let recovery=if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
@@ -286,7 +287,8 @@
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
             let before=learning.canonical_bytes().len();
             let params_before=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
-            let learning=if mode==8||cumulative{b39_prune_learning_parameters(learning)}else if mode==9{b39_compact_learning_counts(learning,&oh,&lfh,&lph)}else{learning};
+            let learning=if compact_counts{b39_compact_learning_counts(learning,&oh,&lfh,&lph)}else{learning};
+            let learning=if mode==8||cumulative{b39_prune_learning_parameters(learning)}else{learning};
             let after=learning.canonical_bytes().len();
             let params_after=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
             if mode==8||cumulative{assert!(params_after<params_before&&after<before);}
@@ -569,7 +571,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
