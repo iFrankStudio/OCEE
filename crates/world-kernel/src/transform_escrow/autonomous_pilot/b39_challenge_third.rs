@@ -190,6 +190,33 @@
         p.validate().expect("B39 evidence-bound challenge to third-depth recovery");p
     }
 
+    // B39f.5s: mode-tagged shared tool, preserving challenge control flow.
+    fn b39_third_shared_challenge_root(old:&str,shared:&str,next:&str)->Program{
+        let mut p=b39_active_challenge_root(old,shared,shared,shared,true,Some(next),1,true);
+        let blocks=&mut p.functions[0].blocks;
+        for name in ["single_call","carry_single_call","score_call"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            let score=name=="score_call";
+            let input=if score{17}else{11};
+            q.instructions.extend([
+                Instruction{id:700,op:literal(&[u8::from(score)])},
+                Instruction{id:701,op:Op::Concat(700,input)}
+            ]);
+            if let Terminator::Yield{args,..}=&mut q.terminator{
+                assert_eq!(args[1],input);args[1]=701;
+            }else{unreachable!()}
+        }
+        let q=blocks.iter_mut().find(|q|q.id=="score_compare").unwrap();
+        q.instructions.iter_mut().find(|i|i.id==12).unwrap().op=literal(b"Bytes");
+        let pos=q.instructions.iter().position(|i|i.id==87).unwrap();
+        q.instructions.splice(pos..pos+1,[
+            Instruction{id:88,op:Op::JsonFieldBytes(11,12)},
+            Instruction{id:89,op:Op::ConstU32(0)},
+            Instruction{id:87,op:Op::ByteAt(88,89)}
+        ]);
+        p.validate().expect("B39 shared challenge ABI");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_challenge_third(){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
@@ -206,10 +233,12 @@
         let prior=b39_ordinal_rule(1);
         let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3],vec![0,5]];
         // B39f.5r: fourth arm starts from three true labels only.
+        // B39f.5s: fifth arm changes only the low-depth challenge tool ABI.
         // A budget fault is measured, not counted as recovery acceptance.
-        for mode in 0..4usize{
-            let full=mode==3;let positive=mode==0||full;
-            let challenge=b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true);let ch=challenge.content_hash().unwrap();
+        let fused=b39_shared_joint_score_tool();let fused_hash=fused.content_hash().unwrap();
+        for mode in 0..5usize{
+            let full=mode>=3;let shared=mode==4;let positive=mode==0||full;
+            let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};let ch=challenge.content_hash().unwrap();
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
@@ -273,9 +302,14 @@
                 (format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{rh}"),recovery.canonical_bytes()),
                 (format!("/self/versions/{ch}"),challenge.canonical_bytes()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),
                 (B39_EXAMPLES.into(),if full{serde_json::to_vec(&examples[..3]).unwrap()}else{labels[0].clone()}),("/self/active".into(),if full{lh.as_bytes().to_vec()}else{ch.as_bytes().to_vec()})]{
+                if shared&&(key==format!("/self/versions/{jh}")||key==format!("/self/versions/{sph}")){continue;}
                 if full&&key==B39_OLD_CANDIDATE{continue;}
                 if full&&key=="/self/active"{continue;}
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            if shared{
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{fused_hash}"),bytes:fused.canonical_bytes(),expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             if full{
@@ -300,7 +334,7 @@
                 if full&&t.code==Code::Gas{
                     budget_fault=true;
                     let remaining=w.state.nodes[&NodeId::A].gas_available;
-                    println!("B39_FULL_THIRD_BUDGET_FAULT learned={learned} switched={switched} grouped={gc} third={tc} verified={trials} published={published} outputs={outputs} spent_before={fees} failing_action_A={} failing_vm_A={} remaining_A={remaining} step={} continuation={:?}",t.gas_charged,t.vm_gas_charged,w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
+                    println!("B39_FULL_THIRD_BUDGET_FAULT mode={mode} learned={learned} switched={switched} grouped={gc} third={tc} verified={trials} published={published} outputs={outputs} spent_before={fees} failing_action_A={} failing_vm_A={} remaining_A={remaining} step={} continuation={:?}",t.gas_charged,t.vm_gas_charged,w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
                     assert_eq!(t.a_credited,0);
                     break;
                 }
@@ -308,6 +342,7 @@
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 let action=w.audit.last().unwrap().action.clone();
                 let phase=if !learned{"learning"}else{match &action{
+                    Some(Action::Exec{program_hash,input,..}) if shared&&program_hash==&fused_hash=>if input[0]==0{"lower_screen"}else{"challenge_score"},
                     Some(Action::Exec{program_hash,..}) if program_hash==&jh=>"lower_screen",
                     Some(Action::Exec{program_hash,..}) if program_hash==&sph=>"challenge_score",
                     Some(Action::Exec{program_hash,..}) if program_hash==&oh=>"prior_verify",
@@ -371,11 +406,25 @@
                     continue;
                 }
                 match action{
-                    Some(Action::Exec{program_hash,input,..}) if program_hash==jh=>{
-                        assert!(!switched);let (expected,mask)=&lower_calls[lc];assert_eq!(&input,expected);
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==jh||(shared&&program_hash==fused_hash&&input.first()==Some(&0))=>{
+                        assert!(!switched);let (expected,mask)=&lower_calls[lc];assert_eq!(if shared{&input[1..]}else{input.as_slice()},expected.as_slice());
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));lc+=1;
                     },
-                    Some(Action::Exec{program_hash,..}) if program_hash==sph=>{assert!(!switched);scores+=1;},
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==sph||(shared&&program_hash==fused_hash&&input.first()==Some(&1))=>{
+                        assert!(!switched);
+                        let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
+                        let query=&menu[scores];
+                        let mut mask=vec![255u8;9];
+                        for (_,m) in &lower_calls[..5]{for (a,b) in mask.iter_mut().zip(m){*a&=*b;}}
+                        let mut expected=if shared{vec![1]}else{vec![]};expected.extend(prior);expected.extend(&mask);expected.extend(query);
+                        assert_eq!(input,expected);
+                        let mut count=0u32;
+                        for row in 0..9usize{for k in 0..8usize{
+                            if mask[row]&(1u8<<k)!=0&&if row==0{pred(&[k],query)==b39_rule_value(prior,query)}else{pred(&[row-1,k],query)==b39_rule_value(prior,query)}{count+=1;}
+                        }}
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),if shared{Value::Bytes(vec![count as u8])}else{Value::U32(count)});
+                        scores+=1;
+                    },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==oh=>{
                         assert!(!switched&&requests==1);let mut expected=prior.to_vec();expected.extend(&obs[5]);assert_eq!(input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(b39_rule_value(prior,&obs[5])));
@@ -431,13 +480,13 @@
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
                 assert_eq!(setup+response_cost+autonomous,fees);
-                println!("B39_FULL_THIRD_PARTIAL setup_A={setup} response_A={response_cost} spent_before_A={fees} phases={phase_cost:?} replay=true accepted=false");
+                println!("B39_FULL_THIRD_PARTIAL mode={mode} setup_A={setup} response_A={response_cost} spent_before_A={fees} phases={phase_cost:?} replay=true accepted=false");
                 continue;
             }
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
