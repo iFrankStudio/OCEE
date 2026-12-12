@@ -288,6 +288,8 @@
         let cumulative_batch_recovery=b39_compact_third_lifecycle_root(b39_batch_production_root(grouped_recovery.clone(),&batch_hash));
         let pair_tool=b39_two_group_third_index();let pair_hash=pair_tool.content_hash().unwrap();
         let pair_recovery=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_batch_production_root(grouped_recovery.clone(),&batch_hash),&pair_hash));
+        let alpha_recovery=b39_compact_lifecycle_registers(pair_recovery.clone());
+        assert!(alpha_recovery.canonical_bytes().len()<pair_recovery.canonical_bytes().len());
         let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -310,17 +312,19 @@
         // B39f.6f: add accepted batch scheduling to the cumulative arm.
         // B39f.6j: same cumulative lifecycle as mode13, only indexed low-depth tool.
         // B39f.6l: replace only the first observation's representative calls.
-        for mode in 0..16usize{
-            let paired=mode==15;
+        // B39f.6m: keep all prior modes and isolate local SSA compaction.
+        for mode in 0..17usize{
+            let paired=mode>=15;let alpha=mode==16;
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};let fused_hash=fused.content_hash().unwrap();
             let batched=mode>=12;
             let cumulative=(10..12).contains(&mode)||mode>=13;let compact_counts=mode==9||mode==11||mode>=13;
             let full=(3..12).contains(&mode)||mode>=13;let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
-            let recovery=if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+            let recovery=if alpha{&alpha_recovery}else if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
+            let challenge=if alpha{let size=challenge.canonical_bytes().len();let q=b39_compact_lifecycle_registers(challenge);assert!(q.canonical_bytes().len()<size);q}else{challenge};
             let ch=challenge.content_hash().unwrap();
             println!("B39_LIFECYCLE_GRAPH_SIZE mode={mode} challenge_B={} recovery_B={}",challenge.canonical_bytes().len(),recovery.canonical_bytes().len());
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
@@ -333,6 +337,7 @@
             if mode==8||cumulative{assert!(params_after<params_before&&after<before);}
             if mode==9{assert_eq!(params_after,params_before);assert!(after<before);}
             println!("B39_LEARNING_LIVENESS mode={mode} before_B={before} after_B={after} params_before={params_before} params_after={params_after}");
+            let learning=if alpha{let size=learning.canonical_bytes().len();let q=b39_compact_lifecycle_registers(learning);assert!(q.canonical_bytes().len()<size);println!("B39_ALPHA_LEARNING before_B={size} after_B={}",q.canonical_bytes().len());q}else{learning};
             let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
@@ -652,7 +657,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
