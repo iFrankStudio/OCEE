@@ -201,10 +201,16 @@
         let verify=b39_exact_third_interpreter();let vh=verify.content_hash().unwrap();
         let group=b39_first_prefix_groups();let gh=group.content_hash().unwrap();
         let recovery=b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh);let rh=recovery.content_hash().unwrap();
-        let challenge=b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),0,true);let ch=challenge.content_hash().unwrap();
+        let learning_filter=b39_sample_filter_format(true,true);let lfh=learning_filter.content_hash().unwrap();
+        let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
         let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3],vec![0,5]];
-        for mode in 0..3usize{
+        // B39f.5r: fourth arm starts from three true labels only.
+        // A budget fault is measured, not counted as recovery acceptance.
+        for mode in 0..4usize{
+            let full=mode==3;let positive=mode==0||full;
+            let challenge=b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true);let ch=challenge.content_hash().unwrap();
+            let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
             let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
@@ -227,7 +233,7 @@
             let mut group_input=prior.to_vec();group_input.extend(serde_json::to_vec(&examples[5]).unwrap());
             let first_values=(0..8usize).map(|a|pred(&[a],&obs[5])).collect::<Vec<_>>();
             let groups=(0..8usize).map(|a|(8*first_values.iter().position(|&v|v==first_values[a]).unwrap()) as u8).collect::<Vec<_>>();
-            if mode==0{
+            if positive{
                 for row in (0..64usize).step_by(8){
                     let rep=usize::from(groups[row/8]);
                     if rep!=row{
@@ -266,11 +272,23 @@
                 (format!("/self/versions/{dh}"),selector.canonical_bytes()),(format!("/self/versions/{sh}"),score.canonical_bytes()),
                 (format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{rh}"),recovery.canonical_bytes()),
                 (format!("/self/versions/{ch}"),challenge.canonical_bytes()),(B39_OLD_CANDIDATE.into(),prior.to_vec()),
-                (B39_EXAMPLES.into(),labels[0].clone()),("/self/active".into(),ch.as_bytes().to_vec())]{
+                (B39_EXAMPLES.into(),if full{serde_json::to_vec(&examples[..3]).unwrap()}else{labels[0].clone()}),("/self/active".into(),if full{lh.as_bytes().to_vec()}else{ch.as_bytes().to_vec()})]{
+                if full&&key==B39_OLD_CANDIDATE{continue;}
+                if full&&key=="/self/active"{continue;}
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
+            if full{
+                for (key,bytes) in [(format!("/self/versions/{lfh}"),learning_filter.canonical_bytes()),(format!("/self/versions/{lph}"),partition.canonical_bytes()),
+                    (format!("/self/versions/{lh}"),learning.canonical_bytes()),("/self/active".into(),lh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                }
+                assert!(!w.state.objects.contains_key(B39_OLD_CANDIDATE));
+            }
             assert!(!w.state.objects.contains_key("/self/b39-challenge-live"));
+            let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
+            let mut budget_fault=false;
             let setup=fees;let mut response_cost=0u64;
             // B39f.5k: account for every actual autonomous tick exactly
             // once, including root VM overhead in tool-call ticks.
@@ -279,10 +297,17 @@
             let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
+                if full&&t.code==Code::Gas{
+                    budget_fault=true;
+                    let remaining=w.state.nodes[&NodeId::A].gas_available;
+                    println!("B39_FULL_THIRD_BUDGET_FAULT learned={learned} switched={switched} grouped={gc} third={tc} verified={trials} published={published} outputs={outputs} spent_before={fees} failing_action_A={} failing_vm_A={} remaining_A={remaining} step={} continuation={:?}",t.gas_charged,t.vm_gas_charged,w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
+                    assert_eq!(t.a_credited,0);
+                    break;
+                }
                 assert_eq!(t.code,Code::Ok,"challenge-third mode={mode} switched={switched} third={tc} outputs={outputs} fees={fees} step={}",w.state.step);
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 let action=w.audit.last().unwrap().action.clone();
-                let phase=match &action{
+                let phase=if !learned{"learning"}else{match &action{
                     Some(Action::Exec{program_hash,..}) if program_hash==&jh=>"lower_screen",
                     Some(Action::Exec{program_hash,..}) if program_hash==&sph=>"challenge_score",
                     Some(Action::Exec{program_hash,..}) if program_hash==&oh=>"prior_verify",
@@ -302,8 +327,49 @@
                     Some(Action::Read{..})=>"record_read",
                     None=>"internal",
                     _=>"other"
-                };
+                }};
                 let entry=phase_cost.entry(phase).or_default();entry.0+=1;entry.1+=t.gas_charged;entry.2+=t.vm_gas_charged;
+                if !learned{
+                    match action{
+                        Some(Action::Read{key,..}) if key==B39_EXAMPLES=>assert_eq!(t.payload,serde_json::to_vec(&examples[..3+learn_requests]).unwrap()),
+                        Some(Action::Exec{program_hash,input,..}) if program_hash==lfh=>{
+                            assert!(learn_filters<3+learn_requests);let e=&examples[learn_filters];assert_eq!(input,serde_json::to_vec(e).unwrap());
+                            let mut m=vec![0u8;7];for j in 0..54{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{m[j/8]|=1<<(j%8);}}
+                            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(m));learn_filters+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if program_hash==lph=>{
+                            assert!(input.len()>21);let mut bins=std::collections::BTreeMap::<u32,u32>::new();
+                            for j in b39_canonical_ordinals(){
+                                if (input[j/8]&input[7+j/8]&input[14+j/8])&(1<<(j%8))!=0{
+                                    *bins.entry(b39_rule_value(b39_ordinal_rule(j),&input[21..])).or_default()+=1;
+                                }
+                            }
+                            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(bins.values().copied().max().unwrap_or(0)));learn_scores+=1;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_QUERY_REQUEST||key==B39_QUERY_REQUEST_2=>{
+                            assert!(learn_requests<2);assert_eq!(key,if learn_requests==0{B39_QUERY_REQUEST}else{B39_QUERY_REQUEST_2});
+                            assert_eq!(bytes,obs[3+learn_requests]);assert_eq!(expected_version,None);
+                            let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:serde_json::to_vec(&examples[..4+learn_requests]).unwrap(),expected_version:Some(learn_requests as u64)};
+                            let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                            let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;learn_requests+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..}) if program_hash==oh=>{
+                            assert!(learn_trials<5&&learn_requests==2);let mut expected=prior.to_vec();expected.extend(&obs[learn_trials]);
+                            assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(examples[learn_trials].output));learn_trials+=1;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key==B39_OLD_CANDIDATE=>{
+                            assert!(!candidate_written&&learn_trials==5);assert_eq!(bytes,prior);assert_eq!(expected_version,None);candidate_written=true;
+                        },
+                        Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/active"=>{
+                            assert!(candidate_written);assert_eq!(bytes,ch.as_bytes());assert_eq!(expected_version,Some(0));learned=true;
+                            assert_eq!((learn_requests,learn_trials,learn_filters,learn_scores),(2,5,5,6));
+                        },
+                        None=>{},_=>panic!("unexpected initial learning action")
+                    }
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                    assert!(!w.state.objects.contains_key(B39_RULE)&&!w.state.objects.contains_key(B39_EXPANDED_RULE));
+                    continue;
+                }
                 match action{
                     Some(Action::Exec{program_hash,input,..}) if program_hash==jh=>{
                         assert!(!switched);let (expected,mask)=&lower_calls[lc];assert_eq!(&input,expected);
@@ -316,15 +382,15 @@
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key==B39_CHALLENGE||key==B39_EXPANSION_QUERY=>{
                         assert_eq!(expected_version,None);assert_eq!(bytes,obs[5+requests]);assert_eq!(switched,requests==1);
-                        if switched{assert!(mode==0&&mask_saved&&tc==10);}
-                        let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:labels[requests+1].clone(),expected_version:Some(requests as u64)};
+                        if switched{assert!(positive&&mask_saved&&tc==10);}
+                        let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:labels[requests+1].clone(),expected_version:Some(requests as u64+if full{2}else{0})};
                         let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;requests+=1;
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/b39-challenge-live"=>{
                         assert_eq!(lc,6);assert_eq!(bytes,record);assert_eq!(expected_version,None);carry+=1;
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/active"=>{
-                        assert!(!switched&&carry==1);assert_eq!(bytes,rh.as_bytes());assert_eq!(expected_version,Some(0));switched=true;
+                        assert!(!switched&&carry==1);assert_eq!(bytes,rh.as_bytes());assert_eq!(expected_version,Some(u64::from(full)));switched=true;
                         if mode==2{let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:stale.clone(),expected_version:Some(1)};
                             let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;}
                     },
@@ -334,18 +400,18 @@
                     },
                     Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>assert_eq!(t.payload,prior.to_vec()),
                     Some(Action::Exec{program_hash,input,..}) if program_hash==gh=>{
-                        assert!(mode==0&&switched&&carried_read==1&&gc==0);assert_eq!(input,group_input);
+                        assert!(positive&&switched&&carried_read==1&&gc==0);assert_eq!(input,group_input);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(groups.clone()));gc+=1;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
-                        assert!(mode==0&&switched&&carried_read==1);let (expected,mask)=&third_calls[tc];assert_eq!(&input,expected);
+                        assert!(positive&&switched&&carried_read==1);let (expected,mask)=&third_calls[tc];assert_eq!(&input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));tc+=1;
                     },
-                    Some(Action::Write{key,bytes,..}) if key==B39_THIRD_BOUND_MASK=>{assert!(mode==0&&tc==10&&!mask_saved);assert_eq!(bytes,bound);mask_saved=true;},
+                    Some(Action::Write{key,bytes,..}) if key==B39_THIRD_BOUND_MASK=>{assert!(positive&&tc==10&&!mask_saved);assert_eq!(bytes,bound);mask_saved=true;},
                     Some(Action::Read{key,..}) if key==B39_THIRD_BOUND_MASK=>assert_eq!(t.payload,bound),
                     Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{assert!(mask_saved);assert_eq!(&input,&bound[..68]);},
                     Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{assert!(mask_saved);assert_eq!(&input[20..],obs[6].as_slice());assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(2));},
-                    Some(Action::Write{key,bytes,..}) if key==B39_THIRD_STAGED=>{assert!(mode==0&&evals==2);assert_eq!(bytes,staged);stage_saved=true;},
+                    Some(Action::Write{key,bytes,..}) if key==B39_THIRD_STAGED=>{assert!(positive&&evals==2);assert_eq!(bytes,staged);stage_saved=true;},
                     Some(Action::Read{key,..}) if key==B39_THIRD_STAGED=>assert_eq!(t.payload,staged),
                     Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
                         let mut expected=vec![10];expected.extend(&target);
@@ -353,17 +419,25 @@
                         else if !published{expected.extend(&obs[trials]);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&obs[trials])));trials+=1;}
                         else{let x=(0..8*(outputs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
                     },
-                    Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{assert!(mode==0&&trials==7&&!published);assert_eq!(bytes,target);published=true;},
+                    Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{assert!(positive&&trials==7&&!published);assert_eq!(bytes,target);published=true;},
                     Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{assert!(published);assert_eq!(t.payload,target);},
                     None=>{},_=>panic!("unexpected challenge-third action")
                 }
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
+            if budget_fault{
+                assert!(full&&learned&&candidate_written&&switched);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
+                assert_eq!(setup+response_cost+autonomous,fees);
+                println!("B39_FULL_THIRD_PARTIAL setup_A={setup} response_A={response_cost} spent_before_A={fees} phases={phase_cost:?} replay=true accepted=false");
+                continue;
+            }
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
-            assert_eq!(gc,usize::from(mode==0));
-            assert_eq!((requests,tc,evals,trials,outputs,published),if mode==0{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(gc,usize::from(positive));
+            assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
