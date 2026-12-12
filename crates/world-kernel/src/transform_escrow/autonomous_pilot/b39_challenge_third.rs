@@ -154,21 +154,21 @@
         let feed_args=||{let mut a=ia();a.push(2);a};
         let q=blocks.iter_mut().find(|q|q.id=="handoff_screen_init").unwrap();
         q.instructions=vec![i(10,Op::ConstU32(5)),i(82,Op::JsonIndex(70,10)),i(11,Op::Concat(90,82)),i(12,literal(group.as_bytes()))];
-        q.terminator=y(WorldCall::Exec,vec![12,11],"group_ok",vec![70,90,82]);
+        q.terminator=y(WorldCall::Exec,vec![12,11],"prefix_screen_group_ok",vec![70,90,82]);
         blocks.extend([
-            block("group_ok",vec![b(70),b(90),b(82),b(2)],ok(),guard(13,"group_decode",vec![70,90,82,2])),
-            block("group_decode",vec![b(70),b(90),b(82),b(2)],{let mut v=decode(85);v.extend([i(80,literal(b"")),i(72,Op::ConstU32(0))]);v},guard(15,"first_batches",fa())),
-            block("first_batches",first(),vec![],Terminator::RepeatBounded{limit:8,body:"first_group".into(),body_args:fa(),done:"local_start".into(),done_args:vec![70,90,80]}),
-            block("first_group",first(),vec![i(10,Op::ConstU32(8)),i(11,Op::Div(72,10)),i(84,Op::ByteAt(85,11)),i(12,Op::EqU32(72,84))],
-                Terminator::Branch{condition:12,if_true:"first_call".into(),true_args:fa(),if_false:"first_copy".into(),false_args:{let mut a=fa();a.push(84);a}}),
-            block("first_copy",{let mut p=first();p.push(u(84));p},vec![i(10,Op::ConstU32(8)),i(83,Op::Slice(80,84,10))],
-                Terminator::Jump{target:"first_append".into(),args:{let mut a=fa();a.push(83);a}}),
-            block("first_call",first(),vec![i(10,literal(&[255u8;8])),i(11,Op::PackByte(72)),i(12,Op::Concat4(90,10,11,82)),i(13,literal(filter.as_bytes()))],
-                y(WorldCall::Exec,vec![13,12],"first_ok",fa())),
-            block("first_ok",{let mut p=first();p.push(b(2));p},ok(),guard(13,"first_decode",{let mut a=fa();a.push(2);a})),
-            block("first_decode",{let mut p=first();p.push(b(2));p},decode(83),guard(15,"first_append",{let mut a=fa();a.push(83);a})),
-            block("first_append",{let mut p=first();p.push(b(83));p},vec![i(10,Op::Concat(80,83)),i(11,Op::ConstU32(8)),i(12,Op::Add(72,11))],
-                Terminator::Jump{target:"first_batches".into(),args:vec![70,90,10,12,85,82]}),
+            block("prefix_screen_group_ok",vec![b(70),b(90),b(82),b(2)],ok(),guard(13,"prefix_screen_group_decode",vec![70,90,82,2])),
+            block("prefix_screen_group_decode",vec![b(70),b(90),b(82),b(2)],{let mut v=decode(85);v.extend([i(80,literal(b"")),i(72,Op::ConstU32(0))]);v},guard(15,"prefix_screen_first_batches",fa())),
+            block("prefix_screen_first_batches",first(),vec![],Terminator::RepeatBounded{limit:8,body:"prefix_screen_first_group".into(),body_args:fa(),done:"local_start".into(),done_args:vec![70,90,80]}),
+            block("prefix_screen_first_group",first(),vec![i(10,Op::ConstU32(8)),i(11,Op::Div(72,10)),i(84,Op::ByteAt(85,11)),i(12,Op::EqU32(72,84))],
+                Terminator::Branch{condition:12,if_true:"prefix_screen_first_call".into(),true_args:fa(),if_false:"prefix_screen_first_copy".into(),false_args:{let mut a=fa();a.push(84);a}}),
+            block("prefix_screen_first_copy",{let mut p=first();p.push(u(84));p},vec![i(10,Op::ConstU32(8)),i(83,Op::Slice(80,84,10))],
+                Terminator::Jump{target:"prefix_screen_first_append".into(),args:{let mut a=fa();a.push(83);a}}),
+            block("prefix_screen_first_call",first(),vec![i(10,literal(&[255u8;8])),i(11,Op::PackByte(72)),i(12,Op::Concat4(90,10,11,82)),i(13,literal(filter.as_bytes()))],
+                y(WorldCall::Exec,vec![13,12],"prefix_screen_first_ok",fa())),
+            block("prefix_screen_first_ok",{let mut p=first();p.push(b(2));p},ok(),guard(13,"prefix_screen_first_decode",{let mut a=fa();a.push(2);a})),
+            block("prefix_screen_first_decode",{let mut p=first();p.push(b(2));p},decode(83),guard(15,"prefix_screen_first_append",{let mut a=fa();a.push(83);a})),
+            block("prefix_screen_first_append",{let mut p=first();p.push(b(83));p},vec![i(10,Op::Concat(80,83)),i(11,Op::ConstU32(8)),i(12,Op::Add(72,11))],
+                Terminator::Jump{target:"prefix_screen_first_batches".into(),args:vec![70,90,10,12,85,82]}),
             block("local_start",vec![b(70),b(90),b(86)],vec![i(80,literal(b"")),i(72,Op::ConstU32(0))],
                 Terminator::Jump{target:"local_batches".into(),args:oa()}),
             block("local_batches",outer(),vec![],Terminator::RepeatBounded{limit:8,body:"local_init".into(),body_args:oa(),done:"screen_save_mask".into(),done_args:vec![70,90,80]}),
