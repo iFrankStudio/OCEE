@@ -220,3 +220,101 @@
         ]);
         p.validate().expect("B39 packed bitmap intersection");p
     }
+
+
+    // B39f.5t: pack all original ordinal identities, sharing prediction
+    // work by the established sufficient normal form, not sample labels.
+    // Within the learning/partition domain (1..255 input bytes), every
+    // prediction is <=1020. Labels >=2^24 therefore match nothing.
+    // For lower labels, (prediction XOR label)-1 has bits 24..31 set
+    // exactly on equality; gather those bits directly into each mask byte.
+    fn b39_weighted_learning_filter()->Program{
+        let i=|id,op|Instruction{id,op};
+        let b=|id|Param{id,ty:Type::Bytes};
+        let u=|id|Param{id,ty:Type::U32};
+        let mut ins=vec![i(10,Op::ConstU32(0)),i(11,Op::ConstU32(1)),i(12,Op::ConstU32(1<<24)),
+            i(13,Op::XorFold(0)),i(14,Op::ByteAt(0,10))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let features=[6,13,14];
+        let mut groups=std::collections::BTreeMap::<[u8;4],(usize,[u8;7])>::new();
+        for j in 0..54usize{
+            let g=groups.entry(b39_rule_normal_form(j)).or_insert((j,[0;7]));
+            g.1[j/8]|=1u8<<(j%8);
+        }
+        assert_eq!(groups.len(),29);
+        let mut rows=[10u32;7];
+        let mut base=std::collections::BTreeMap::<[u8;3],u32>::new();
+        let twice_len=emit(Op::Add(6,6));
+        for (_, (j,weights)) in groups{
+            let r=b39_ordinal_rule(j);
+            let k=[r[0].min(r[1]),r[0].max(r[1]),r[2]];
+            let v=if let Some(&v)=base.get(&k){v}else{
+                let a=features[usize::from(r[0])];let b=features[usize::from(r[1])];
+                let v=emit(if r[2]==0{Op::Add(a,b)}else{Op::Xor(a,b)});base.insert(k,v);v
+            };
+            let pred=match r[3]{0=>v,1=>emit(Op::Add(v,6)),2=>emit(Op::Add(v,twice_len)),_=>unreachable!()};
+            let diff=emit(Op::Xor(pred,4));let minus=emit(Op::Sub(diff,11));
+            for (row,weight) in weights.into_iter().enumerate(){
+                if weight==0{continue;}
+                let w=emit(Op::ConstU32(u32::from(weight)<<24));
+                let bits=emit(Op::And(minus,w));
+                rows[row]=if rows[row]==10{bits}else{emit(Op::Add(rows[row],bits))};
+            }
+        }
+        let bytes=rows.map(|r|{let v=emit(Op::Div(r,12));emit(Op::PackByte(v))});
+        let a=emit(Op::Concat4(bytes[0],bytes[1],bytes[2],bytes[3]));
+        let tail=emit(Op::Concat(bytes[4],bytes[5]));
+        let tail=emit(Op::Concat(tail,bytes[6]));
+        let result=emit(Op::Concat(a,tail));
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                Block{id:"entry".into(),params:vec![b(0)],instructions:vec![
+                    i(1,literal(b"input")),i(2,Op::JsonFieldBytes(0,1)),i(3,literal(b"output")),
+                    i(4,Op::JsonFieldU32(0,3)),i(6,Op::Len(2)),i(7,Op::ConstU32(0xffffff00)),
+                    i(8,Op::And(6,7)),i(9,Op::ConstU32(0)),i(10,Op::EqU32(8,9))],
+                    terminator:Terminator::Branch{condition:10,if_true:"label_bound".into(),true_args:vec![2,4,6],if_false:"empty".into(),false_args:vec![]}},
+                Block{id:"label_bound".into(),params:vec![b(0),u(4),u(6)],instructions:vec![
+                    i(10,Op::ConstU32(0xff000000)),i(11,Op::And(4,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12)),
+                    i(14,Op::EqU32(6,12))],
+                    terminator:Terminator::Branch{condition:13,if_true:"nonempty".into(),true_args:vec![0,4,6,14],if_false:"empty".into(),false_args:vec![]}},
+                Block{id:"nonempty".into(),params:vec![b(0),u(4),u(6),Param{id:14,ty:Type::Bool}],instructions:vec![],
+                    terminator:Terminator::Branch{condition:14,if_true:"empty".into(),true_args:vec![],if_false:"compare".into(),false_args:vec![0,4,6]}},
+                Block{id:"compare".into(),params:vec![b(0),u(4),u(6)],instructions:ins,terminator:Terminator::Return{value:result}},
+                Block{id:"empty".into(),params:vec![],instructions:vec![i(10,literal(&[0u8;7]))],terminator:Terminator::Return{value:10}}
+            ]}]};
+        p.validate().expect("B39 weighted normal-form learning mask");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_weighted_learning_filter(){
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],(0..255).map(|n|(n*31%256) as u8).collect()];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            let mut examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:b39_rule_value(prior,x)}).collect::<Vec<_>>();
+            examples.push(TransformExample{input:vec![1,2],output:0x00ff_ffff});
+            examples.push(TransformExample{input:vec![1,2],output:0x0100_0000});
+            let mut costs=vec![];
+            for (kind,tool) in [("packed",b39_sample_filter_format(true,true)),("weighted",b39_weighted_learning_filter())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let setup=t.gas_charged+t.vm_gas_charged;let mut fees=setup;let mut samples=vec![];
+                for e in &examples{
+                    let mut mask=vec![0u8;7];
+                    for j in 0..54usize{if b39_rule_value(b39_ordinal_rule(j),&e.input)==e.output{mask[j/8]|=1u8<<(j%8);}}
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input:serde_json::to_vec(e).unwrap()};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"weighted learning {kind} ordinal={ordinal}");
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask));
+                    assert_eq!(t.a_credited,0);let fee=t.gas_charged+t.vm_gas_charged;samples.push(fee);fees+=fee;
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_WEIGHTED_LEARNING ordinal={ordinal} kind={kind} setup_A={setup} samples={samples:?} first_five_A={} total_A={fees} tool_B={} replay=true",setup+samples[..5].iter().sum::<u64>(),tool.canonical_bytes().len());
+                costs.push(fees);
+            }
+            println!("B39_WEIGHTED_LEARNING_COMPARISON ordinal={ordinal} packed={} weighted={}",costs[0],costs[1]);
+        }
+    }
