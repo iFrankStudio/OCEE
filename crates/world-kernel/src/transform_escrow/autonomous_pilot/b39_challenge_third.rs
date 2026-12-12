@@ -364,13 +364,51 @@
         p.validate().expect("B39 incremental sparse joint filter");p
     }
 
+
+    // B39f.5l: high-bit flag packing without a per-flag divide or
+    // repeated doubling. For the bounded <2048 prediction/target
+    // domain, (a XOR z)-1 has all bits 24..31 set iff a==z.
+    // Each flag occupies a distinct bit; their sum cannot carry.
+    fn b39_packed_joint_filter()->Program{
+        let mut p=b39_factored_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let q=blocks.iter_mut().find(|q|q.id=="compare").unwrap();
+        let i=|id,op|Instruction{id,op};
+        let mut ins=vec![i(49,Op::ConstU32(2047)),i(50,Op::ConstU32(1<<24))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let weights=(0..8).map(|k|emit(Op::ConstU32(1u32<<(24+k)))).collect::<Vec<_>>();
+        let mut first=vec![44];let mut inverse=vec![];
+        for op in 0..2{for feature in [13u32,14,15,17]{
+            first.push(emit(if op==0{Op::Add(44,feature)}else{Op::Xor(44,feature)}));
+            let z=emit(if op==0{Op::Sub(12,feature)}else{Op::Xor(12,feature)});
+            inverse.push(if op==0{emit(Op::And(z,49))}else{z});
+        }}
+        let mut bytes=vec![];
+        for a in first{
+            let mut flags=vec![];
+            for (&z,&w) in inverse.iter().zip(&weights){
+                let d=emit(Op::Xor(a,z));let minus=emit(Op::Sub(d,2));flags.push(emit(Op::And(minus,w)));
+            }
+            let mut acc=flags[0];
+            for &flag in &flags[1..]{acc=emit(Op::Add(acc,flag));}
+            let packed=emit(Op::Div(acc,50));bytes.push(emit(Op::PackByte(packed)));
+        }
+        let lo=emit(Op::Concat4(bytes[1],bytes[2],bytes[3],bytes[4]));
+        let hi=emit(Op::Concat4(bytes[5],bytes[6],bytes[7],bytes[8]));
+        let deep=emit(Op::Concat(lo,hi));let result=emit(Op::Concat(bytes[0],deep));
+        q.instructions=ins;q.terminator=Terminator::Return{value:result};
+        blocks.iter_mut().find(|q|q.id=="empty").unwrap().instructions[0].op=literal(&[0u8;9]);
+        p.validate().expect("B39 packed exact joint mask");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_sparse_joint_live(){
         let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
         for depth in 1..=3u32{
             let prior=b39_ordinal_rule(1);
             let mut costs=vec![];
-            for (kind,tool) in [("dense",b39_joint_depth_filter()),("sparse",b39_sparse_joint_live_filter())]{
+            for (kind,tool) in [("dense",b39_joint_depth_filter()),("sparse",b39_sparse_joint_live_filter()),("packed",b39_packed_joint_filter())]{
                 let hash=tool.content_hash().unwrap();
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -403,6 +441,6 @@
                 println!("B39_SPARSE_JOINT depth={depth} kind={kind} setup_A={setup} samples={sample_costs:?} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
                 costs.push(fees);
             }
-            println!("B39_SPARSE_JOINT_COMPARISON depth={depth} dense={} sparse={}",costs[0],costs[1]);
+            println!("B39_SPARSE_JOINT_COMPARISON depth={depth} dense={} sparse={} packed={}",costs[0],costs[1],costs[2]);
         }
     }
