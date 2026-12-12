@@ -371,8 +371,9 @@
 
     // B39f.4r: one sample, exact third-depth incremental filter.
     // B39f.4t: four prefix rows per call, bounded by the existing VM gas cap.
-    // Input prior4 || live64 || row_start (0,4,...,60) || JSON example.
-    // Return 64B with only the selected four rows populated. Bit (8*a+b)*8+c denotes
+    // B39f.4v: compact batch transport and shared first-edit prediction.
+    // Input prior4 || batch_live4 || row_start (0,4,...,60) || JSON example.
+    // Return only the selected four rows, in the same order. Bit (8*a+b)*8+c denotes
     // three ordered edits a,b,c; each edit is op*4+feature. Generate
     // prefix predictions in the VM, never accept host predictions.
     // Valid prior and nonempty <=255-byte input, arbitrary U32 label.
@@ -383,19 +384,24 @@
         let ctx=||vec![b(22),u(44),u(12),b(70),b(71),u(72)];
         let args=||vec![22,44,12,70,71,72];
         let entry=&mut blocks[0];
-        entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(69);
-        entry.instructions.extend([i(76,Op::ConstU32(4)),i(77,Op::ConstU32(64)),i(70,Op::Slice(0,76,77)),
-            i(71,literal(&[0u8;64])),i(78,Op::ConstU32(68)),i(72,Op::ByteAt(0,78))]);
-        entry.terminator=Terminator::Branch{condition:48,if_true:"third_scan".into(),true_args:args(),if_false:"empty".into(),false_args:vec![]};
+        entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(9);
+        entry.instructions.extend([i(76,Op::ConstU32(4)),i(70,Op::Slice(0,76,76)),
+            i(71,literal(&[0u8;4])),i(78,Op::ConstU32(8)),i(72,Op::ByteAt(0,78)),
+            // A four-row aligned batch never crosses a first-edit boundary.
+            i(79,Op::Div(72,78)),i(80,Op::Div(79,76)),i(81,Op::Mod(79,76)),
+            i(82,Op::ByteAt(22,81)),i(83,Op::Add(44,82)),i(84,Op::Xor(44,82)),
+            i(85,Op::Sub(1,80)),i(86,Op::ConstU32(u32::MAX)),i(87,Op::Xor(85,86)),
+            i(88,Op::And(83,87)),i(89,Op::And(84,85)),i(90,Op::Add(88,89))]);
+        entry.terminator=Terminator::Branch{condition:48,if_true:"third_scan".into(),true_args:vec![22,90,12,70,71,72],if_false:"empty".into(),false_args:vec![]};
         blocks.retain(|q|q.id!="compare");
-        blocks.iter_mut().find(|q|q.id=="empty").unwrap().instructions[0].op=literal(&[0u8;64]);
+        blocks.iter_mut().find(|q|q.id=="empty").unwrap().instructions[0].op=literal(&[0u8;4]);
         let mut calc=vec![i(10,Op::ConstU32(8)),i(11,Op::ConstU32(4)),i(13,Op::ConstU32(0)),
             i(14,Op::ConstU32(1)),i(15,Op::ConstU32(u32::MAX)),i(16,Op::ConstU32(0x80000000)),
-            i(17,Op::Div(72,10)),i(18,Op::Mod(72,10))];
+            i(18,Op::Mod(72,10))];
         let mut next=100u32;
         let mut emit=|op:Op|{let id=next;next+=1;calc.push(i(id,op));id};
         let mut acc=44;
-        for edit in [17,18]{
+        for edit in [18]{
             let kind=emit(Op::Div(edit,11));let feature=emit(Op::Mod(edit,11));
             let v=emit(Op::ByteAt(22,feature));let add=emit(Op::Add(acc,v));let xor=emit(Op::Xor(acc,v));
             let mask=emit(Op::Sub(13,kind));let inv=emit(Op::Xor(mask,15));
@@ -409,13 +415,13 @@
         }}
         let mut packed=flags[7];
         for &flag in flags[..7].iter().rev(){let d=emit(Op::Add(packed,packed));packed=emit(Op::Add(d,flag));}
-        let live=emit(Op::And(packed,73));let updated=emit(Op::ReplaceByte(71,72,live));
+        let live=emit(Op::And(packed,73));let local=emit(Op::Mod(72,11));let updated=emit(Op::ReplaceByte(71,local,live));
         let mut row_ctx=ctx();row_ctx.push(u(73));let mut row_args=args();row_args.push(73);
         blocks.extend([
             Block{id:"third_scan".into(),params:ctx(),instructions:vec![],
                 terminator:Terminator::RepeatBounded{limit:4,body:"third_member".into(),body_args:args(),
                     done:"third_done".into(),done_args:vec![71]}},
-            Block{id:"third_member".into(),params:ctx(),instructions:vec![i(73,Op::ByteAt(70,72)),i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
+            Block{id:"third_member".into(),params:ctx(),instructions:vec![i(12+100,Op::ConstU32(4)),i(113,Op::Mod(72,112)),i(73,Op::ByteAt(70,113)),i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
                 terminator:Terminator::Branch{condition:11,if_true:"third_next".into(),true_args:args(),if_false:"third_predict".into(),false_args:row_args}},
             Block{id:"third_predict".into(),params:row_ctx,instructions:calc,
                 terminator:Terminator::Jump{target:"third_next".into(),args:vec![22,44,12,70,updated,72]}},
@@ -452,12 +458,12 @@
             let mut merged=vec![0u8;64];let mut calls=0usize;let start_fee=fees;
             for row in (0..64usize).step_by(4){
                 if live[row..row+4].iter().all(|&v|v==0){continue;}
-                let mut input=prior.to_vec();input.extend(&live);input.push(row as u8);input.extend(serde_json::to_vec(&e).unwrap());
+                let mut input=prior.to_vec();input.extend(&live[row..row+4]);input.push(row as u8);input.extend(serde_json::to_vec(&e).unwrap());
                 let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"third filter x={x:?} row={row} before={before} fees={fees}");
-                let mut partial=vec![0u8;64];partial[row..row+4].copy_from_slice(&expected[row..row+4]);
+                let partial=expected[row..row+4].to_vec();
                 let actual=serde_json::from_slice::<Value>(&t.payload).unwrap();assert_eq!(actual,Value::Bytes(partial));
-                if let Value::Bytes(v)=actual{merged[row..row+4].copy_from_slice(&v[row..row+4]);}else{unreachable!()}
+                if let Value::Bytes(v)=actual{merged[row..row+4].copy_from_slice(&v);}else{unreachable!()}
                 fees+=t.gas_charged+t.vm_gas_charged;calls+=1;
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);assert_eq!(t.a_credited,0);
             }
