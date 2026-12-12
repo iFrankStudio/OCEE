@@ -624,3 +624,118 @@
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
         println!("B39_THIRD_PAIR_SCORE scores={scores:?} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
     }
+
+
+    // B39f.4x: isolated autonomous probe acquisition from a supplied
+    // third-depth mask. No host candidate decoding or probe choice.
+    // This root does not publish a recovered rule.
+    const B39_THIRD_MASK:&str="/self/b39-third-mask";
+    fn b39_third_probe_root(selector:&str,score:&str)->Program{
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let y=|call,args,next:&str,next_args|Terminator::Yield{call,args,next:next.into(),next_args};
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let status=||vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        let strip=|out|vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),i(out,Op::Slice(2,11,12))];
+        let ctx=||vec![b(80),b(70),u(71)];
+        let args=||vec![80,70,71];
+        let probe_ctx=||vec![b(80),b(70),u(71),b(83)];
+        let probe_args=||vec![80,70,71,83];
+        let mut blocks=vec![
+            block("entry",vec![b(0)],vec![i(10,literal(B39_THIRD_MASK.as_bytes()))],y(WorldCall::ReadBinary,vec![10],"mask_status",vec![])),
+            block("mask_status",vec![b(2)],status(),guard(12,"mask_decode",vec![2])),
+            block("mask_decode",vec![b(2)],{let mut v=strip(81);v.extend([i(20,Op::Len(81)),i(21,Op::ConstU32(68)),i(22,Op::EqU32(20,21))]);v},guard(22,"decode_call",vec![81])),
+            block("decode_call",vec![b(81)],vec![i(10,literal(selector.as_bytes()))],y(WorldCall::Exec,vec![10,81],"decode_ok",vec![])),
+            block("decode_ok",vec![b(2)],ok(),guard(13,"decode_pair",vec![2])),
+            block("decode_pair",vec![b(2)],vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),
+                i(80,Op::JsonFieldBytes(11,12)),i(13,Op::Len(80)),i(14,Op::ConstU32(20)),i(15,Op::EqU32(13,14))],guard(15,"labels_read",vec![80])),
+            block("labels_read",vec![b(80)],vec![i(10,literal(B39_EXAMPLES.as_bytes()))],y(WorldCall::ReadBinary,vec![10],"labels_status",vec![80])),
+            block("labels_status",vec![b(80),b(2)],status(),guard(12,"labels_decode",vec![80,2])),
+            block("labels_decode",vec![b(80),b(2)],{let mut v=strip(70);v.push(i(71,Op::ConstU32(0)));v},jump("menu_loop",args())),
+            block("menu_loop",ctx(),vec![],Terminator::RepeatBounded{limit:4,body:"menu".into(),body_args:args(),done:"failed".into(),done_args:vec![]}),
+            block("menu",ctx(),vec![i(10,literal(&[2,0,3,0,2,0,5,0,3,1,0,7,3,1,2,7])),
+                i(11,Op::Add(71,71)),i(12,Op::Add(11,11)),i(13,Op::ByteAt(10,12)),i(14,Op::ConstU32(1)),i(15,Op::Add(12,14)),
+                i(83,Op::Slice(10,15,13)),i(72,Op::Add(71,14))],jump("fresh_0",vec![80,70,72,83])),
+        ];
+        // Six previously bound examples in this experimental contract.
+        for k in 0..6u32{
+            let next=if k==5{"score".into()}else{format!("fresh_{}",k+1)};
+            blocks.push(block(&format!("fresh_{k}"),probe_ctx(),vec![i(10,Op::ConstU32(k)),i(11,Op::JsonIndex(70,10)),
+                i(12,literal(b"input")),i(13,Op::JsonFieldBytes(11,12)),i(14,Op::EqBytes(13,83))],
+                Terminator::Branch{condition:14,if_true:"menu_loop".into(),true_args:args(),if_false:next,false_args:probe_args()}));
+        }
+        blocks.extend([
+            block("score",probe_ctx(),vec![i(10,Op::Concat(80,83)),i(11,literal(score.as_bytes()))],y(WorldCall::Exec,vec![11,10],"score_ok",probe_args())),
+            block("score_ok",{let mut p=probe_ctx();p.push(b(2));p},ok(),guard(13,"score_result",vec![80,70,71,83,2])),
+            block("score_result",{let mut p=probe_ctx();p.push(b(2));p},vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),
+                i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),i(14,Op::ConstU32(2)),i(15,Op::EqU32(13,14))],
+                Terminator::Branch{condition:15,if_true:"request".into(),true_args:vec![83],if_false:"score_agreement".into(),false_args:vec![80,70,71,13]}),
+            block("score_agreement",{let mut p=ctx();p.push(u(13));p},vec![i(10,Op::ConstU32(1)),i(11,Op::EqU32(13,10))],guard(11,"menu_loop",args())),
+            block("request",vec![b(83)],vec![i(10,literal(B39_EXPANSION_QUERY.as_bytes())),i(11,Op::ConstU32(u32::MAX))],y(WorldCall::Write,vec![10,83,11],"written",vec![])),
+            block("written",vec![b(2)],ok(),guard(13,"done",vec![])),
+            block("done",vec![],vec![i(1,Op::ConstU32(1))],Terminator::Return{value:1}),
+            block("failed",vec![],vec![i(1,Op::ConstU32(u32::MAX))],Terminator::Return{value:1})
+        ]);
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks}]};
+        p.validate().expect("B39 autonomous third probe selection");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_third_probe_root(){
+        let decoder=b39_third_pair_selector();let dh=decoder.content_hash().unwrap();
+        let score=b39_third_pair_score();let sh=score.content_hash().unwrap();
+        let root=b39_third_probe_root(&dh,&sh);let rh=root.content_hash().unwrap();
+        let prior=b39_ordinal_rule(1);
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
+        let truth=|x:&[u8]|b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+        let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
+        let labels=serde_json::to_vec(&examples).unwrap();
+        let mut live=vec![0u8;64];
+        for n in 0..512usize{
+            let fits=obs.iter().all(|x|{
+                let features=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                [n/64,(n/8)%8,n%8].iter().fold(b39_rule_value(prior,x),|a,&k|if k<4{a+features[k]}else{a^features[k%4]})==truth(x)
+            });
+            if fits{live[n/8]|=1u8<<(n%8);}
+        }
+        assert_eq!(live.iter().map(|v|v.count_ones()).sum::<u32>(),2);
+        for positive in [true,false]{
+            let mut mask=live.clone();if !positive{mask[0]|=1;}
+            let mut record=prior.to_vec();record.extend(&mask);
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+            for (key,bytes) in [(format!("/self/versions/{dh}"),decoder.canonical_bytes()),
+                (format!("/self/versions/{sh}"),score.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                (B39_THIRD_MASK.into(),record.clone()),(B39_EXAMPLES.into(),labels.clone()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            let setup=fees;let mut decodes=0;let mut scores=0;let mut requests=0;
+            while w.state.step<256{
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok);
+                assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                match w.audit.last().unwrap().action.clone(){
+                    Some(Action::Read{key,..}) if key==B39_THIRD_MASK=>assert_eq!(t.payload,record),
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{assert!(positive);assert_eq!(t.payload,labels);},
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{assert_eq!(input,record);decodes+=1;},
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{
+                        assert!(positive);assert_eq!(input.len(),22);assert_eq!(&input[20..],&[0,5]);scores+=1;
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(2));
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_EXPANSION_QUERY=>{
+                        assert!(positive);assert_eq!(bytes,vec![0,5]);assert_eq!(expected_version,None);requests+=1;
+                    },
+                    None=>{},_=>panic!("unexpected third probe action")
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert!(!w.state.objects.contains_key(B39_EXPANDED_RULE));
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!((decodes,scores,requests),(1,usize::from(positive),usize::from(positive)));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if positive{1}else{u32::MAX})));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_THIRD_PROBE_ROOT positive={positive} scores={scores} requests={requests} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
+        }
+    }
