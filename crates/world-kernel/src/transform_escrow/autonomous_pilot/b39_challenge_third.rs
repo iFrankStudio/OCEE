@@ -154,13 +154,39 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
             }
             assert!(!w.state.objects.contains_key("/self/b39-challenge-live"));
-            let setup=fees;let mut lc=0usize;let mut tc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
+            let setup=fees;let mut response_cost=0u64;
+            // B39f.5k: account for every actual autonomous tick exactly
+            // once, including root VM overhead in tool-call ticks.
+            let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
+            let mut lc=0usize;let mut tc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
             let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
                 assert_eq!(t.code,Code::Ok,"challenge-third mode={mode} switched={switched} third={tc} outputs={outputs} fees={fees} step={}",w.state.step);
                 assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
-                match w.audit.last().unwrap().action.clone(){
+                let action=w.audit.last().unwrap().action.clone();
+                let phase=match &action{
+                    Some(Action::Exec{program_hash,..}) if program_hash==&jh=>"lower_screen",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&sph=>"challenge_score",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&oh=>"prior_verify",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&fh=>"third_screen",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&dh=>"third_decode",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&sh=>"third_score",
+                    Some(Action::Exec{program_hash,..}) if program_hash==&vh=>{
+                        if published{"production_exec"}else if stage_saved{"full_verify"}else{"pair_verify"}
+                    },
+                    Some(Action::Write{key,..}) if key=="/self/active"=>"switch",
+                    Some(Action::Write{key,..}) if key==B39_EXPANDED_RULE=>"publish",
+                    Some(Action::Write{key,..}) if key==B39_CHALLENGE||key==B39_EXPANSION_QUERY=>"query",
+                    Some(Action::Write{key,..}) if key==B39_THIRD_BOUND_MASK||key==B39_THIRD_STAGED||key=="/self/b39-challenge-live"=>"record_write",
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>"evidence_read",
+                    Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>"prior_read",
+                    Some(Action::Read{..})=>"record_read",
+                    None=>"internal",
+                    _=>"other"
+                };
+                let entry=phase_cost.entry(phase).or_default();entry.0+=1;entry.1+=t.gas_charged;entry.2+=t.vm_gas_charged;
+                match action{
                     Some(Action::Exec{program_hash,input,..}) if program_hash==jh=>{
                         assert!(!switched);let (expected,mask)=&lower_calls[lc];assert_eq!(&input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));lc+=1;
@@ -174,7 +200,7 @@
                         assert_eq!(expected_version,None);assert_eq!(bytes,obs[5+requests]);assert_eq!(switched,requests==1);
                         if switched{assert!(mode==0&&mask_saved&&tc==14);}
                         let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:labels[requests+1].clone(),expected_version:Some(requests as u64)};
-                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;requests+=1;
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;requests+=1;
                     },
                     Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/b39-challenge-live"=>{
                         assert_eq!(lc,6);assert_eq!(bytes,record);assert_eq!(expected_version,None);carry+=1;
@@ -182,7 +208,7 @@
                     Some(Action::Write{key,bytes,expected_version,..}) if key=="/self/active"=>{
                         assert!(!switched&&carry==1);assert_eq!(bytes,rh.as_bytes());assert_eq!(expected_version,Some(0));switched=true;
                         if mode==2{let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:stale.clone(),expected_version:Some(1)};
-                            let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;}
+                            let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;}
                     },
                     Some(Action::Read{key,..}) if key=="/self/b39-challenge-live"=>{assert!(switched);assert_eq!(t.payload,record);carried_read+=1;},
                     Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{
@@ -216,6 +242,9 @@
             assert_eq!((requests,tc,evals,trials,outputs,published),if mode==0{(2,14,2,7,24,true)}else{(1,0,0,0,0,false)});
             assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
+            assert_eq!(setup+response_cost+autonomous,fees);
+            println!("B39_CHALLENGE_THIRD_PHASE mode={mode} setup_A={setup} response_A={response_cost} autonomous_A={autonomous} phases={phase_cost:?}");
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
     }
