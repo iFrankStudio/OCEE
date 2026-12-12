@@ -545,3 +545,67 @@
         }
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
     }
+
+
+    // B39f.4u: evaluate a decoded third-depth pair on an actual probe.
+    // Input two legal 10B descriptors sharing a prior || nonempty probe
+    // (<=255B). Return 1 for agreement, 2 for disagreement. No label input.
+    fn b39_third_pair_score()->Program{
+        let mut p=b39_factored_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let entry=&mut blocks[0];
+        entry.instructions.retain(|i|!matches!(i.id,8|9|11|12|45|46|47|48));
+        entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(20);
+        entry.instructions.iter_mut().find(|i|i.id==10).unwrap().op=Op::Slice(0,5,7);
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;entry.instructions.push(i(id,op));id};
+        let mut results=vec![];
+        for start in [4u32,14]{
+            let mut y=44;
+            for offset in [start,start+2,start+4]{
+                let k=emit(Op::ConstU32(offset));let f=emit(Op::ConstU32(offset+1));
+                let op=emit(Op::ByteAt(0,k));let feature=emit(Op::ByteAt(0,f));
+                let v=emit(Op::ByteAt(22,feature));
+                let add=emit(Op::Add(y,v));let xor=emit(Op::Xor(y,v));
+                let mask=emit(Op::Sub(1,op));let all=emit(Op::ConstU32(u32::MAX));let inv=emit(Op::Xor(mask,all));
+                let a=emit(Op::And(add,inv));let x=emit(Op::And(xor,mask));y=emit(Op::Add(a,x));
+            }
+            results.push(y);
+        }
+        let same=emit(Op::EqU32(results[0],results[1]));
+        entry.terminator=Terminator::Branch{condition:same,if_true:"agree".into(),true_args:vec![],if_false:"disagree".into(),false_args:vec![]};
+        blocks.truncate(1);
+        blocks.extend([
+            Block{id:"agree".into(),params:vec![],instructions:vec![i(10,Op::ConstU32(1))],terminator:Terminator::Return{value:10}},
+            Block{id:"disagree".into(),params:vec![],instructions:vec![i(10,Op::ConstU32(2))],terminator:Terminator::Return{value:10}}
+        ]);
+        p.functions[0].returns=Type::U32;
+        p.validate().expect("B39 third-depth probe disagreement");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_third_pair_score(){
+        let tool=b39_third_pair_score();let hash=tool.content_hash().unwrap();
+        let prior=b39_ordinal_rule(1);
+        let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+        let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+        let setup=fees;
+        let mut scores=vec![];
+        for x in [vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7],vec![255;192]]{
+            let y=b39_rule_value(prior,&x);let v=u32::from(*x.last().unwrap());
+            let expected=if y+v+v+v==((y+v)^v)+v{1}else{2};
+            let mut input=prior.to_vec();input.extend([0,3,0,3,0,3]);
+            input.extend(prior);input.extend([0,3,1,3,0,3]);input.extend(&x);
+            let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+            fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);scores.push(expected);
+        }
+        assert_eq!(&scores[..4],&[1,2,1,2]);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        println!("B39_THIRD_PAIR_SCORE scores={scores:?} setup_A={setup} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+    }
