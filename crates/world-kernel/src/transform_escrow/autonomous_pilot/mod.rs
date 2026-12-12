@@ -87,3 +87,4 @@ include!("b39_active_challenge.rs");
 
 include!("b39_pair_disagreement.rs");
 include!("b39_third_publication.rs");
+include!("b39_third_screening.rs");
