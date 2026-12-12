@@ -536,15 +536,45 @@
         p.validate().expect("B39 third-depth pair selector");p
     }
 
+
+    // B39f.5v: skip aligned empty eight-row groups before decoding live bits.
+    // No change to ordering, cardinality cap, or the original 512 identities.
+    fn b39_grouped_third_pair_selector()->Program{
+        let mut p=b39_third_pair_selector();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let ctx=blocks.iter().find(|q|q.id=="scan").unwrap().params.clone();
+        let args=ctx.iter().map(|p|p.id).collect::<Vec<_>>();
+        let q=blocks.iter_mut().find(|q|q.id=="scan").unwrap();
+        if let Terminator::RepeatBounded{body,..}=&mut q.terminator{*body="scan_end".into();}else{unreachable!()}
+        let branch=|condition,yes:&str,yes_args,no:&str,no_args|Terminator::Branch{condition,if_true:yes.into(),true_args:yes_args,if_false:no.into(),false_args:no_args};
+        let mut skip_args=args.clone();skip_args[4]=12;
+        blocks.extend([
+            Block{id:"scan_end".into(),params:ctx.clone(),instructions:vec![i(10,Op::ConstU32(64)),i(11,Op::EqU32(4,10))],
+                terminator:branch(11,"done",vec![3],"scan_align",args.clone())},
+            Block{id:"scan_align".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(7)),i(11,Op::And(4,10)),i(12,Op::ConstU32(0)),i(13,Op::EqU32(11,12))],
+                terminator:branch(13,"scan_group",args.clone(),"row",args.clone())},
+            Block{id:"scan_group".into(),params:ctx.clone(),instructions:vec![
+                i(10,Op::ConstU32(8)),i(11,Op::Slice(1,4,10)),i(12,literal(&[0u8;8])),i(13,Op::EqBytes(11,12))],
+                terminator:branch(13,"skip_group",args.clone(),"row",args.clone())},
+            Block{id:"skip_group".into(),params:ctx,instructions:vec![i(10,Op::ConstU32(8)),i(12,Op::Add(4,10))],
+                terminator:Terminator::Jump{target:"scan".into(),args:skip_args}}
+        ]);
+        p.validate().expect("B39 grouped third pair selector");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_third_pair_selector(){
-        let tool=b39_third_pair_selector();let hash=tool.content_hash().unwrap();let prior=b39_ordinal_rule(1);
+        let prior=b39_ordinal_rule(1);
+        for (kind,tool) in [("row",b39_third_pair_selector()),("grouped",b39_grouped_third_pair_selector())]{
+        let hash=tool.content_hash().unwrap();
         let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
         let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
         let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
         let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
         let setup=fees;
-        for ordinals in [vec![],vec![219usize],vec![219,251],vec![0,511],vec![510,511],vec![0,1,2],vec![0,255,511],(0..512).collect()]{
+        for ordinals in [vec![],vec![219usize],vec![219,251],vec![0,511],vec![510,511],vec![0,1,2],vec![0,255,511],vec![63,64],vec![64,127],vec![448,511],vec![64,128,192],(0..512).collect()]{
             let mut mask=vec![0u8;64];for &n in &ordinals{mask[n/8]|=1u8<<(n%8);}
             let mut expected=vec![];
             if ordinals.len()>2{expected.push(3);}else{for &n in &ordinals{
@@ -556,9 +586,10 @@
             assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected.clone()));
             let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert_eq!(t.a_credited,0);
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
-            println!("B39_THIRD_PAIR_SELECTOR candidates={} result_B={} setup_A={setup} call_A={cost} total_A={fees} replay=true",ordinals.len(),expected.len());
+            println!("B39_THIRD_PAIR_SELECTOR kind={kind} candidates={} result_B={} setup_A={setup} call_A={cost} total_A={fees} tool_B={} replay=true",ordinals.len(),expected.len(),tool.canonical_bytes().len());
         }
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+        }
     }
 
 
