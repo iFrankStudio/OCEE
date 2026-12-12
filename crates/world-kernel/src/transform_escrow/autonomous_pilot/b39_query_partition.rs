@@ -444,3 +444,83 @@
                 if_false:"query_request".into(),false_args:vec![70,100,101,102,85]}});
         p.validate().expect("B39 bounded query expansion");p
     }
+
+
+    // B39f.5p: combine live-only traversal with static ordinal decoding.
+    // The table contains grammar fields, not predictions or learned labels.
+    fn b39_decoded_live_partition_tool()->Program{
+        let mut p=b39_live_partition_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let mut table=vec![];
+        for field in 0..4usize{
+            table.extend((0..54usize).map(|j|b39_ordinal_rule(j)[field]));
+        }
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.push(i(6,literal(&table)));
+        let carrying=blocks.iter().filter(|q|!matches!(q.id.as_str(),"entry"|"invalid"|"init"|"done"))
+            .map(|q|q.id.clone()).collect::<std::collections::BTreeSet<_>>();
+        let add=|target:&str,args:&mut Vec<u32>|{if carrying.contains(target){args.push(6);}};
+        for q in blocks.iter_mut(){
+            if carrying.contains(&q.id){q.params.push(Param{id:6,ty:Type::Bytes});}
+            match &mut q.terminator{
+                Terminator::Jump{target,args}=>add(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{add(if_true,true_args);add(if_false,false_args);},
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+                Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{add(body,body_args);add(done,done_args);},
+                Terminator::Return{..}=>{},
+                _=>unreachable!()
+            }
+        }
+        let q=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        q.instructions.retain(|i|!matches!(i.id,10|11|12|13|17|18|19|20|21|22));
+        let mut prefix=vec![i(10,Op::ConstU32(54)),i(11,Op::Add(50,10)),i(13,Op::Add(11,10)),i(18,Op::Add(13,10)),
+            i(17,Op::ByteAt(6,50)),i(19,Op::ByteAt(6,11)),i(21,Op::ByteAt(6,13)),i(22,Op::ByteAt(6,18)),i(12,Op::ConstU32(2))];
+        prefix.append(&mut q.instructions);q.instructions=prefix;
+        p.validate().expect("B39 decoded live-only partition");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_decoded_live_partition(){
+        let reps=b39_canonical_ordinals();
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
+        let queries=[vec![0,0,0],vec![0,0,1,0],vec![1,0],vec![0,0,1,1],vec![3,0],vec![0,1],vec![255;192]];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            let mut totals=vec![];
+            for (kind,tool) in [("live",b39_live_partition_tool()),("decoded_live",b39_decoded_live_partition_tool())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let setup=t.gas_charged+t.vm_gas_charged;let mut fees=setup;
+                for count in [3usize,4,5]{
+                    let mut input_prefix=vec![255u8;21];
+                    for (k,x) in obs[..count].iter().enumerate(){
+                        let slot=k.min(2)*7;let target=b39_rule_value(prior,x);
+                        for j in 0..54usize{
+                            if b39_rule_value(b39_ordinal_rule(j),x)!=target{input_prefix[slot+j/8]&=!(1u8<<(j%8));}
+                        }
+                    }
+                    let live=reps.iter().copied().filter(|&j|obs[..count].iter().all(|x|b39_rule_value(b39_ordinal_rule(j),x)==b39_rule_value(prior,x))).collect::<Vec<_>>();
+                    for x in &queries{
+                        let mut bins=std::collections::BTreeMap::<u32,u32>::new();
+                        for &j in &live{*bins.entry(b39_rule_value(b39_ordinal_rule(j),x)).or_default()+=1;}
+                        let expected=bins.values().copied().max().unwrap_or(0);
+                        let mut input=input_prefix.clone();input.extend(x);
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));
+                        assert_eq!(t.code,Code::Ok,"partition kind={kind} ordinal={ordinal} count={count}");
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                        assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                    }
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_DECODED_LIVE_PARTITION ordinal={ordinal} kind={kind} calls=21 setup_A={setup} execution_A={} total_A={fees} tool_B={} replay=true",fees-setup,tool.canonical_bytes().len());
+                totals.push(fees);
+            }
+            println!("B39_DECODED_LIVE_PARTITION_COMPARISON ordinal={ordinal} live={} decoded_live={}",totals[0],totals[1]);
+        }
+    }
