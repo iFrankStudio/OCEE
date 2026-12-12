@@ -193,3 +193,61 @@
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
     }
+
+
+    // B39f.5h: measure an exact-depth interpreter against the folded
+    // one, without changing the accepted verification or production graph.
+    // Legal ten-byte descriptors only; non-ten length tags are rejected.
+    fn b39_exact_third_interpreter()->Program{
+        let mut p=b39_shared_depth_interpreter();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};let b=|id|Param{id,ty:Type::Bytes};
+        let entry=&mut blocks[0];
+        entry.instructions.extend([i(10,Op::ConstU32(10)),i(11,Op::EqU32(2,10))]);
+        entry.terminator=Terminator::Branch{condition:11,if_true:"shared_eval".into(),true_args:vec![6,2],if_false:"wrong_depth".into(),false_args:vec![]};
+        let q=blocks.iter_mut().find(|q|q.id=="shared_depth").unwrap();
+        q.instructions.clear();q.terminator=Terminator::Jump{target:"exact_second".into(),args:vec![49,0,19]};
+        blocks.retain(|q|q.id!="shared_second");
+        for (name,offset,next) in [("exact_second",6u32,"exact_third"),("exact_third",8,"done")]{
+            let a=if offset==6{vec![15,0,19]}else{vec![15]};
+            let bargs=if offset==6{vec![16,0,19]}else{vec![16]};
+            blocks.push(Block{id:name.into(),params:vec![u(49),b(0),b(19)],instructions:vec![
+                i(10,Op::ConstU32(offset)),i(11,Op::ConstU32(offset+1)),i(12,Op::ByteAt(0,10)),i(13,Op::ByteAt(0,11)),
+                i(14,Op::ByteAt(19,13)),i(15,Op::Add(49,14)),i(16,Op::Xor(49,14)),i(17,Op::ConstU32(0)),i(18,Op::EqU32(12,17))],
+                terminator:Terminator::Branch{condition:18,if_true:next.into(),true_args:a,if_false:next.into(),false_args:bargs}});
+        }
+        blocks.push(Block{id:"wrong_depth".into(),params:vec![],instructions:vec![i(1,Op::ConstU32(u32::MAX))],terminator:Terminator::Return{value:1}});
+        p.validate().expect("B39 exact third interpreter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_third_execution_cost(){
+        let prior=b39_ordinal_rule(1);
+        let mut results=vec![];
+        for (kind,tool) in [("folded",b39_folded_depth_interpreter()),("exact",b39_exact_third_interpreter())]{
+            let hash=tool.content_hash().unwrap();
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+            let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+            let setup=t.gas_charged+t.vm_gas_charged;let mut fees=setup;
+            // Same 24 production inputs, alternating valid Add/Xor edits
+            // to ensure the optimization does not specialize to a winner.
+            for n in 1..=24usize{
+                let edits=if n%2==0{[0u8,3,1,2,0,0]}else{[1u8,1,0,3,1,0]};
+                let x=(0..8*n).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                let expected=edits.chunks_exact(2).fold(b39_rule_value(prior,&x),|a,e|if e[0]==0{a+f[e[1] as usize]}else{a^f[e[1] as usize]});
+                let mut input=vec![10];input.extend(prior);input.extend(edits);input.extend(&x);
+                let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_THIRD_EXECUTION_COST kind={kind} outputs=24 setup_A={setup} execution_A={} total_A={fees} tool_B={} replay=true",fees-setup,tool.canonical_bytes().len());
+            results.push((fees-setup,fees));
+        }
+        println!("B39_THIRD_EXECUTION_COMPARISON folded={:?} exact={:?}",results[0],results[1]);
+    }
