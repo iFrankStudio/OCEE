@@ -16,6 +16,17 @@
             }
             blocks.push(q);
         }
+        // B39f.5e: process the actual falsification label first.
+        // Empty intersections cannot be revived by more intersections.
+        // The third-depth screen still consumes all six original labels.
+        let i=|id,op|Instruction{id,op};
+        let q=blocks.iter_mut().find(|q|q.id=="lower_call").unwrap();
+        q.instructions[0].op=Op::JsonIndex(70,301);
+        q.instructions.splice(0..0,[i(300,literal(&[5,0,1,2,3,4])),i(301,Op::ByteAt(300,71))]);
+        let q=blocks.iter_mut().find(|q|q.id=="lower_intersect").unwrap();
+        q.instructions.extend([i(300,literal(&[0u8;9])),i(301,Op::EqBytes(203,300))]);
+        q.terminator=Terminator::Branch{condition:301,if_true:"third_init".into(),true_args:vec![70,90],
+            if_false:"lower_loop".into(),false_args:vec![70,90,203,72]};
         p.validate().expect("B39 gated autonomous third-depth recovery");p
     }
     #[test]
@@ -37,7 +48,8 @@
         examples.push(TransformExample{input:probe.clone(),output:truth(&probe)});
         let seven=serde_json::to_vec(&examples).unwrap();
         let mut lower=vec![255u8;9];let mut lower_calls=vec![];
-        for (k,x) in obs.iter().enumerate(){
+        for k in [5usize,0,1,2,3,4]{
+            let x=&obs[k];
             let features=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
             let pred=|edits:&[usize]|edits.iter().fold(b39_rule_value(prior,x),|a,&e|if e<4{a+features[e]}else{a^features[e%4]});
             let mut m=vec![0u8;9];
@@ -47,8 +59,10 @@
             }
             for (a,b) in lower.iter_mut().zip(&m){*a&=*b;}
             let mut input=prior.to_vec();input.extend(serde_json::to_vec(&examples[k]).unwrap());lower_calls.push((input,m));
+            if lower.iter().all(|&v|v==0){break;}
         }
         assert_eq!(lower.iter().all(|&v|v==0),expand);
+        assert_eq!(lower_calls.len(),if expand{1}else{6});
         let mut live=vec![255u8;64];let mut expected_calls=vec![];
         if expand{for k in [5usize,0,1,2,3,4]{
             let x=&obs[k];let features=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
@@ -93,7 +107,7 @@
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));lower_count+=1;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
-                        assert!(expand&&lower_count==6);
+                        assert!(expand&&lower_count==lower_calls.len());
                         let (expected,mask)=&expected_calls[calls];assert_eq!(&input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));calls+=1;
                     },
@@ -145,7 +159,7 @@
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
-            assert_eq!(lower_count,6);
+            assert_eq!(lower_count,lower_calls.len());
             assert_eq!((calls,mask_writes,mask_reads,prior_reads),if expand{(32,1,1,2)}else{(0,0,0,1)});
             assert_eq!((decodes,scores,requests,evaluations,stages,staged_reads,reads),if positive{(1,1,1,2,1,1,4)}else if expand{(0,0,0,0,0,0,2)}else{(0,0,0,0,0,0,1)});
             assert_eq!((trials,outputs),if positive{(7,24)}else{(0,0)});
