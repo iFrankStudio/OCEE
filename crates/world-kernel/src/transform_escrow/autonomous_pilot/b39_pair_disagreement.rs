@@ -459,3 +459,80 @@
         assert_eq!(ordinals,vec![3*64+3*8+3]);
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
     }
+
+
+    // B39f.4s: decode zero, one or two surviving third-depth descriptors.
+    // Input prior4 || mask64; output empty / 10B / 20B in ordinal order.
+    // A one-byte marker [3] means >2 survivors: never truncate to a pair.
+    // Only the bit-position table is static; descriptors are built in VM.
+    fn b39_third_pair_selector()->Program{
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let ctx=||vec![b(0),b(1),b(2),b(3),u(4)];
+        let args=||vec![0,1,2,3,4];
+        let row_ctx=||{let mut p=ctx();p.push(u(5));p};
+        let row_args=||vec![0,1,2,3,4,5];
+        let table=(0..=255u32).map(|n|if n==0{0}else{n.trailing_zeros() as u8}).collect::<Vec<_>>();
+        let mut calc=vec![i(10,Op::ConstU32(8)),i(11,Op::ConstU32(4)),
+            i(12,Op::Div(4,10)),i(13,Op::Mod(4,10)),i(14,Op::ByteAt(2,5))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;calc.push(i(id,op));id};
+        let mut d=0;
+        for edit in [12,13,14]{
+            let kind=emit(Op::Div(edit,11));let feature=emit(Op::Mod(edit,11));
+            let a=emit(Op::PackByte(kind));let b=emit(Op::PackByte(feature));
+            let pair=emit(Op::Concat(a,b));d=emit(Op::Concat(d,pair));
+        }
+        let out=emit(Op::Concat(3,d));
+        let one=emit(Op::ConstU32(1));let minus=emit(Op::Sub(5,one));let rest=emit(Op::And(5,minus));
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                Block{id:"entry".into(),params:vec![b(0)],instructions:vec![
+                    i(10,Op::ConstU32(0)),i(11,Op::ConstU32(4)),i(12,Op::ConstU32(64)),
+                    i(13,Op::Slice(0,10,11)),i(1,Op::Slice(0,11,12)),i(2,literal(&table)),i(3,literal(b"")),i(4,Op::ConstU32(0))],
+                    terminator:Terminator::Jump{target:"scan".into(),args:vec![13,1,2,3,4]}},
+                Block{id:"scan".into(),params:ctx(),instructions:vec![],
+                    terminator:Terminator::RepeatBounded{limit:64,body:"row".into(),body_args:args(),done:"done".into(),done_args:vec![3]}},
+                Block{id:"row".into(),params:ctx(),instructions:vec![i(5,Op::ByteAt(1,4))],
+                    terminator:Terminator::Jump{target:"bits".into(),args:row_args()}},
+                Block{id:"bits".into(),params:row_ctx(),instructions:vec![],
+                    terminator:Terminator::RepeatScoped{limit:3,aggregate_limit:192,scope:4,body:"check".into(),body_args:row_args(),
+                        done:"advance".into(),done_args:args()}},
+                Block{id:"check".into(),params:row_ctx(),instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::EqU32(5,10))],
+                    terminator:Terminator::Branch{condition:11,if_true:"advance".into(),true_args:args(),if_false:"cap".into(),false_args:row_args()}},
+                Block{id:"cap".into(),params:row_ctx(),instructions:vec![i(10,Op::Len(3)),i(11,Op::ConstU32(20)),i(12,Op::EqU32(10,11))],
+                    terminator:Terminator::Branch{condition:12,if_true:"many".into(),true_args:vec![],if_false:"decode".into(),false_args:row_args()}},
+                Block{id:"decode".into(),params:row_ctx(),instructions:calc,
+                    terminator:Terminator::Jump{target:"bits".into(),args:vec![0,1,2,out,4,rest]}},
+                Block{id:"advance".into(),params:ctx(),instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(4,10))],
+                    terminator:Terminator::Jump{target:"scan".into(),args:vec![0,1,2,3,11]}},
+                Block{id:"many".into(),params:vec![],instructions:vec![i(10,literal(&[3u8]))],
+                    terminator:Terminator::Return{value:10}},
+                Block{id:"done".into(),params:vec![b(3)],instructions:vec![],terminator:Terminator::Return{value:3}}
+            ]}]};
+        p.validate().expect("B39 third-depth pair selector");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_third_pair_selector(){
+        let tool=b39_third_pair_selector();let hash=tool.content_hash().unwrap();let prior=b39_ordinal_rule(1);
+        let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+        let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+        let setup=fees;
+        for ordinals in [vec![],vec![219usize],vec![219,251],vec![0,511],vec![510,511],vec![0,1,2],vec![0,255,511],(0..512).collect()]{
+            let mut mask=vec![0u8;64];for &n in &ordinals{mask[n/8]|=1u8<<(n%8);}
+            let mut expected=vec![];
+            if ordinals.len()>2{expected.push(3);}else{for &n in &ordinals{
+                expected.extend(&prior);for k in [n/64,(n/8)%8,n%8]{expected.extend([(k/4) as u8,(k%4) as u8]);}
+            }}
+            let mut input=prior.to_vec();input.extend(mask);
+            let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected.clone()));
+            let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert_eq!(t.a_credited,0);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+            println!("B39_THIRD_PAIR_SELECTOR candidates={} result_B={} setup_A={setup} call_A={cost} total_A={fees} replay=true",ordinals.len(),expected.len());
+        }
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+    }
