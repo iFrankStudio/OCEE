@@ -293,7 +293,7 @@
         // B39f.5r: fourth arm starts from three true labels only.
         // B39f.5s: fifth arm changes only the low-depth challenge tool ABI.
         // A budget fault is measured, not counted as recovery acceptance.
-        let fused=b39_shared_joint_score_tool();let fused_hash=fused.content_hash().unwrap();
+        let packed_fused=b39_shared_joint_score_tool();let indexed_fused=b39_indexed_shared_joint_score_tool();
         // B39f.5u: sixth arm changes only the initial learning filter.
         // B39f.5w: seventh arm uses the same mode5 algorithms, with
         // compact names only in challenge and recovery graphs.
@@ -306,12 +306,14 @@
         // B39f.6c: add the now accepted cardinality rewrite to mode10.
         // B39f.6e: independent positive recovery control against mode0.
         // B39f.6f: add accepted batch scheduling to the cumulative arm.
-        for mode in 0..14usize{
-            let batched=mode==12||mode==13;
-            let cumulative=(10..12).contains(&mode)||mode==13;let compact_counts=mode==9||mode==11||mode==13;
-            let full=(3..12).contains(&mode)||mode==13;let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
+        // B39f.6j: same cumulative lifecycle as mode13, only indexed low-depth tool.
+        for mode in 0..15usize{
+            let fused=if mode==14{&indexed_fused}else{&packed_fused};let fused_hash=fused.content_hash().unwrap();
+            let batched=mode>=12;
+            let cumulative=(10..12).contains(&mode)||mode>=13;let compact_counts=mode==9||mode==11||mode>=13;
+            let full=(3..12).contains(&mode)||mode>=13;let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
-            let recovery=if mode==13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+            let recovery=if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
@@ -627,7 +629,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
