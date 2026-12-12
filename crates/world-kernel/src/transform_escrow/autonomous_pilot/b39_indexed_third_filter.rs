@@ -242,3 +242,83 @@
             }
         }
     }
+
+
+    // B39f.6l: the active root constructs representative pairs from
+    // the paid observation-local group mapping, then expands each
+    // actual returned mask to its original candidate identity.
+    fn b39_pair_first_screen_root(mut p:Program,tool:&str)->Program{
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let q=blocks.iter_mut().find(|q|q.id=="prefix_screen_group_decode").unwrap();
+        q.instructions.retain(|i|!matches!(i.id,80|72));
+        if let Terminator::Branch{if_true,true_args,..}=&mut q.terminator{
+            *if_true="pair_collect_init".into();*true_args=vec![70,90,82,85];
+        }else{unreachable!()}
+        blocks.retain(|q|!q.id.starts_with("prefix_screen_first_"));
+        let collect=||vec![b(70),b(90),b(82),b(85),b(86),u(72)];
+        let ca=||vec![70,90,82,85,86,72];
+        let scan=||vec![b(70),b(90),b(82),b(85),b(86),b(87),u(72)];
+        let sa=||vec![70,90,82,85,86,87,72];
+        let expand=||vec![b(70),b(90),b(85),b(86),b(87),b(80),u(72)];
+        let ea=||vec![70,90,85,86,87,80,72];
+        let jump=|target:&str,args|Terminator::Jump{target:target.into(),args};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+        blocks.extend([
+            Block{id:"pair_collect_init".into(),params:vec![b(70),b(90),b(82),b(85)],instructions:vec![
+                i(86,literal(b"")),i(72,Op::ConstU32(0))],terminator:jump("pair_collect",ca())},
+            Block{id:"pair_collect".into(),params:collect(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:8,body:"pair_collect_check".into(),body_args:ca(),
+                    done:"pair_scan_init".into(),done_args:vec![70,90,82,85,86]}},
+            Block{id:"pair_collect_check".into(),params:collect(),instructions:vec![
+                i(10,Op::ConstU32(8)),i(11,Op::Div(72,10)),i(12,Op::ByteAt(85,11)),i(13,Op::EqU32(72,12))],
+                terminator:Terminator::Branch{condition:13,if_true:"pair_collect_add".into(),true_args:ca(),if_false:"pair_collect_next".into(),false_args:ca()}},
+            Block{id:"pair_collect_add".into(),params:collect(),instructions:vec![
+                i(10,Op::ConstU32(8)),i(11,Op::Div(72,10)),i(12,Op::PackByte(11)),i(13,Op::Concat(86,12))],
+                terminator:jump("pair_collect_next",vec![70,90,82,85,13,72])},
+            Block{id:"pair_collect_next".into(),params:collect(),instructions:vec![i(10,Op::ConstU32(8)),i(11,Op::Add(72,10))],
+                terminator:jump("pair_collect",vec![70,90,82,85,86,11])},
+            Block{id:"pair_scan_init".into(),params:vec![b(70),b(90),b(82),b(85),b(86)],instructions:vec![
+                i(10,literal(&[255u8;2])),i(11,Op::Concat(86,10)),i(87,literal(b"")),i(72,Op::ConstU32(0))],
+                terminator:jump("pair_scan",vec![70,90,82,85,11,87,72])},
+            Block{id:"pair_scan".into(),params:scan(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:4,body:"pair_scan_check".into(),body_args:sa(),
+                    done:"pair_expand_init".into(),done_args:vec![70,90,85,86,87]}},
+            Block{id:"pair_scan_check".into(),params:scan(),instructions:vec![
+                i(10,Op::ByteAt(86,72)),i(11,Op::ConstU32(255)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"pair_expand_init".into(),true_args:vec![70,90,85,86,87],if_false:"pair_call".into(),false_args:sa()}},
+            Block{id:"pair_call".into(),params:scan(),instructions:vec![
+                i(10,Op::ConstU32(2)),i(11,Op::Slice(86,72,10)),i(12,Op::Concat(90,11)),i(13,Op::Concat(12,82)),
+                i(14,literal(tool.as_bytes()))],
+                terminator:Terminator::Yield{call:WorldCall::Exec,args:vec![14,13],next:"pair_ok".into(),next_args:sa()}},
+            Block{id:"pair_ok".into(),params:{let mut p=scan();p.push(b(2));p},instructions:vec![
+                i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],
+                terminator:guard(13,"pair_decode",{let mut a=sa();a.push(2);a})},
+            Block{id:"pair_decode".into(),params:{let mut p=scan();p.push(b(2));p},instructions:vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),i(13,Op::JsonFieldBytes(11,12)),
+                i(14,Op::Len(13)),i(15,Op::ConstU32(1)),i(16,Op::Add(72,15)),i(17,Op::ByteAt(86,16)),
+                i(18,Op::ConstU32(255)),i(19,Op::EqU32(17,18))],
+                terminator:Terminator::Branch{condition:19,if_true:"pair_short".into(),true_args:{let mut a=sa();a.extend([13,14]);a},if_false:"pair_long".into(),false_args:{let mut a=sa();a.extend([13,14]);a}}},
+            Block{id:"pair_short".into(),params:{let mut p=scan();p.extend([b(13),u(14)]);p},instructions:vec![
+                i(10,Op::ConstU32(8)),i(11,Op::EqU32(10,14))],
+                terminator:guard(11,"pair_append",{let mut a=sa();a.push(13);a})},
+            Block{id:"pair_long".into(),params:{let mut p=scan();p.extend([b(13),u(14)]);p},instructions:vec![
+                i(10,Op::ConstU32(16)),i(11,Op::EqU32(10,14))],
+                terminator:guard(11,"pair_append",{let mut a=sa();a.push(13);a})},
+            Block{id:"pair_append".into(),params:{let mut p=scan();p.push(b(13));p},instructions:vec![
+                i(10,Op::Concat(87,13)),i(11,Op::ConstU32(2)),i(12,Op::Add(72,11))],
+                terminator:jump("pair_scan",vec![70,90,82,85,86,10,12])},
+            Block{id:"pair_expand_init".into(),params:vec![b(70),b(90),b(85),b(86),b(87)],instructions:vec![
+                i(80,literal(b"")),i(72,Op::ConstU32(0))],terminator:jump("pair_expand",ea())},
+            Block{id:"pair_expand".into(),params:expand(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:8,body:"pair_expand_row".into(),body_args:ea(),
+                    done:"local_start".into(),done_args:vec![70,90,80]}},
+            Block{id:"pair_expand_row".into(),params:expand(),instructions:vec![
+                i(10,Op::ByteAt(85,72)),i(11,Op::ConstU32(8)),i(12,Op::Div(10,11)),
+                i(13,Op::ConstU32(0)),i(14,Op::ConstU32(1)),i(15,Op::Len(86)),
+                i(16,Op::FindByteStrided(86,13,14,15,12)),i(17,Op::Add(16,16)),i(18,Op::Add(17,17)),i(19,Op::Add(18,18)),
+                i(20,Op::Slice(87,19,11)),i(21,Op::Concat(80,20)),i(22,Op::Add(72,14))],
+                terminator:jump("pair_expand",vec![70,90,85,86,87,21,22])}
+        ]);
+        p.validate().expect("B39 active paired first observation");p
+    }
