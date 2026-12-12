@@ -52,18 +52,39 @@
             block("handoff_defer",vec![],vec![i(1,Op::ConstU32(0))],Terminator::Return{value:1})
         ];
         blocks.splice(0..0,entry);
-        // The recent counterexample and the other most recent observation
-        // are checked first; every original label is still screened.
-        let q=blocks.iter_mut().find(|q|q.id=="screen_sample_start").unwrap();
-        q.instructions[0].op=literal(&[5,4,0,1,2,3]);
-        let q=blocks.iter_mut().find(|q|q.id=="screen_batches").unwrap();
-        if let Terminator::RepeatScoped{limit,aggregate_limit,..}=&mut q.terminator{*limit=8;*aggregate_limit=48;}else{unreachable!()}
-        let q=blocks.iter_mut().find(|q|q.id=="screen_batch_live").unwrap();
-        q.instructions[0].op=Op::ConstU32(8);q.instructions[2].op=literal(&[0u8;8]);
-        let q=blocks.iter_mut().find(|q|q.id=="screen_batch_decode").unwrap();
-        q.instructions.iter_mut().find(|i|i.id==14).unwrap().op=Op::ConstU32(8);
-        let q=blocks.iter_mut().find(|q|q.id=="screen_batch_append").unwrap();
-        q.instructions.iter_mut().find(|i|i.id==11).unwrap().op=Op::ConstU32(8);
+        // B39f.5i: batch-major traversal. Each local mask is
+        // intersected with the same six observations (unless already
+        // empty), then appended exactly once to the global mask.
+        blocks.retain(|q|!matches!(q.id.as_str(),"screen_samples"|"screen_sample_start"|"screen_batches"|"screen_batch_live"|"screen_batch_exec"|"screen_batch_ok"|"screen_batch_decode"|"screen_batch_append"|"screen_sample_done"));
+        let u=|id|Param{id,ty:Type::U32};
+        let outer=||vec![b(70),b(90),b(80),u(72)];
+        let oa=||vec![70,90,80,72];
+        let inner=||{let mut p=outer();p.extend([b(83),u(71)]);p};
+        let ia=||{let mut a=oa();a.extend([83,71]);a};
+        let feedback=||{let mut p=inner();p.push(b(2));p};
+        let fa=||{let mut a=ia();a.push(2);a};
+        let q=blocks.iter_mut().find(|q|q.id=="handoff_screen_init").unwrap();
+        q.instructions=vec![i(80,literal(b"")),i(72,Op::ConstU32(0))];
+        q.terminator=Terminator::Jump{target:"local_batches".into(),args:oa()};
+        blocks.extend([
+            block("local_batches",outer(),vec![],Terminator::RepeatBounded{limit:8,body:"local_init".into(),body_args:oa(),done:"screen_save_mask".into(),done_args:vec![70,90,80]}),
+            block("local_init",outer(),vec![i(83,literal(&[255u8;8])),i(71,Op::ConstU32(0))],
+                Terminator::Jump{target:"local_samples".into(),args:ia()}),
+            block("local_samples",inner(),vec![],Terminator::RepeatScoped{limit:6,aggregate_limit:48,scope:72,body:"local_call".into(),body_args:ia(),done:"local_append".into(),done_args:vec![70,90,80,72,83]}),
+            block("local_call",inner(),vec![
+                i(10,literal(&[5,4,0,1,2,3])),i(11,Op::ByteAt(10,71)),i(12,Op::JsonIndex(70,11)),
+                i(13,Op::PackByte(72)),i(14,Op::Concat4(90,83,13,12)),i(15,literal(filter.as_bytes()))],
+                y(WorldCall::Exec,vec![15,14],"local_ok",ia())),
+            block("local_ok",feedback(),vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))],guard(13,"local_decode",fa())),
+            block("local_decode",feedback(),vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),
+                i(84,Op::JsonFieldBytes(11,12)),i(13,Op::Len(84)),i(14,Op::ConstU32(8)),i(15,Op::EqU32(13,14))],
+                guard(15,"local_advance",vec![70,90,80,72,84,71])),
+            block("local_advance",inner(),vec![i(10,literal(&[0u8;8])),i(11,Op::EqBytes(83,10)),i(12,Op::ConstU32(1)),i(13,Op::Add(71,12))],
+                Terminator::Branch{condition:11,if_true:"local_append".into(),true_args:vec![70,90,80,72,83],
+                    if_false:"local_samples".into(),false_args:vec![70,90,80,72,83,13]}),
+            block("local_append",{let mut p=outer();p.push(b(83));p},vec![i(10,Op::Concat(80,83)),i(11,Op::ConstU32(8)),i(12,Op::Add(72,11))],
+                Terminator::Jump{target:"local_batches".into(),args:vec![70,90,10,12]})
+        ]);
         p.validate().expect("B39 evidence-bound challenge to third-depth recovery");p
     }
 
@@ -75,7 +96,7 @@
         let filter=b39_third_wide_filter();let fh=filter.content_hash().unwrap();
         let selector=b39_third_pair_selector();let dh=selector.content_hash().unwrap();
         let score=b39_third_pair_score();let sh=score.content_hash().unwrap();
-        let verify=b39_folded_depth_interpreter();let vh=verify.content_hash().unwrap();
+        let verify=b39_exact_third_interpreter();let vh=verify.content_hash().unwrap();
         let recovery=b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh);let rh=recovery.content_hash().unwrap();
         let challenge=b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),0,true);let ch=challenge.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -101,15 +122,20 @@
             stale[0].output+=1;let stale=serde_json::to_vec(&stale).unwrap();
             let mut live=vec![255u8;64];let mut third_calls=vec![];
             if mode==0{
-                for k in [5usize,4,0,1,2,3]{
-                    let x=&obs[k];let mut next=live.clone();
-                    for n in 0..512usize{if pred(&[n/64,(n/8)%8,n%8],x)!=truth(x){next[n/8]&=!(1u8<<(n%8));}}
-                    for row in (0..64usize).step_by(8){
-                        if live[row..row+8].iter().all(|&v|v==0){continue;}
+                for row in (0..64usize).step_by(8){
+                    for k in [5usize,4,0,1,2,3]{
+                        if live[row..row+8].iter().all(|&v|v==0){break;}
+                        let x=&obs[k];let mut next=live[row..row+8].to_vec();
+                        for n in 8*row..8*(row+8){if pred(&[n/64,(n/8)%8,n%8],x)!=truth(x){next[n/8-row]&=!(1u8<<(n%8));}}
                         let mut input=prior.to_vec();input.extend(&live[row..row+8]);input.push(row as u8);input.extend(serde_json::to_vec(&examples[k]).unwrap());
-                        third_calls.push((input,next[row..row+8].to_vec()));
+                        third_calls.push((input,next.clone()));live[row..row+8].copy_from_slice(&next);
                     }
-                    live=next;
+                }
+                // Independently compare the transposed traversal against
+                // the full conjunction, not merely the expected call order.
+                for n in 0..512usize{
+                    let fits=obs[..6].iter().all(|x|pred(&[n/64,(n/8)%8,n%8],x)==truth(x));
+                    assert_eq!(live[n/8]&(1u8<<(n%8))!=0,fits);
                 }
                 assert_eq!(third_calls.len(),14);
             }
