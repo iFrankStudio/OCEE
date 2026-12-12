@@ -255,6 +255,7 @@
         let baseline_recovery=b39_challenge_third_root(&oh,&fh,&row_hash,&sh,&vh,&gh);
         let compact_recovery=b39_compact_third_lifecycle_root(baseline_recovery.clone());
         let grouped_recovery=b39_challenge_third_root(&oh,&fh,&grouped_hash,&sh,&vh,&gh);
+        let compact_grouped_recovery=b39_compact_third_lifecycle_root(grouped_recovery.clone());
         let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -270,10 +271,13 @@
         // against mode5, without depending on the pending compact graph.
         // B39f.5z: ninth arm prunes only dead learning-root parameters.
         // B39f.6a: tenth arm changes only the three cardinality gates.
-        for mode in 0..10usize{
-            let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6;let grouped=mode==7;let positive=mode==0||full;
+        // B39f.6b: cumulative arm combines only individually accepted
+        // changes, keeping the pending 6a count rewrite isolated.
+        for mode in 0..11usize{
+            let cumulative=mode==10;
+            let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
-            let recovery=if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+            let recovery=if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
@@ -282,10 +286,10 @@
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
             let before=learning.canonical_bytes().len();
             let params_before=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
-            let learning=if mode==8{b39_prune_learning_parameters(learning)}else if mode==9{b39_compact_learning_counts(learning,&oh,&lfh,&lph)}else{learning};
+            let learning=if mode==8||cumulative{b39_prune_learning_parameters(learning)}else if mode==9{b39_compact_learning_counts(learning,&oh,&lfh,&lph)}else{learning};
             let after=learning.canonical_bytes().len();
             let params_after=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
-            if mode==8{assert!(params_after<params_before&&after<before);}
+            if mode==8||cumulative{assert!(params_after<params_before&&after<before);}
             if mode==9{assert_eq!(params_after,params_before);assert!(after<before);}
             println!("B39_LEARNING_LIVENESS mode={mode} before_B={before} after_B={after} params_before={params_before} params_after={params_after}");
             let lh=learning.content_hash().unwrap();
@@ -565,7 +569,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
