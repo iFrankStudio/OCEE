@@ -247,12 +247,14 @@
         let joint=b39_packed_joint_filter();let jh=joint.content_hash().unwrap();
         let sparse=b39_sparse_prior_agreement_tool();let sph=sparse.content_hash().unwrap();
         let filter=b39_packed_third_wide_filter();let fh=filter.content_hash().unwrap();
-        let selector=b39_third_pair_selector();let dh=selector.content_hash().unwrap();
+        let row_selector=b39_third_pair_selector();let row_hash=row_selector.content_hash().unwrap();
+        let grouped_selector=b39_grouped_third_pair_selector();let grouped_hash=grouped_selector.content_hash().unwrap();
         let score=b39_third_pair_score();let sh=score.content_hash().unwrap();
         let verify=b39_exact_third_interpreter();let vh=verify.content_hash().unwrap();
         let group=b39_first_prefix_groups();let gh=group.content_hash().unwrap();
-        let baseline_recovery=b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh);
+        let baseline_recovery=b39_challenge_third_root(&oh,&fh,&row_hash,&sh,&vh,&gh);
         let compact_recovery=b39_compact_third_lifecycle_root(baseline_recovery.clone());
+        let grouped_recovery=b39_challenge_third_root(&oh,&fh,&grouped_hash,&sh,&vh,&gh);
         let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -264,9 +266,12 @@
         // B39f.5u: sixth arm changes only the initial learning filter.
         // B39f.5w: seventh arm uses the same mode5 algorithms, with
         // compact names only in challenge and recovery graphs.
-        for mode in 0..7usize{
-            let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6;let positive=mode==0||full;
-            let recovery=if compact{&compact_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+        // B39f.5x: eighth arm isolates the accepted grouped decoder
+        // against mode5, without depending on the pending compact graph.
+        for mode in 0..8usize{
+            let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6;let grouped=mode==7;let positive=mode==0||full;
+            let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
+            let recovery=if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
@@ -519,7 +524,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
