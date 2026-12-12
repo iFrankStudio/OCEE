@@ -241,6 +241,33 @@
         p.validate().expect("B39 compact lifecycle root");p
     }
 
+    // B39f.6e: compare end-to-end production overhead before rejecting
+    // the batch algorithm on isolated tool costs alone.
+    fn b39_batch_production_root(mut p:Program,batch:&str)->Program{
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let q=blocks.iter_mut().find(|q|q.id=="produce_loop").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=6;}else{unreachable!()}
+        let q=blocks.iter_mut().find(|q|q.id=="produce_call").unwrap();
+        q.instructions=vec![
+            i(10,literal(&(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>())),
+            i(11,Op::ConstU32(4)),i(12,Op::Add(71,11)),
+            i(13,Op::Add(12,12)),i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),
+            i(16,Op::Add(71,71)),i(17,Op::Add(16,16)),i(18,Op::Add(17,17)),
+            i(19,Op::PackByte(18)),i(20,Op::ConstU32(0)),i(21,Op::Slice(10,20,15)),
+            i(22,Op::Concat(90,19)),i(23,Op::Concat(22,21)),i(24,literal(batch.as_bytes()))];
+        q.terminator=Terminator::Yield{call:WorldCall::Exec,args:vec![24,23],next:"produce_ok".into(),next_args:vec![90,12]};
+        let q=blocks.iter_mut().find(|q|q.id=="produce_ok").unwrap();
+        if let Terminator::Branch{if_true,true_args,..}=&mut q.terminator{
+            *if_true="batch_output".into();*true_args=vec![90,71,2];
+        }else{unreachable!()}
+        blocks.push(Block{id:"batch_output".into(),params:vec![Param{id:90,ty:Type::Bytes},Param{id:71,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
+            instructions:vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),
+                i(13,Op::JsonFieldBytes(11,12)),i(14,Op::Len(13)),i(15,Op::ConstU32(8)),i(16,Op::EqU32(14,15))],
+            terminator:Terminator::Branch{condition:16,if_true:"produce_loop".into(),true_args:vec![90,71],if_false:"failed".into(),false_args:vec![]}});
+        p.validate().expect("B39 four-prefix production root");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_challenge_third(){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
@@ -256,6 +283,8 @@
         let compact_recovery=b39_compact_third_lifecycle_root(baseline_recovery.clone());
         let grouped_recovery=b39_challenge_third_root(&oh,&fh,&grouped_hash,&sh,&vh,&gh);
         let compact_grouped_recovery=b39_compact_third_lifecycle_root(grouped_recovery.clone());
+        let batch_tool=b39_prefix_batch_interpreter();let batch_hash=batch_tool.content_hash().unwrap();
+        let batch_recovery=b39_batch_production_root(baseline_recovery.clone(),&batch_hash);
         let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -274,11 +303,13 @@
         // B39f.6b: cumulative arm combines only individually accepted
         // changes, keeping the pending 6a count rewrite isolated.
         // B39f.6c: add the now accepted cardinality rewrite to mode10.
-        for mode in 0..12usize{
-            let cumulative=mode>=10;let compact_counts=mode==9||mode==11;
-            let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full;
+        // B39f.6e: independent positive recovery control against mode0.
+        for mode in 0..13usize{
+            let batched=mode==12;
+            let cumulative=(10..12).contains(&mode);let compact_counts=mode==9||mode==11;
+            let full=(3..12).contains(&mode);let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
-            let recovery=if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+            let recovery=if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
@@ -393,6 +424,12 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
                 let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert("shared_challenge",(size,cost)).is_none());
             }
+            if batched{
+                let bytes=batch_tool.canonical_bytes();let size=bytes.len();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{batch_hash}"),bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert("batch_interpreter",(size,cost)).is_none());
+            }
             if full{
                 for (key,bytes) in [(format!("/self/versions/{lfh}"),learning_filter.canonical_bytes()),(format!("/self/versions/{lph}"),partition.canonical_bytes()),
                     (format!("/self/versions/{lh}"),learning.canonical_bytes()),("/self/active".into(),lh.as_bytes().to_vec())]{
@@ -435,6 +472,7 @@
                     Some(Action::Exec{program_hash,..}) if program_hash==&fh=>"third_screen",
                     Some(Action::Exec{program_hash,..}) if program_hash==&dh=>"third_decode",
                     Some(Action::Exec{program_hash,..}) if program_hash==&sh=>"third_score",
+                    Some(Action::Exec{program_hash,..}) if batched&&program_hash==&batch_hash=>"production_exec",
                     Some(Action::Exec{program_hash,..}) if program_hash==&vh=>{
                         if published{"production_exec"}else if stage_saved{"full_verify"}else{"pair_verify"}
                     },
@@ -547,11 +585,20 @@
                     Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{assert!(mask_saved);assert_eq!(&input[20..],obs[6].as_slice());assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(2));},
                     Some(Action::Write{key,bytes,..}) if key==B39_THIRD_STAGED=>{assert!(positive&&evals==2);assert_eq!(bytes,staged);stage_saved=true;},
                     Some(Action::Read{key,..}) if key==B39_THIRD_STAGED=>assert_eq!(t.payload,staged),
+                    Some(Action::Exec{program_hash,input,..}) if batched&&program_hash==batch_hash=>{
+                        assert!(published&&trials==7&&outputs+4<=24);
+                        let raw=(0..8*(outputs+4)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
+                        assert_eq!(input,expected);
+                        let result=(1..=4).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(result));
+                        outputs+=4;
+                    },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
                         let mut expected=vec![10];expected.extend(&target);
                         if !stage_saved{if evals==1{expected[7]=1;}expected.extend(&obs[6]);assert_eq!(input,expected);evals+=1;}
                         else if !published{expected.extend(&obs[trials]);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&obs[trials])));trials+=1;}
-                        else{let x=(0..8*(outputs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
+                        else{assert!(!batched);let x=(0..8*(outputs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
                     },
                     Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{assert!(positive&&trials==7&&!published);assert_eq!(bytes,target);published=true;},
                     Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{assert!(published);assert_eq!(t.payload,target);},
@@ -571,7 +618,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
