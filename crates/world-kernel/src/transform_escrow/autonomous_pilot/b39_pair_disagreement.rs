@@ -739,3 +739,138 @@
             println!("B39_THIRD_PROBE_ROOT positive={positive} scores={scores} requests={requests} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
     }
+
+
+    // B39f.4y: bind seventh feedback to the actual request and six
+    // previous observations. Stage, but do not publish, a unique match.
+    const B39_THIRD_STAGED:&str="/self/b39-third-staged";
+    fn b39_third_feedback_root(selector:&str,score:&str,verify:&str)->Program{
+        let mut p=b39_third_probe_root(selector,score);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"failed".into(),false_args:vec![]};
+        let y=|call,args,next:&str,next_args|Terminator::Yield{call,args,next:next.into(),next_args};
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let q=blocks.iter_mut().find(|q|q.id=="score_result").unwrap();
+        if let Terminator::Branch{true_args,..}=&mut q.terminator{*true_args=vec![80,70,83];}else{unreachable!()}
+        let ctx=||vec![b(80),b(70),b(83)];
+        let args=||vec![80,70,83];
+        let q=blocks.iter_mut().find(|q|q.id=="request").unwrap();
+        q.params=ctx();q.terminator=y(WorldCall::Write,vec![10,83,11],"written",args());
+        let q=blocks.iter_mut().find(|q|q.id=="written").unwrap();
+        q.params=ctx();q.params.push(b(2));q.terminator=guard(13,"feedback_read",args());
+        blocks.extend([
+            block("feedback_read",ctx(),vec![i(10,literal(B39_EXAMPLES.as_bytes()))],y(WorldCall::ReadBinary,vec![10],"feedback_status",args())),
+            block("feedback_status",{let mut p=ctx();p.push(b(2));p},vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+                guard(12,"feedback_bind",vec![80,70,83,2])),
+            block("feedback_bind",{let mut p=ctx();p.push(b(2));p},{
+                let mut v=vec![i(10,Op::Len(2)),i(11,Op::ConstU32(1)),i(12,Op::Sub(10,11)),i(84,Op::Slice(2,11,12)),
+                    i(20,Op::ConstU32(6)),i(21,Op::JsonIndex(84,20)),i(22,literal(b"input")),i(23,Op::JsonFieldBytes(21,22)),i(24,Op::EqBytes(23,83))];
+                let mut before=vec![];let mut after=vec![];
+                for k in 0..6u32{let n=100+3*k;v.extend([i(n,Op::ConstU32(k)),i(n+1,Op::JsonIndex(70,n)),i(n+2,Op::JsonIndex(84,n))]);before.push(n+1);after.push(n+2);}
+                v.extend([i(150,Op::Concat4(before[0],before[1],before[2],before[3])),i(151,Op::Concat(before[4],before[5])),
+                    i(152,Op::Concat(150,151)),i(153,Op::Concat4(after[0],after[1],after[2],after[3])),
+                    i(154,Op::Concat(after[4],after[5])),i(155,Op::Concat(153,154)),i(156,Op::EqBytes(152,155)),
+                    i(157,literal(b"output")),i(85,Op::JsonFieldU32(21,157))]);v
+            },guard(24,"feedback_prefix",vec![80,84,83,85,156])),
+            block("feedback_prefix",vec![b(80),b(84),b(83),u(85),Param{id:156,ty:Type::Bool}],vec![],
+                guard(156,"first_eval",vec![80,84,83,85])),
+            block("first_eval",vec![b(80),b(84),b(83),u(85)],vec![
+                i(10,Op::ConstU32(0)),i(11,Op::ConstU32(10)),i(90,Op::Slice(80,10,11)),i(91,Op::Slice(80,11,11)),
+                i(12,Op::PackByte(11)),i(15,Op::Concat(12,90)),i(13,Op::Concat(15,83)),
+                i(14,literal(verify.as_bytes()))],y(WorldCall::Exec,vec![14,13],"first_ok",vec![90,91,84,83,85])),
+            block("first_ok",vec![b(90),b(91),b(84),b(83),u(85),b(2)],ok(),guard(13,"first_result",vec![90,91,84,83,85,2])),
+            block("first_result",vec![b(90),b(91),b(84),b(83),u(85),b(2)],vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),
+                i(86,Op::EqU32(13,85)),i(14,Op::ConstU32(10)),i(15,Op::PackByte(14)),i(16,Op::Concat(15,91)),i(17,Op::Concat(16,83)),i(18,literal(verify.as_bytes()))],
+                y(WorldCall::Exec,vec![18,17],"second_ok",vec![90,91,84,85,86])),
+            block("second_ok",vec![b(90),b(91),b(84),u(85),Param{id:86,ty:Type::Bool},b(2)],ok(),guard(13,"second_result",vec![90,91,84,85,86,2])),
+            block("second_result",vec![b(90),b(91),b(84),u(85),Param{id:86,ty:Type::Bool},b(2)],vec![
+                i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"U32")),i(13,Op::JsonFieldU32(11,12)),i(87,Op::EqU32(13,85))],
+                Terminator::Branch{condition:86,if_true:"first_match".into(),true_args:vec![90,84,87],if_false:"second_match".into(),false_args:vec![91,84,87]}),
+            block("first_match",vec![b(90),b(84),Param{id:87,ty:Type::Bool}],vec![],
+                Terminator::Branch{condition:87,if_true:"failed".into(),true_args:vec![],if_false:"stage".into(),false_args:vec![90,84]}),
+            block("second_match",vec![b(91),b(84),Param{id:87,ty:Type::Bool}],vec![],guard(87,"stage",vec![91,84])),
+            block("stage",vec![b(90),b(84)],vec![i(10,Op::Sha256(84)),i(11,Op::Concat(90,10)),i(12,literal(B39_THIRD_STAGED.as_bytes())),i(13,Op::ConstU32(u32::MAX))],
+                y(WorldCall::Write,vec![12,11,13],"staged",vec![])),
+            block("staged",vec![b(2)],ok(),guard(13,"done",vec![]))
+        ]);
+        p.validate().expect("B39 bound third feedback staging");p
+    }
+    #[test]
+    fn s29_b39_depth_handoff_native_third_feedback_root(){
+        let decoder=b39_third_pair_selector();let dh=decoder.content_hash().unwrap();
+        let score=b39_third_pair_score();let sh=score.content_hash().unwrap();
+        let verify=b39_folded_depth_interpreter();let vh=verify.content_hash().unwrap();
+        let root=b39_third_feedback_root(&dh,&sh,&vh);let rh=root.content_hash().unwrap();
+        let prior=b39_ordinal_rule(1);
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
+        let truth=|x:&[u8]|b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+        let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
+        let labels=serde_json::to_vec(&examples).unwrap();
+        let mut live=vec![0u8;64];
+        for n in 0..512usize{
+            let fits=obs.iter().all(|x|{
+                let features=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                [n/64,(n/8)%8,n%8].iter().fold(b39_rule_value(prior,x),|a,&k|if k<4{a+features[k]}else{a^features[k%4]})==truth(x)
+            });
+            if fits{live[n/8]|=1u8<<(n%8);}
+        }
+        assert_eq!(live.iter().map(|v|v.count_ones()).sum::<u32>(),2);
+        for mode in 0..4usize{
+            let positive=mode==0;let requested=mode!=3;
+            let mut mask=live.clone();if !requested{mask[0]|=1;}
+            let mut feedback=examples.iter().map(|e|TransformExample{input:e.input.clone(),output:e.output}).collect::<Vec<_>>();
+            if mode==2{feedback[0].output+=1;}
+            let x=vec![0,5];feedback.push(TransformExample{input:x.clone(),output:if mode==1{u32::MAX}else{truth(&x)}});
+            let feedback=serde_json::to_vec(&feedback).unwrap();
+            let mut staged=prior.to_vec();staged.extend([0,3,0,3,0,3]);use sha2::Digest as _;staged.extend(sha2::Sha256::digest(&feedback));
+            let mut record=prior.to_vec();record.extend(&mask);
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+            for (key,bytes) in [(format!("/self/versions/{dh}"),decoder.canonical_bytes()),
+                (format!("/self/versions/{sh}"),score.canonical_bytes()),(format!("/self/versions/{vh}"),verify.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                (B39_THIRD_MASK.into(),record.clone()),(B39_EXAMPLES.into(),labels.clone()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            let setup=fees;let mut decodes=0;let mut scores=0;let mut requests=0;let mut evaluations=0;let mut stages=0;
+            while w.state.step<256{
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok);
+                assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                match w.audit.last().unwrap().action.clone(){
+                    Some(Action::Read{key,..}) if key==B39_THIRD_MASK=>assert_eq!(t.payload,record),
+                    Some(Action::Read{key,..}) if key==B39_EXAMPLES=>{assert!(requested);assert_eq!(&t.payload,if requests==0{&labels}else{&feedback});},
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==dh=>{assert_eq!(input,record);decodes+=1;},
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==sh=>{
+                        assert!(requested);assert_eq!(input.len(),22);assert_eq!(&input[20..],&[0,5]);scores+=1;
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(2));
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_EXPANSION_QUERY=>{
+                        assert!(requested);assert_eq!(bytes,vec![0,5]);assert_eq!(expected_version,None);requests+=1;
+                        let a=Action::Write{actor:ORGANISM_ID,key:B39_EXAMPLES.into(),bytes:feedback.clone(),expected_version:Some(0)};
+                        let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);fees+=r.gas_charged+r.vm_gas_charged;
+                    },
+                    Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
+                        assert!(mode<2&&requests==1);let mut d=vec![10];d.extend(prior);d.extend(if evaluations==0{[0,3,0,3,0,3]}else{[0,3,1,3,0,3]});d.extend([0,5]);assert_eq!(input,d);evaluations+=1;
+                    },
+                    Some(Action::Write{key,bytes,expected_version,..}) if key==B39_THIRD_STAGED=>{
+                        assert!(positive&&evaluations==2);assert_eq!(bytes,staged);assert_eq!(expected_version,None);stages+=1;
+                    },
+                    None=>{},_=>panic!("unexpected third feedback action")
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert!(!w.state.objects.contains_key(B39_EXPANDED_RULE));
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!((decodes,scores,requests),(1,usize::from(requested),usize::from(requested)));
+            assert_eq!((evaluations,stages),(if mode<2{2}else{0},usize::from(positive)));
+            assert_eq!(w.state.objects.contains_key(B39_THIRD_STAGED),positive);
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(if positive{1}else{u32::MAX})));
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_THIRD_FEEDBACK_ROOT mode={mode} scores={scores} requests={requests} evaluations={evaluations} stages={stages} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
+        }
+    }
+
+
