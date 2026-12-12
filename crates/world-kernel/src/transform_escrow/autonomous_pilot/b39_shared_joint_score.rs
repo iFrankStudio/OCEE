@@ -103,3 +103,106 @@
             println!("B39_SHARED_JOINT_SCORE_COMPARISON ordinal={ordinal} separate={} shared={}",costs[0],costs[1]);
         }
     }
+
+
+    // B39f.6i: reuse exact inverse-target index across all nine prefix
+    // rows of the low-depth shared screening/scoring core. Both indices
+    // retain the original eight final-edit identities, including aliases.
+    fn b39_indexed_shared_joint_score_tool()->Program{
+        let mut p=b39_shared_joint_score_tool();
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="compare").unwrap();
+        let result=match &q.terminator{Terminator::Branch{true_args,..}=>true_args[0],_=>unreachable!()};
+        let i=|id,op|Instruction{id,op};
+        let mut ins=vec![i(1000,literal(&[0u8;32])),i(1001,literal(&[0u8;64])),
+            i(1002,Op::ConstU32(31)),i(1003,Op::ConstU32(32)),i(1004,Op::ConstU32(2047))];
+        let mut next=1005u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let mut first=vec![44];let mut lo=1000;let mut hi=1001;
+        for op in 0..2u32{for (k,feature) in [13u32,14,15,17].into_iter().enumerate(){
+            first.push(emit(if op==0{Op::Add(44,feature)}else{Op::Xor(44,feature)}));
+            let z=emit(if op==0{Op::Sub(12,feature)}else{Op::Xor(12,feature)});
+            let z=emit(Op::And(z,1004));
+            let a=emit(Op::And(z,1002));let c=emit(Op::Div(z,1003));
+            let w=emit(Op::ConstU32(1u32<<(4*op+k as u32)));
+            let old=emit(Op::ByteAt(lo,a));let sum=emit(Op::Add(old,w));lo=emit(Op::ReplaceByte(lo,a,sum));
+            let old=emit(Op::ByteAt(hi,c));let sum=emit(Op::Add(old,w));hi=emit(Op::ReplaceByte(hi,c,sum));
+        }}
+        let mut bytes=vec![];
+        for a in first{
+            let l=emit(Op::And(a,1002));let h=emit(Op::Div(a,1003));
+            let l=emit(Op::ByteAt(lo,l));let h=emit(Op::ByteAt(hi,h));
+            let mask=emit(Op::And(l,h));bytes.push(emit(Op::PackByte(mask)));
+        }
+        let a=emit(Op::Concat4(bytes[1],bytes[2],bytes[3],bytes[4]));
+        let c=emit(Op::Concat4(bytes[5],bytes[6],bytes[7],bytes[8]));
+        let tail=emit(Op::Concat(a,c));
+        ins.extend([i(result,Op::Concat(bytes[0],tail)),i(900,Op::ConstU32(0)),i(901,Op::EqU32(80,900))]);
+        q.instructions=ins;
+        p.validate().expect("B39 indexed shared joint mask and score");
+        b39_prune_learning_parameters(p)
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_indexed_shared_joint_score(){
+        let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
+        let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            let predict=|row:usize,k:usize,x:&[u8]|{
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                let edit=|y:u32,e:usize|if e<4{y+f[e]}else{y^f[e%4]};
+                let y=b39_rule_value(prior,x);
+                edit(if row==0{y}else{edit(y,row-1)},k)
+            };
+            for (kind,tool) in [("packed",b39_shared_joint_score_tool()),("indexed",b39_indexed_shared_joint_score_tool())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let setup=fees;let mut live=vec![255u8;9];let mut scores=vec![];let mut screen_A=0u64;let mut score_A=0u64;
+                for (index,x) in observations.iter().enumerate(){
+                    if index==5{
+                        for q in &menu{
+                            let expected=(0..9usize).map(|row|(0..8usize).filter(|&k|live[row]&(1u8<<k)!=0&&predict(row,k,q)==b39_rule_value(prior,q)).count()).sum::<usize>() as u8;
+                            let mut input=vec![1];input.extend(prior);input.extend(&live);input.extend(q);
+                            let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(vec![expected]));
+                            let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;score_A+=cost;assert_eq!(t.a_credited,0);scores.push(expected);
+                        }
+                    }
+                    let target=b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+                    let mut expected=vec![0u8;9];
+                    for row in 0..9usize{for k in 0..8usize{if predict(row,k,x)==target{expected[row]|=1u8<<k;}}}
+                    let mut input=vec![0];input.extend(prior);input.extend(serde_json::to_vec(&TransformExample{input:x.clone(),output:target}).unwrap());
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected.clone()));
+                    for (a,b) in live.iter_mut().zip(expected){*a&=b;}
+                    let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;screen_A+=cost;assert_eq!(t.a_credited,0);
+                }
+                let main=fees;
+                for x in [vec![255u8;192],(0..255usize).map(|k|(k*31%256) as u8).collect()]{
+                    for target in [b39_rule_value(prior,&x),2047,2048]{
+                        let mut expected=vec![0u8;9];
+                        for row in 0..9usize{for k in 0..8usize{if predict(row,k,&x)==target{expected[row]|=1u8<<k;}}}
+                        let mut input=vec![0];input.extend(prior);input.extend(serde_json::to_vec(&TransformExample{input:x.clone(),output:target}).unwrap());
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected));fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);
+                    }
+                    let mask=vec![255u8;9];
+                    let expected=(0..9usize).map(|row|(0..8usize).filter(|&k|predict(row,k,&x)==b39_rule_value(prior,&x)).count()).sum::<usize>() as u8;
+                    let mut input=vec![1];input.extend(prior);input.extend(mask);input.extend(&x);
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(vec![expected]));fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);
+                }
+                assert_eq!(main,setup+screen_A+score_A);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_INDEXED_SHARED_JOINT ordinal={ordinal} kind={kind} scores={scores:?} setup_A={setup} screen_A={screen_A} score_A={score_A} total_A={main} boundary_A={} tool_B={} replay=true",fees-main,tool.canonical_bytes().len());
+            }
+        }
+    }
