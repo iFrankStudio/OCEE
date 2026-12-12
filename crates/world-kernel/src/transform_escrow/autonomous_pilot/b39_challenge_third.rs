@@ -268,7 +268,8 @@
         // compact names only in challenge and recovery graphs.
         // B39f.5x: eighth arm isolates the accepted grouped decoder
         // against mode5, without depending on the pending compact graph.
-        for mode in 0..8usize{
+        // B39f.5z: ninth arm prunes only dead learning-root parameters.
+        for mode in 0..9usize{
             let full=mode>=3;let shared=mode>=4;let weighted=mode>=5;let compact=mode==6;let grouped=mode==7;let positive=mode==0||full;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
             let recovery=if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
@@ -277,7 +278,15 @@
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
             let ch=challenge.content_hash().unwrap();
             println!("B39_LIFECYCLE_GRAPH_SIZE mode={mode} challenge_B={} recovery_B={}",challenge.canonical_bytes().len(),recovery.canonical_bytes().len());
-            let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);let lh=learning.content_hash().unwrap();
+            let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
+            let before=learning.canonical_bytes().len();
+            let params_before=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
+            let learning=if mode==8{b39_prune_learning_parameters(learning)}else{learning};
+            let after=learning.canonical_bytes().len();
+            let params_after=learning.functions[0].blocks.iter().map(|q|q.params.len()).sum::<usize>();
+            if mode==8{assert!(params_after<params_before&&after<before);}
+            println!("B39_LEARNING_LIVENESS mode={mode} before_B={before} after_B={after} params_before={params_before} params_after={params_after}");
+            let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
             let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
@@ -554,7 +563,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
