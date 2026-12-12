@@ -421,3 +421,50 @@
         assert_eq!(replaced,3,"all three learning cardinality gates must be preserved");
         p.validate().expect("B39 bytewise canonical live count");p
     }
+
+
+    // B39f.6m: local SSA alpha-renaming. Every block is an independent
+    // register namespace; edges pass values in parameter order.
+    // No constants, graph edges, loop counters or world-call semantics
+    // change. Do not use on graph-introspective programs.
+    fn b39_compact_lifecycle_registers(mut p:Program)->Program{
+        use std::collections::BTreeMap;
+        p.validate().expect("original alpha-renaming input");
+        for f in &mut p.functions{for q in &mut f.blocks{
+            let mut ids=BTreeMap::new();
+            for (n,id) in q.params.iter().map(|p|p.id).chain(q.instructions.iter().map(|i|i.id)).enumerate(){
+                assert!(ids.insert(id,n as u32).is_none(),"duplicate local register");
+            }
+            let remap=|a:&mut u32|*a=*ids.get(a).expect("local register operand");
+            let many=|a:&mut Vec<u32>|{for v in a{remap(v);}};
+            for param in &mut q.params{remap(&mut param.id);}
+            for ins in &mut q.instructions{
+                remap(&mut ins.id);
+                match &mut ins.op{
+                    Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}=>{},
+                    Op::Len(a)|Op::Sha256(a)|Op::HexEncode(a)|Op::XorFold(a)|Op::PackByte(a)|
+                    Op::PackU16Le(a)|Op::PackU16Be(a)|Op::TlvDecode(a)=>remap(a),
+                    Op::Add(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Mod(a,b)|Op::Div(a,b)|
+                    Op::EqU32(a,b)|Op::EqBytes(a,b)|Op::ByteAt(a,b)|Op::Concat(a,b)|
+                    Op::JsonFieldBytes(a,b)|Op::JsonFieldString(a,b)|Op::JsonFieldU32(a,b)|
+                    Op::JsonFieldJson(a,b)|Op::JsonIndex(a,b)|Op::TlvEncode(a,b)|Op::TlvLookup(a,b)|
+                    Op::TlvReorder(a,b)|Op::TlvMatchesOrder(a,b)=>{remap(a);remap(b);},
+                    Op::Slice(a,b,c)|Op::ReplaceByte(a,b,c)=>{remap(a);remap(b);remap(c);},
+                    Op::Concat4(a,b,c,d)|Op::ByteStuffEncode(a,b,c,d)|Op::ByteStuffDecode(a,b,c,d)=>{
+                        remap(a);remap(b);remap(c);remap(d);
+                    },
+                    Op::FindByteStrided(a,b,c,d,e)=>{remap(a);remap(b);remap(c);remap(d);remap(e);},
+                    _=>panic!("unsupported alpha-renaming operation")
+                }
+            }
+            match &mut q.terminator{
+                Terminator::Return{value}=>remap(value),
+                Terminator::Jump{args,..}=>many(args),
+                Terminator::Branch{condition,true_args,false_args,..}=>{remap(condition);many(true_args);many(false_args);},
+                Terminator::RepeatBounded{body_args,done_args,..}=>{many(body_args);many(done_args);},
+                Terminator::RepeatScoped{scope,body_args,done_args,..}=>{remap(scope);many(body_args);many(done_args);},
+                Terminator::Yield{args,next_args,..}=>{many(args);many(next_args);}
+            }
+        }}
+        p.validate().expect("alpha-renamed lifecycle graph");p
+    }
