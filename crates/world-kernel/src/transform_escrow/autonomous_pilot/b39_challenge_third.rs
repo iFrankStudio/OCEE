@@ -334,6 +334,28 @@
             let mut staged=target.clone();staged.extend(sha2::Sha256::digest(&labels[2]));
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+            // B39f.5y: account for every installed object independently.
+            let mut install_cost=std::collections::BTreeMap::<&str,(usize,u64)>::new();
+            let install_name=|key:&str|->&'static str{
+                if key==format!("/self/versions/{oh}"){"old_interpreter"}
+                else if key==format!("/self/versions/{jh}"){"joint_filter"}
+                else if key==format!("/self/versions/{sph}"){"prior_score"}
+                else if key==format!("/self/versions/{fused_hash}"){"shared_challenge"}
+                else if key==format!("/self/versions/{gh}"){"prefix_groups"}
+                else if key==format!("/self/versions/{fh}"){"third_filter"}
+                else if key==format!("/self/versions/{dh}"){"third_selector"}
+                else if key==format!("/self/versions/{sh}"){"third_score"}
+                else if key==format!("/self/versions/{vh}"){"third_interpreter"}
+                else if key==format!("/self/versions/{rh}"){"recovery_root"}
+                else if key==format!("/self/versions/{ch}"){"challenge_root"}
+                else if key==format!("/self/versions/{lfh}"){"learning_filter"}
+                else if key==format!("/self/versions/{lph}"){"learning_partition"}
+                else if key==format!("/self/versions/{lh}"){"learning_root"}
+                else if key==B39_OLD_CANDIDATE{"prior_record"}
+                else if key==B39_EXAMPLES{"initial_labels"}
+                else if key=="/self/active"{"active_pointer"}
+                else{panic!("unknown setup object {key}")}
+            };
             for (key,bytes) in [(format!("/self/versions/{oh}"),old.canonical_bytes()),(format!("/self/versions/{jh}"),joint.canonical_bytes()),
                 (format!("/self/versions/{sph}"),sparse.canonical_bytes()),(format!("/self/versions/{gh}"),group.canonical_bytes()),(format!("/self/versions/{fh}"),filter.canonical_bytes()),
                 (format!("/self/versions/{dh}"),selector.canonical_bytes()),(format!("/self/versions/{sh}"),score.canonical_bytes()),
@@ -343,18 +365,24 @@
                 if shared&&(key==format!("/self/versions/{jh}")||key==format!("/self/versions/{sph}")){continue;}
                 if full&&key==B39_OLD_CANDIDATE{continue;}
                 if full&&key=="/self/active"{continue;}
+                let name=install_name(&key);let size=bytes.len();
                 let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
-                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert(name,(size,cost)).is_none());
             }
             if shared{
-                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{fused_hash}"),bytes:fused.canonical_bytes(),expected_version:None};
-                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let bytes=fused.canonical_bytes();let size=bytes.len();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{fused_hash}"),bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert("shared_challenge",(size,cost)).is_none());
             }
             if full{
                 for (key,bytes) in [(format!("/self/versions/{lfh}"),learning_filter.canonical_bytes()),(format!("/self/versions/{lph}"),partition.canonical_bytes()),
                     (format!("/self/versions/{lh}"),learning.canonical_bytes()),("/self/active".into(),lh.as_bytes().to_vec())]{
+                    let name=install_name(&key);let size=bytes.len();
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
-                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                    let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert(name,(size,cost)).is_none());
                 }
                 assert!(!w.state.objects.contains_key(B39_OLD_CANDIDATE));
             }
@@ -362,6 +390,8 @@
             let mut learned=!full;let mut learn_requests=0usize;let mut learn_trials=0usize;let mut learn_filters=0usize;let mut learn_scores=0usize;let mut candidate_written=false;
             let mut budget_fault=false;
             let setup=fees;let mut response_cost=0u64;
+            assert_eq!(install_cost.values().map(|&(_,a)|a).sum::<u64>(),setup);
+            println!("B39_LIFECYCLE_INSTALL mode={mode} setup_A={setup} objects={install_cost:?}");
             // B39f.5k: account for every actual autonomous tick exactly
             // once, including root VM overhead in tool-call ticks.
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
