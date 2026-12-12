@@ -380,3 +380,44 @@
         }
         p.validate().expect("parameter-pruned learning graph");p
     }
+
+
+    // B39f.6a: replace the three duplicated ordinal-by-ordinal counts
+    // with byte-level population counts of the same canonical live set.
+    // The table is generic popcount, not predictions, labels or winners.
+    fn b39_compact_learning_counts(mut p:Program,ih:&str,fh:&str,dh:&str)->Program{
+        let reference=b39_query_sufficiency_root(ih,fh,dh);
+        let q=reference.functions[0].blocks.iter().find(|q|q.id=="sufficiency_count").unwrap();
+        let count=match &q.terminator{Terminator::Branch{false_args,..}=>*false_args.last().unwrap(),_=>unreachable!()};
+        let prefix=&q.instructions[..q.instructions.len()-1];
+        assert_eq!(prefix.last().unwrap().id,count);
+        let mut canonical=[0u8;7];
+        for j in b39_canonical_ordinals(){canonical[j/8]|=1u8<<(j%8);}
+        let table=(0..256u32).map(|x|x.count_ones() as u8).collect::<Vec<_>>();
+        let i=|id,op|Instruction{id,op};
+        let mut ins=vec![i(1,Op::ConstU32(0))];
+        let mut next=1000u32;
+        let mut emit=|op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let t=emit(literal(&table));
+        let mut acc=1;
+        for (row,mask) in canonical.into_iter().enumerate(){
+            let k=emit(Op::ConstU32(row as u32));
+            let a=emit(Op::ByteAt(100,k));let b=emit(Op::ByteAt(101,k));let c=emit(Op::ByteAt(102,k));
+            let ab=emit(Op::And(a,b));let abc=emit(Op::And(ab,c));
+            let m=emit(Op::ConstU32(u32::from(mask)));
+            let live=emit(Op::And(abc,m));let n=emit(Op::ByteAt(t,live));
+            acc=emit(Op::Add(acc,n));
+        }
+        ins.push(i(count,Op::Add(acc,1)));
+        let mut replaced=0;
+        for block in &mut p.functions[0].blocks{
+            if block.instructions.starts_with(prefix){
+                assert!(block.params.iter().any(|p|p.id==100));
+                assert!(block.instructions.iter().all(|i|i.id<1000));
+                block.instructions.splice(..prefix.len(),ins.clone());
+                replaced+=1;
+            }
+        }
+        assert_eq!(replaced,3,"all three learning cardinality gates must be preserved");
+        p.validate().expect("B39 bytewise canonical live count");p
+    }
