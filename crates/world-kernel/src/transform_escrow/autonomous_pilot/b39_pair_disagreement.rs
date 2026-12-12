@@ -381,8 +381,10 @@
         let mut p=b39_factored_depth_filter();
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
-        let ctx=||vec![b(22),u(44),u(12),b(70),b(71),u(72)];
-        let args=||vec![22,44,12,70,71,72];
+        let targets=200..208u32;
+        let ctx=||{let mut p=vec![b(22),u(44),u(12),b(70),b(71),u(72)];p.extend(targets.clone().map(u));p};
+        let args=||{let mut a=vec![22,44,12,70,71,72];a.extend(targets.clone());a};
+        let carry=|mut a:Vec<u32>|{a.extend(targets.clone());a};
         let entry=&mut blocks[0];
         entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(9);
         entry.instructions.extend([i(76,Op::ConstU32(4)),i(70,Op::Slice(0,76,76)),
@@ -392,7 +394,16 @@
             i(82,Op::ByteAt(22,81)),i(83,Op::Add(44,82)),i(84,Op::Xor(44,82)),
             i(85,Op::Sub(1,80)),i(86,Op::ConstU32(u32::MAX)),i(87,Op::Xor(85,86)),
             i(88,Op::And(83,87)),i(89,Op::And(84,85)),i(90,Op::Add(88,89))]);
-        entry.terminator=Terminator::Branch{condition:48,if_true:"third_scan".into(),true_args:vec![22,90,12,70,71,72],if_false:"empty".into(),false_args:vec![]};
+        // B39f.4w: invert the final edit once per batch. For legal
+        // inputs all forward predictions are <2048; modulo 2048
+        // subtraction and XOR therefore preserve exact equality.
+        entry.instructions.push(i(91,Op::ConstU32(2047)));
+        for (k,feature) in [13u32,14,15,17].into_iter().enumerate(){
+            let k=k as u32;
+            entry.instructions.extend([i(100+k,Op::Sub(12,feature)),
+                i(200+k,Op::And(100+k,91)),i(204+k,Op::Xor(12,feature))]);
+        }
+        entry.terminator=Terminator::Branch{condition:48,if_true:"third_scan".into(),true_args:carry(vec![22,90,12,70,71,72]),if_false:"empty".into(),false_args:vec![]};
         blocks.retain(|q|q.id!="compare");
         blocks.iter_mut().find(|q|q.id=="empty").unwrap().instructions[0].op=literal(&[0u8;4]);
         let mut calc=vec![i(10,Op::ConstU32(8)),i(11,Op::ConstU32(4)),i(13,Op::ConstU32(0)),
@@ -408,11 +419,9 @@
             let a=emit(Op::And(add,inv));let x=emit(Op::And(xor,mask));acc=emit(Op::Add(a,x));
         }
         let mut flags=vec![];
-        for op in 0..2{for feature in 0..4{
-            let k=emit(Op::ConstU32(feature));let v=emit(Op::ByteAt(22,k));
-            let pred=emit(if op==0{Op::Add(acc,v)}else{Op::Xor(acc,v)});
-            let diff=emit(Op::Xor(pred,12));let minus=emit(Op::Sub(diff,14));flags.push(emit(Op::Div(minus,16)));
-        }}
+        for target in targets.clone(){
+            let diff=emit(Op::Xor(acc,target));let minus=emit(Op::Sub(diff,14));flags.push(emit(Op::Div(minus,16)));
+        }
         let mut packed=flags[7];
         for &flag in flags[..7].iter().rev(){let d=emit(Op::Add(packed,packed));packed=emit(Op::Add(d,flag));}
         let live=emit(Op::And(packed,73));let local=emit(Op::Mod(72,11));let updated=emit(Op::ReplaceByte(71,local,live));
@@ -424,9 +433,9 @@
             Block{id:"third_member".into(),params:ctx(),instructions:vec![i(12+100,Op::ConstU32(4)),i(113,Op::Mod(72,112)),i(73,Op::ByteAt(70,113)),i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
                 terminator:Terminator::Branch{condition:11,if_true:"third_next".into(),true_args:args(),if_false:"third_predict".into(),false_args:row_args}},
             Block{id:"third_predict".into(),params:row_ctx,instructions:calc,
-                terminator:Terminator::Jump{target:"third_next".into(),args:vec![22,44,12,70,updated,72]}},
+                terminator:Terminator::Jump{target:"third_next".into(),args:carry(vec![22,44,12,70,updated,72])}},
             Block{id:"third_next".into(),params:ctx(),instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(72,10))],
-                terminator:Terminator::Jump{target:"third_scan".into(),args:vec![22,44,12,70,71,11]}},
+                terminator:Terminator::Jump{target:"third_scan".into(),args:carry(vec![22,44,12,70,71,11])}},
             Block{id:"third_done".into(),params:vec![b(71)],instructions:vec![],terminator:Terminator::Return{value:71}}
         ]);
         p.validate().expect("B39 third live incremental filter");p
