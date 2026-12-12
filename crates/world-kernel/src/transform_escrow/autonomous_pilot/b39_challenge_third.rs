@@ -286,6 +286,8 @@
         let batch_tool=b39_prefix_batch_interpreter();let batch_hash=batch_tool.content_hash().unwrap();
         let batch_recovery=b39_batch_production_root(baseline_recovery.clone(),&batch_hash);
         let cumulative_batch_recovery=b39_compact_third_lifecycle_root(b39_batch_production_root(grouped_recovery.clone(),&batch_hash));
+        let pair_tool=b39_two_group_third_index();let pair_hash=pair_tool.content_hash().unwrap();
+        let pair_recovery=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_batch_production_root(grouped_recovery.clone(),&batch_hash),&pair_hash));
         let baseline_learning_filter=b39_sample_filter_format(true,true);let weighted_learning_filter=b39_weighted_learning_filter();
         let partition=b39_live_partition_tool();let lph=partition.content_hash().unwrap();
         let prior=b39_ordinal_rule(1);
@@ -307,13 +309,15 @@
         // B39f.6e: independent positive recovery control against mode0.
         // B39f.6f: add accepted batch scheduling to the cumulative arm.
         // B39f.6j: same cumulative lifecycle as mode13, only indexed low-depth tool.
-        for mode in 0..15usize{
-            let fused=if mode==14{&indexed_fused}else{&packed_fused};let fused_hash=fused.content_hash().unwrap();
+        // B39f.6l: replace only the first observation's representative calls.
+        for mode in 0..16usize{
+            let paired=mode==15;
+            let fused=if mode>=14{&indexed_fused}else{&packed_fused};let fused_hash=fused.content_hash().unwrap();
             let batched=mode>=12;
             let cumulative=(10..12).contains(&mode)||mode>=13;let compact_counts=mode==9||mode==11||mode>=13;
             let full=(3..12).contains(&mode)||mode>=13;let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
             let selector=if grouped{&grouped_selector}else{&row_selector};let dh=selector.content_hash().unwrap();
-            let recovery=if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
+            let recovery=if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
@@ -434,6 +438,12 @@
                 let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
                 let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert("batch_interpreter",(size,cost)).is_none());
             }
+            if paired{
+                let bytes=pair_tool.canonical_bytes();let size=bytes.len();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{pair_hash}"),bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;assert!(install_cost.insert("paired_first_filter",(size,cost)).is_none());
+            }
             if full{
                 for (key,bytes) in [(format!("/self/versions/{lfh}"),learning_filter.canonical_bytes()),(format!("/self/versions/{lph}"),partition.canonical_bytes()),
                     (format!("/self/versions/{lh}"),learning.canonical_bytes()),("/self/active".into(),lh.as_bytes().to_vec())]{
@@ -454,7 +464,7 @@
             // once, including root VM overhead in tool-call ticks.
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
             let mut lc=0usize;let mut tc=0usize;let mut gc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
-            let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;
+            let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;let mut pair_calls=0usize;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
                 if full&&t.code==Code::Gas{
@@ -473,6 +483,7 @@
                     Some(Action::Exec{program_hash,..}) if program_hash==&sph=>"challenge_score",
                     Some(Action::Exec{program_hash,..}) if program_hash==&oh=>"prior_verify",
                     Some(Action::Exec{program_hash,..}) if program_hash==&gh=>"prefix_group",
+                    Some(Action::Exec{program_hash,..}) if paired&&program_hash==&pair_hash=>"third_pair_screen",
                     Some(Action::Exec{program_hash,..}) if program_hash==&fh=>"third_screen",
                     Some(Action::Exec{program_hash,..}) if program_hash==&dh=>"third_decode",
                     Some(Action::Exec{program_hash,..}) if program_hash==&sh=>"third_score",
@@ -579,8 +590,20 @@
                         assert!(positive&&switched&&carried_read==1&&gc==0);assert_eq!(input,group_input);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(groups.clone()));gc+=1;
                     },
+                    Some(Action::Exec{program_hash,input,..}) if paired&&program_hash==pair_hash=>{
+                        assert!(positive&&switched&&carried_read==1&&gc==1&&tc<4);
+                        assert_eq!(tc,pair_calls*2);
+                        let mut expected=prior.to_vec();let mut mask=vec![];
+                        for (raw,result) in &third_calls[tc..tc+2]{
+                            expected.push(raw[12]/8);mask.extend(result);
+                        }
+                        expected.extend(serde_json::to_vec(&examples[5]).unwrap());
+                        assert_eq!(input,expected);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask));
+                        tc+=2;pair_calls+=1;
+                    },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==fh=>{
-                        assert!(positive&&switched&&carried_read==1);let (expected,mask)=&third_calls[tc];assert_eq!(&input,expected);
+                        assert!(positive&&switched&&carried_read==1);if paired{assert_eq!(pair_calls,2);assert!(tc>=4);}let (expected,mask)=&third_calls[tc];assert_eq!(&input,expected);
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));tc+=1;
                     },
                     Some(Action::Write{key,bytes,..}) if key==B39_THIRD_BOUND_MASK=>{assert!(positive&&tc==10&&!mask_saved);assert_eq!(bytes,bound);mask_saved=true;},
@@ -623,13 +646,13 @@
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
                 let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
                 assert_eq!(setup+response_cost+autonomous,fees);
-                println!("B39_FULL_THIRD_PARTIAL mode={mode} setup_A={setup} response_A={response_cost} spent_before_A={fees} phases={phase_cost:?} replay=true accepted=false");
+                println!("B39_FULL_THIRD_PARTIAL mode={mode} pair_calls={pair_calls} setup_A={setup} response_A={response_cost} spent_before_A={fees} phases={phase_cost:?} replay=true accepted=false");
                 continue;
             }
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
-            assert_eq!(gc,usize::from(positive));
+            assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
