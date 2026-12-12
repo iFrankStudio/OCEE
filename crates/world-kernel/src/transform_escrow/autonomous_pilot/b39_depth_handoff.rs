@@ -517,11 +517,45 @@
 
     // Isolated native calibration; masks are independently constructed by
     // the host from five observations, not yet acquired by an active root.
+
+    // B39f.5o: exact prior-agreement count using high-bit packing and
+    // one popcount lookup per row. Identical raw query / live-mask ABI
+    // to the three earlier scorers. No target label is read.
+    fn b39_highbit_prior_agreement_tool()->Program{
+        let mut p=b39_prior_agreement_tool();
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="score").unwrap();
+        let i=|id,op|Instruction{id,op};
+        let table=(0..=255u32).map(|x|x.count_ones() as u8).collect::<Vec<_>>();
+        let mut ins=vec![i(51,literal(&table)),i(52,Op::ConstU32(2047)),i(53,Op::ConstU32(1<<24))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;ins.push(i(id,op));id};
+        let weights=(0..8u32).map(|k|emit(Op::ConstU32(1u32<<(24+k)))).collect::<Vec<_>>();
+        let mut first=vec![44];let mut inverse=vec![];
+        for op in 0..2{for f in [13u32,14,15,17]{
+            first.push(emit(if op==0{Op::Add(44,f)}else{Op::Xor(44,f)}));
+            let z=emit(if op==0{Op::Sub(44,f)}else{Op::Xor(44,f)});
+            inverse.push(if op==0{emit(Op::And(z,52))}else{z});
+        }}
+        let mut count=1u32;
+        for (row,&a) in first.iter().enumerate(){
+            let index=emit(Op::ConstU32(row as u32));let live=emit(Op::ByteAt(50,index));
+            let mut mask=1u32;
+            for (&z,&w) in inverse.iter().zip(&weights){
+                let diff=emit(Op::Xor(a,z));let prev=emit(Op::Sub(diff,2));
+                let flag=emit(Op::And(prev,w));mask=emit(Op::Add(mask,flag));
+            }
+            let packed=emit(Op::Div(mask,53));let matching=emit(Op::And(packed,live));
+            let n=emit(Op::ByteAt(51,matching));count=emit(Op::Add(count,n));
+        }
+        q.instructions=ins;q.terminator=Terminator::Return{value:count};
+        p.validate().expect("B39 high-bit prior-agreement score");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_prior_agreement(){
-        for variant in 0..3usize{
+        for variant in 0..4usize{
         let packed=variant==1;
-        let tool=match variant{0=>b39_prior_agreement_tool(),1=>b39_packed_prior_agreement_tool(),_=>b39_sparse_prior_agreement_tool()};let hash=tool.content_hash().unwrap();
+        let tool=match variant{0=>b39_prior_agreement_tool(),1=>b39_packed_prior_agreement_tool(),2=>b39_sparse_prior_agreement_tool(),_=>b39_highbit_prior_agreement_tool()};let hash=tool.content_hash().unwrap();
         let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
         let menu=[vec![0,3],vec![0,5],vec![1,0,7],vec![1,2,7]];
         for ordinal in [1usize,10,19,28]{
