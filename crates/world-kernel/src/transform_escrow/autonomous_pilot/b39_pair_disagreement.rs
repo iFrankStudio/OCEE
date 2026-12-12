@@ -367,3 +367,95 @@
         }
         assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
     }
+
+
+    // B39f.4r: one sample, exact third-depth incremental filter.
+    // Input prior4 || live64 || JSON example. Bit (8*a+b)*8+c denotes
+    // three ordered edits a,b,c; each edit is op*4+feature. Generate
+    // prefix predictions in the VM, never accept host predictions.
+    // Valid prior and nonempty <=255-byte input, arbitrary U32 label.
+    fn b39_third_live_filter()->Program{
+        let mut p=b39_factored_depth_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let ctx=||vec![b(22),u(44),u(12),b(70),b(71),u(72)];
+        let args=||vec![22,44,12,70,71,72];
+        let entry=&mut blocks[0];
+        entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(68);
+        entry.instructions.extend([i(76,Op::ConstU32(4)),i(77,Op::ConstU32(64)),i(70,Op::Slice(0,76,77)),
+            i(71,literal(&[0u8;64])),i(72,Op::ConstU32(0))]);
+        entry.terminator=Terminator::Branch{condition:48,if_true:"third_scan".into(),true_args:args(),if_false:"empty".into(),false_args:vec![]};
+        blocks.retain(|q|q.id!="compare");
+        blocks.iter_mut().find(|q|q.id=="empty").unwrap().instructions[0].op=literal(&[0u8;64]);
+        let mut calc=vec![i(10,Op::ConstU32(8)),i(11,Op::ConstU32(4)),i(13,Op::ConstU32(0)),
+            i(14,Op::ConstU32(1)),i(15,Op::ConstU32(u32::MAX)),i(16,Op::ConstU32(0x80000000)),
+            i(17,Op::Div(72,10)),i(18,Op::Mod(72,10))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;calc.push(i(id,op));id};
+        let mut acc=44;
+        for edit in [17,18]{
+            let kind=emit(Op::Div(edit,11));let feature=emit(Op::Mod(edit,11));
+            let v=emit(Op::ByteAt(22,feature));let add=emit(Op::Add(acc,v));let xor=emit(Op::Xor(acc,v));
+            let mask=emit(Op::Sub(13,kind));let inv=emit(Op::Xor(mask,15));
+            let a=emit(Op::And(add,inv));let x=emit(Op::And(xor,mask));acc=emit(Op::Add(a,x));
+        }
+        let mut flags=vec![];
+        for op in 0..2{for feature in 0..4{
+            let k=emit(Op::ConstU32(feature));let v=emit(Op::ByteAt(22,k));
+            let pred=emit(if op==0{Op::Add(acc,v)}else{Op::Xor(acc,v)});
+            let diff=emit(Op::Xor(pred,12));let minus=emit(Op::Sub(diff,14));flags.push(emit(Op::Div(minus,16)));
+        }}
+        let mut packed=flags[7];
+        for &flag in flags[..7].iter().rev(){let d=emit(Op::Add(packed,packed));packed=emit(Op::Add(d,flag));}
+        let live=emit(Op::And(packed,73));let updated=emit(Op::ReplaceByte(71,72,live));
+        let mut row_ctx=ctx();row_ctx.push(u(73));let mut row_args=args();row_args.push(73);
+        blocks.extend([
+            Block{id:"third_scan".into(),params:ctx(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:64,body:"third_member".into(),body_args:args(),
+                    done:"third_done".into(),done_args:vec![71]}},
+            Block{id:"third_member".into(),params:ctx(),instructions:vec![i(73,Op::ByteAt(70,72)),i(10,Op::ConstU32(0)),i(11,Op::EqU32(73,10))],
+                terminator:Terminator::Branch{condition:11,if_true:"third_next".into(),true_args:args(),if_false:"third_predict".into(),false_args:row_args}},
+            Block{id:"third_predict".into(),params:row_ctx,instructions:calc,
+                terminator:Terminator::Jump{target:"third_next".into(),args:vec![22,44,12,70,updated,72]}},
+            Block{id:"third_next".into(),params:ctx(),instructions:vec![i(10,Op::ConstU32(1)),i(11,Op::Add(72,10))],
+                terminator:Terminator::Jump{target:"third_scan".into(),args:vec![22,44,12,70,71,11]}},
+            Block{id:"third_done".into(),params:vec![b(71)],instructions:vec![],terminator:Terminator::Return{value:71}}
+        ]);
+        p.validate().expect("B39 third live incremental filter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_third_filter(){
+        let tool=b39_third_live_filter();let hash=tool.content_hash().unwrap();
+        let prior=b39_ordinal_rule(1);
+        let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+        let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+        let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+        let setup=fees;let mut live=vec![255u8;64];
+        // Begin with the actual falsifying observation, then check the
+        // other five bound labels and finally a discriminating fresh one.
+        for x in [vec![0,3],vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,5]]{
+            let last=u32::from(*x.last().unwrap());let output=b39_rule_value(prior,&x)+3*last;
+            let e=TransformExample{input:x.clone(),output};
+            let mut input=prior.to_vec();input.extend(&live);input.extend(serde_json::to_vec(&e).unwrap());
+            let before=live.iter().map(|v|v.count_ones()).sum::<u32>();
+            let features=[x.len() as u32,x.iter().fold(0u8,|a,&b|a^b) as u32,u32::from(x[0]),last];
+            let mut expected=live.clone();
+            for n in 0..512usize{
+                let pred=[n/64,(n/8)%8,n%8].iter().fold(b39_rule_value(prior,&x),|y,&k|{
+                    let v=features[k%4];if k<4{y+v}else{y^v}
+                });
+                if pred!=output{expected[n/8]&=!(1u8<<(n%8));}
+            }
+            let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+            let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"third filter x={x:?} before={before} fees={fees}");
+            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected.clone()));
+            let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;live=expected;
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);assert_eq!(t.a_credited,0);
+            println!("B39_THIRD_FILTER x={x:?} before={before} after={} setup_A={setup} call_A={cost} total_A={fees} tool_B={} replay=true",live.iter().map(|v|v.count_ones()).sum::<u32>(),tool.canonical_bytes().len());
+        }
+        let ordinals=(0..512usize).filter(|&n|live[n/8]&(1u8<<(n%8))!=0).collect::<Vec<_>>();
+        assert_eq!(ordinals,vec![3*64+3*8+3]);
+        assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+    }
