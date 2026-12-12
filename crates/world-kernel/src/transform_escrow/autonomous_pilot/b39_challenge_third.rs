@@ -940,3 +940,87 @@
             }
         }
     }
+
+
+    // B39f.6g: a row with one live final edit does not need eight
+    // inverse comparisons. The dense path remains exact and unchanged.
+    fn b39_singleton_third_wide_filter()->Program{
+        let mut p=b39_packed_third_wide_filter();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};
+        let q=blocks.iter_mut().find(|q|q.id=="third_predict").unwrap();
+        let start=q.instructions.iter().position(|x|matches!(x.op,Op::Xor(_,200))).unwrap();
+        let acc=match q.instructions[start].op{Op::Xor(a,200)=>a,_=>unreachable!()};
+        let mut dense=q.clone();dense.id="third_dense".into();
+        dense.instructions=q.instructions.split_off(start);
+        dense.params.extend([u(10),u(14),u(acc)]);
+        let args=dense.params.iter().map(|p|p.id).collect::<Vec<_>>();
+        let next=dense.terminator.clone();
+        q.instructions.extend([i(800,Op::Sub(73,14)),i(801,Op::And(73,800)),i(802,Op::ConstU32(0)),i(803,Op::EqU32(801,802))]);
+        q.terminator=Terminator::Branch{condition:803,if_true:"third_singleton".into(),true_args:args.clone(),if_false:"third_dense".into(),false_args:args};
+        let mut ins=vec![i(810,literal(&[1,2,4,8,16,32,64,128])),i(811,Op::ConstU32(0)),i(812,Op::ConstU32(1)),
+            i(813,Op::ConstU32(8)),i(814,Op::FindByteStrided(810,811,812,813,73)),i(815,Op::ConstU32(4)),
+            i(816,Op::Mod(814,815)),i(817,Op::Div(814,815)),i(818,Op::ByteAt(22,816)),
+            i(819,Op::Add(acc,818)),i(820,Op::Xor(acc,818)),i(821,Op::Sub(811,817)),
+            i(822,Op::ConstU32(u32::MAX)),i(823,Op::Xor(821,822)),i(824,Op::And(819,823)),
+            i(825,Op::And(820,821)),i(826,Op::Add(824,825)),
+            i(827,Op::Xor(826,12)),i(828,Op::Sub(827,812)),i(829,Op::ConstU32(0x80000000)),
+            i(830,Op::And(828,829)),i(831,Op::Div(830,829)),i(832,Op::Sub(811,831)),i(833,Op::And(832,73)),
+            i(834,Op::Mod(72,10))];
+        let mut single_next=next;
+        if let Terminator::Jump{args,..}=&mut single_next{
+            let updated=args[4];ins.push(i(updated,Op::ReplaceByte(71,834,833)));
+        }else{unreachable!()}
+        blocks.push(Block{id:"third_singleton".into(),params:dense.params.clone(),instructions:ins,terminator:single_next});
+        blocks.push(dense);
+        p.validate().expect("B39 singleton-aware exact third filter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_singleton_third_filter(){
+        let obs=[vec![0,3],vec![3,0],vec![0,0],vec![0],vec![1,0],vec![0,0,1,0]];
+        for ordinal in [1usize,10,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            let mut totals=vec![];
+            for (kind,tool) in [("packed",b39_packed_third_wide_filter()),("singleton",b39_singleton_third_wide_filter())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let setup=fees;let mut live=vec![255u8;64];let mut calls=0usize;let mut single_rows=0usize;
+                for (sample,x) in obs.iter().enumerate(){
+                    let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                    let pred=|y:u32,k:usize|if k<4{y+f[k]}else{y^f[k%4]};
+                    let y=b39_rule_value(prior,x);let target=y+3*f[3];
+                    let e=TransformExample{input:x.clone(),output:target};
+                    let mut expected=live.clone();
+                    for n in 0..512usize{
+                        if pred(pred(pred(y,n/64),(n/8)%8),n%8)!=target{expected[n/8]&=!(1u8<<(n%8));}
+                    }
+                    let mut actual=vec![0u8;64];
+                    let mut groups=[0usize;8];let first=(0..8usize).map(|k|pred(y,k)).collect::<Vec<_>>();
+                    for k in 0..8{groups[k]=first.iter().position(|&v|v==first[k]).unwrap()*8;}
+                    for row in (0..64usize).step_by(8){
+                        if live[row..row+8].iter().all(|&v|v==0){continue;}
+                        if sample==0&&groups[row/8]!=row{
+                            let rep=groups[row/8];let copied=actual[rep..rep+8].to_vec();actual[row..row+8].copy_from_slice(&copied);continue;
+                        }
+                        single_rows+=live[row..row+8].iter().filter(|v|v.count_ones()==1).count();
+                        let mut input=prior.to_vec();input.extend(&live[row..row+8]);input.push(row as u8);input.extend(serde_json::to_vec(&e).unwrap());
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"third singleton kind={kind} ordinal={ordinal} sample={sample} row={row}");
+                        let part=expected[row..row+8].to_vec();
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(part.clone()));
+                        actual[row..row+8].copy_from_slice(&part);fees+=t.gas_charged+t.vm_gas_charged;calls+=1;assert_eq!(t.a_credited,0);
+                    }
+                    assert_eq!(actual,expected);live=actual;
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_SINGLETON_THIRD ordinal={ordinal} kind={kind} calls={calls} singleton_rows={single_rows} setup_A={setup} execution_A={} total_A={fees} tool_B={} replay=true",fees-setup,tool.canonical_bytes().len());
+                totals.push(fees);
+            }
+            println!("B39_SINGLETON_THIRD_COMPARISON ordinal={ordinal} packed={} singleton={}",totals[0],totals[1]);
+        }
+    }
