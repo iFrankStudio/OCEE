@@ -86,3 +86,4 @@ include!("b39_depth_handoff.rs");
 include!("b39_active_challenge.rs");
 
 include!("b39_pair_disagreement.rs");
+include!("b39_third_publication.rs");
