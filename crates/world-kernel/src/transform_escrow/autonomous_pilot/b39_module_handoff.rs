@@ -294,3 +294,89 @@
             println!("B39_MODULE kind={kind} mode={mode} switched={switched} requests={requests} filters={filters} ext_filters={ext_filters} selections={selections} trials={trials} ext_trials={ext_trials} correct={execs} wrong=0 rejected={negative} setup_A={setup} response_A={response} switch_A={switch_fee} total_A={fees} replay=true");
         }}
     }
+
+
+    // B39f.5z: backward parameter liveness on the frozen learning graph.
+    // Instructions (including unused computations that may fault) are
+    // untouched. Only dead forwarded values and matching parameters go.
+    // All return values, branch conditions, scope IDs, call arguments,
+    // and incoming feedback slots remain roots of liveness.
+    fn b39_prune_learning_parameters(mut p:Program)->Program{
+        use std::collections::{BTreeMap,BTreeSet};
+        fn operands(op:&Op)->Vec<u32>{
+            match op{
+                Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}=>vec![],
+                Op::Len(a)|Op::Sha256(a)|Op::HexEncode(a)|Op::XorFold(a)|Op::PackByte(a)|
+                Op::PackU16Le(a)|Op::PackU16Be(a)|Op::TlvDecode(a)=>vec![*a],
+                Op::Add(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Mod(a,b)|Op::Div(a,b)|
+                Op::EqU32(a,b)|Op::EqBytes(a,b)|Op::ByteAt(a,b)|Op::Concat(a,b)|
+                Op::JsonFieldBytes(a,b)|Op::JsonFieldString(a,b)|Op::JsonFieldU32(a,b)|
+                Op::JsonFieldJson(a,b)|Op::JsonIndex(a,b)|Op::TlvEncode(a,b)|Op::TlvLookup(a,b)|
+                Op::TlvReorder(a,b)|Op::TlvMatchesOrder(a,b)=>vec![*a,*b],
+                Op::Slice(a,b,c)|Op::ReplaceByte(a,b,c)=>vec![*a,*b,*c],
+                Op::Concat4(a,b,c,d)|Op::ByteStuffEncode(a,b,c,d)|Op::ByteStuffDecode(a,b,c,d)=>vec![*a,*b,*c,*d],
+                Op::FindByteStrided(a,b,c,d,e)=>vec![*a,*b,*c,*d,*e],
+                // Graph editors can interpret register identities in their
+                // own input programs; do not apply this pass to them.
+                _=>panic!("unsupported operation in learning liveness pass")
+            }
+        }
+        fn edges(t:&Terminator)->Vec<(&str,&[u32],bool)>{
+            match t{
+                Terminator::Jump{target,args}=>vec![(target,args,false)],
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>vec![(if_true,true_args,false),(if_false,false_args,false)],
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+                Terminator::RepeatScoped{body,body_args,done,done_args,..}=>vec![(body,body_args,false),(done,done_args,false)],
+                Terminator::Yield{next,next_args,..}=>vec![(next,next_args,true)],
+                Terminator::Return{..}=>vec![]
+            }
+        }
+        p.validate().expect("original learning graph");
+        for f in &mut p.functions{
+            let params=f.blocks.iter().map(|q|(q.id.clone(),q.params.iter().map(|p|p.id).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>();
+            let mut live=f.blocks.iter().map(|q|{
+                let mut ids=BTreeSet::new();
+                for ins in &q.instructions{ids.extend(operands(&ins.op));}
+                match &q.terminator{
+                    Terminator::Return{value}=>{ids.insert(*value);},
+                    Terminator::Branch{condition,..}=>{ids.insert(*condition);},
+                    Terminator::RepeatScoped{scope,..}=>{ids.insert(*scope);},
+                    Terminator::Yield{args,..}=>ids.extend(args.iter().copied()),
+                    _=>{}
+                }
+                (q.id.clone(),ids)
+            }).collect::<BTreeMap<_,_>>();
+            let entry=&f.blocks[0].id;
+            live.get_mut(entry).unwrap().extend(params[entry].iter().copied());
+            for q in &f.blocks{for (target,args,feedback) in edges(&q.terminator){
+                assert_eq!(params[target].len(),args.len()+usize::from(feedback));
+                if feedback{live.get_mut(target).unwrap().insert(*params[target].last().unwrap());}
+            }}
+            loop{
+                let previous=live.clone();let mut changed=false;
+                for q in &f.blocks{for (target,args,_) in edges(&q.terminator){
+                    for (&arg,&param) in args.iter().zip(&params[target]){
+                        if previous[target].contains(&param){changed|=live.get_mut(&q.id).unwrap().insert(arg);}
+                    }
+                }}
+                if !changed{break;}
+            }
+            let keep=params.iter().map(|(name,ids)|(name.clone(),ids.iter().map(|id|live[name].contains(id)).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>();
+            let prune=|target:&str,args:&mut Vec<u32>|{
+                assert!(keep[target].len()==args.len()||keep[target].len()==args.len()+1);
+                *args=args.iter().enumerate().filter_map(|(n,&id)|keep[target][n].then_some(id)).collect();
+            };
+            for q in &mut f.blocks{
+                q.params.retain(|p|live[&q.id].contains(&p.id));
+                match &mut q.terminator{
+                    Terminator::Jump{target,args}=>prune(target,args),
+                    Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{prune(if_true,true_args);prune(if_false,false_args);},
+                    Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+                    Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{prune(body,body_args);prune(done,done_args);},
+                    Terminator::Yield{next,next_args,..}=>prune(next,next_args),
+                    Terminator::Return{..}=>{}
+                }
+            }
+        }
+        p.validate().expect("parameter-pruned learning graph");p
+    }
