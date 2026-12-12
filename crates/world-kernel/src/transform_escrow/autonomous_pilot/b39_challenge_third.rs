@@ -775,3 +775,112 @@
             println!("B39_SPARSE_JOINT_COMPARISON depth={depth} dense={} sparse={} packed={}",costs[0],costs[1],costs[2]);
         }
     }
+
+
+    // B39f.6d: evaluate four successive 8-byte prefix tasks in one
+    // isolated call. ABI: descriptor10 || start_offset1 || raw_prefix.
+    // start_offset is the length before the four new chunks. The
+    // full raw prefix is supplied; no caller-supplied XOR or prediction.
+    fn b39_prefix_batch_interpreter()->Program{
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let ctx=||vec![b(70),b(90),u(71),u(72),b(80)];
+        let args=||vec![70,90,71,72,80];
+        let mut calc=vec![i(10,Op::ConstU32(0)),i(11,Op::ConstU32(1)),i(12,Op::ConstU32(8)),
+            i(13,Op::Slice(70,71,12)),i(14,Op::XorFold(13)),i(73,Op::Xor(72,14)),
+            i(74,Op::Add(71,12)),i(15,Op::Sub(74,11)),i(16,Op::ByteAt(70,10)),i(17,Op::ByteAt(70,15)),
+            i(18,Op::PackByte(74)),i(19,Op::PackByte(73)),i(20,Op::PackByte(16)),i(21,Op::PackByte(17)),
+            i(22,Op::Concat4(18,19,20,21)),i(23,Op::ConstU32(u32::MAX))];
+        let mut next=100u32;
+        let mut emit=|op:Op|{let id=next;next+=1;calc.push(i(id,op));id};
+        let mut field=|offset:u32|->u32{let k=emit(Op::ConstU32(offset));emit(Op::ByteAt(90,k))};
+        let a=field(0);let c=field(1);let kind=field(2);let depth=field(3);
+        drop(field);
+        let a=emit(Op::ByteAt(22,a));let c=emit(Op::ByteAt(22,c));
+        let add=emit(Op::Add(a,c));let xor=emit(Op::Xor(a,c));
+        let mask=emit(Op::Sub(10,kind));let inv=emit(Op::Xor(mask,23));
+        let av=emit(Op::And(add,inv));let xv=emit(Op::And(xor,mask));
+        let base=emit(Op::Add(av,xv));
+        // Base depth is 0, 1 or 2; compute d*len without multiplication.
+        let low=emit(Op::And(depth,11));
+        let two_const=emit(Op::ConstU32(2));let high=emit(Op::Div(depth,two_const));
+        let m1=emit(Op::Sub(10,low));let m2=emit(Op::Sub(10,high));
+        let twice=emit(Op::Add(74,74));let d1=emit(Op::And(74,m1));let d2=emit(Op::And(twice,m2));
+        let d=emit(Op::Add(d1,d2));let mut y=emit(Op::Add(base,d));
+        for k in [4u32,6,8]{
+            let a=emit(Op::ConstU32(k));let b=emit(Op::ConstU32(k+1));
+            let kind=emit(Op::ByteAt(90,a));let f=emit(Op::ByteAt(90,b));let v=emit(Op::ByteAt(22,f));
+            let add=emit(Op::Add(y,v));let xor=emit(Op::Xor(y,v));
+            let mask=emit(Op::Sub(10,kind));let inv=emit(Op::Xor(mask,23));
+            let a=emit(Op::And(add,inv));let b=emit(Op::And(xor,mask));y=emit(Op::Add(a,b));
+        }
+        let packed=emit(Op::PackU16Le(y));let out=emit(Op::Concat(80,packed));
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+                Block{id:"entry".into(),params:vec![b(0)],instructions:vec![
+                    i(10,Op::ConstU32(0)),i(11,Op::ConstU32(10)),i(12,Op::ConstU32(11)),
+                    i(13,Op::Len(0)),i(14,Op::Sub(13,12)),i(90,Op::Slice(0,10,11)),
+                    i(71,Op::ByteAt(0,11)),i(70,Op::Slice(0,12,14)),
+                    i(15,Op::ConstU32(32)),i(16,Op::Add(71,15)),i(17,Op::EqU32(14,16))],
+                    terminator:Terminator::Branch{condition:17,if_true:"bound".into(),true_args:vec![70,90,71],if_false:"invalid".into(),false_args:vec![]}},
+                Block{id:"bound".into(),params:vec![b(70),b(90),u(71)],instructions:vec![
+                    i(10,Op::ConstU32(160)),i(11,Op::Sub(10,71)),i(12,Op::ConstU32(0x80000000)),
+                    i(13,Op::And(11,12)),i(14,Op::ConstU32(0)),i(15,Op::EqU32(13,14))],
+                    terminator:Terminator::Branch{condition:15,if_true:"init".into(),true_args:vec![70,90,71],if_false:"invalid".into(),false_args:vec![]}},
+                Block{id:"init".into(),params:vec![b(70),b(90),u(71)],instructions:vec![
+                    i(10,Op::ConstU32(0)),i(11,Op::Slice(70,10,71)),i(72,Op::XorFold(11)),i(80,literal(b""))],
+                    terminator:Terminator::Jump{target:"loop".into(),args:args()}},
+                Block{id:"loop".into(),params:ctx(),instructions:vec![],
+                    terminator:Terminator::RepeatBounded{limit:4,body:"eval".into(),body_args:args(),done:"done".into(),done_args:vec![80]}},
+                Block{id:"eval".into(),params:ctx(),instructions:calc,
+                    terminator:Terminator::Jump{target:"loop".into(),args:vec![70,90,74,73,out]}},
+                Block{id:"done".into(),params:vec![b(80)],instructions:vec![],terminator:Terminator::Return{value:80}},
+                Block{id:"invalid".into(),params:vec![],instructions:vec![i(10,literal(b""))],terminator:Terminator::Return{value:10}}
+            ]}]};
+        p.validate().expect("B39 four-prefix isolated interpreter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_prefix_batch(){
+        for (ordinal,edits,salt) in [(1usize,[0u8,3,0,3,0,3],17usize),(10,[1,1,0,3,1,0],29),(28,[0,0,1,2,0,1],41)]{
+            let prior=b39_ordinal_rule(ordinal);
+            let raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
+            let predict=|x:&[u8]|{
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                edits.chunks_exact(2).fold(b39_rule_value(prior,x),|a,e|if e[0]==0{a+f[e[1] as usize]}else{a^f[e[1] as usize]})
+            };
+            for batched in [false,true]{
+                let exact=b39_exact_third_interpreter();let eh=exact.content_hash().unwrap();
+                let batch=b39_prefix_batch_interpreter();let bh=batch.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                // Both arms still need the exact interpreter for independent
+                // verification; the new batch tool's install is extra.
+                for (hash,tool) in [(&eh,&exact),(&bh,&batch)]{
+                    if !batched&&hash==&bh{continue;}
+                    let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                }
+                let setup=fees;let mut outputs=0usize;let mut calls=0usize;
+                while outputs<24{
+                    let mut input=vec![];
+                    if !batched{input.push(10);}
+                    input.extend(prior);input.extend(edits);
+                    let expected=if batched{
+                        input.push((8*outputs) as u8);input.extend(&raw[..8*(outputs+4)]);
+                        let bytes=(1..=4).flat_map(|k|u16::try_from(predict(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                        Value::Bytes(bytes)
+                    }else{
+                        input.extend(&raw[..8*(outputs+1)]);Value::U32(predict(&raw[..8*(outputs+1)]))
+                    };
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:if batched{bh.clone()}else{eh.clone()},input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"prefix batch={batched} ordinal={ordinal} outputs={outputs}");
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),expected);
+                    fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);calls+=1;
+                    outputs+=if batched{4}else{1};
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_PREFIX_BATCH ordinal={ordinal} batched={batched} outputs={outputs} calls={calls} setup_A={setup} execution_A={} total_A={fees} batch_B={} replay=true",fees-setup,batch.canonical_bytes().len());
+            }
+        }
+    }
