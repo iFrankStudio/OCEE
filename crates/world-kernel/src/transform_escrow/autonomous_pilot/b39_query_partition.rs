@@ -619,3 +619,98 @@
             }
         }
     }
+
+
+    // B39f.6v: intersect three actual evidence masks and the canonical
+    // representative mask a row at a time. Avoid materializing a full
+    // seven-byte temporary, unrolled row code, and its concatenations.
+    // The histogram and exact live-candidate predictor are unchanged.
+    fn b39_streamed_live_partition_tool()->Program{
+        let mut p=b39_live_partition_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        assert!(init.instructions.iter().any(|i|i.id==60));
+        // IDs >=100 belong exclusively to the original unrolled
+        // canonical-mask intersection in this block.
+        init.instructions.retain(|i|i.id<100);
+        init.instructions.iter_mut().find(|i|i.id==60).unwrap().id=800;
+        if let Terminator::Jump{args,..}=&mut init.terminator{args[0]=0;}else{unreachable!()}
+        let carrying=blocks.iter().filter(|q|!matches!(q.id.as_str(),"entry"|"invalid"|"init"|"done"))
+            .map(|q|q.id.clone()).collect::<std::collections::BTreeSet<_>>();
+        let add=|target:&str,args:&mut Vec<u32>|{if carrying.contains(target){args.push(800);}};
+        for q in blocks.iter_mut(){
+            if carrying.contains(&q.id){q.params.push(b(800));}
+            match &mut q.terminator{
+                Terminator::Jump{target,args}=>add(target,args),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{add(if_true,true_args);add(if_false,false_args);},
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+                Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{add(body,body_args);add(done,done_args);},
+                Terminator::Return{..}=>{},
+                _=>unreachable!()
+            }
+        }
+        let q=blocks.iter_mut().find(|q|q.id=="live_row").unwrap();
+        q.instructions=vec![i(810,Op::ConstU32(7)),i(811,Op::Add(3,810)),i(812,Op::Add(811,810)),
+            i(813,Op::ByteAt(0,3)),i(814,Op::ByteAt(0,811)),i(815,Op::ByteAt(0,812)),
+            i(816,Op::ByteAt(800,3)),i(817,Op::And(813,814)),i(818,Op::And(815,816)),i(73,Op::And(817,818))];
+        // Remove the existing instruction-free forwarding block; the
+        // same ordered actual values go to the same scoped loop.
+        let advance=blocks.iter().find(|q|q.id=="advance").unwrap();
+        assert!(advance.instructions.is_empty());
+        let target=match &advance.terminator{
+            Terminator::Jump{target,args}=>{
+                assert_eq!(args,&advance.params.iter().map(|p|p.id).collect::<Vec<_>>());target.clone()
+            },_=>unreachable!()
+        };
+        assert_eq!(target,"live_bits");
+        let q=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        if let Terminator::Branch{if_true,if_false,..}=&mut q.terminator{
+            assert_eq!(if_true,"advance");assert_eq!(if_false,"advance");*if_true=target.clone();*if_false=target;
+        }else{unreachable!()}
+        blocks.retain(|q|q.id!="advance");
+        p.validate().expect("B39 streamed canonical live partition");
+        b39_compact_lifecycle_registers(b39_prune_learning_parameters(p))
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_streamed_live_partition(){
+        let reps=b39_canonical_ordinals();
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
+        let queries=[vec![0,0,0],vec![0,0,1,0],vec![1,0],vec![0,0,1,1],vec![3,0],vec![0,1],vec![255;192],vec![255;255]];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            for (kind,tool) in [("live",b39_compact_lifecycle_registers(b39_live_partition_tool())),("streamed",b39_streamed_live_partition_tool())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let setup=fees;let mut stage_costs=vec![];let mut dense_cost=0u64;
+                for count in [0usize,3,4,5]{
+                    let before=fees;let mut input_prefix=vec![255u8;21];
+                    for (k,x) in obs[..count].iter().enumerate(){
+                        let slot=k.min(2)*7;let target=b39_rule_value(prior,x);
+                        for j in 0..54usize{if b39_rule_value(b39_ordinal_rule(j),x)!=target{input_prefix[slot+j/8]&=!(1u8<<(j%8));}}
+                    }
+                    let live=reps.iter().copied().filter(|&j|obs[..count].iter().all(|x|b39_rule_value(b39_ordinal_rule(j),x)==b39_rule_value(prior,x))).collect::<Vec<_>>();
+                    // Dense control only uses short probes, avoiding a
+                    // change to the existing single-call gas ceiling.
+                    for x in if count==0{&queries[..2]}else{&queries[..]}{
+                        let mut bins=std::collections::BTreeMap::<u32,u32>::new();
+                        for &j in &live{*bins.entry(b39_rule_value(b39_ordinal_rule(j),x)).or_default()+=1;}
+                        let expected=bins.values().copied().max().unwrap_or(0);
+                        let mut input=input_prefix.clone();input.extend(x);
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"compact partition kind={kind} ordinal={ordinal} count={count}");
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                        fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);
+                    }
+                    if count==0{dense_cost=fees-before;}else{stage_costs.push((count,live.len(),fees-before));}
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_STREAMED_PARTITION ordinal={ordinal} kind={kind} setup_A={setup} dense_A={dense_cost} stages={stage_costs:?} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+            }
+        }
+    }
