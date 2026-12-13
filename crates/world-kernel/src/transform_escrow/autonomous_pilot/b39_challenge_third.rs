@@ -1797,3 +1797,108 @@
         }
     }
 
+
+    // B39f.7l: actual dependency-directed production, with a matched
+    // unconditional recomputation control. The second read is a snapshot.
+    fn b39_prefix_repair_root(tool:&str,descriptor:&[u8],reuse:bool)->Program{
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"invalid".into(),false_args:vec![]};
+        let y=|call,args,next:&str,next_args|Terminator::Yield{call,args,next:next.into(),next_args};
+        let status=||vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        let length=||vec![i(10,Op::Len(2)),i(11,Op::ConstU32(193)),i(12,Op::EqU32(10,11))];
+        let exec=|source,offset:u32,end:u32|vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(end)),i(12,Op::Slice(source,10,11)),
+            i(13,literal(descriptor)),i(14,Op::ConstU32(offset)),i(15,Op::PackByte(14)),i(16,Op::Concat(13,15)),
+            i(17,Op::Concat(16,12)),i(18,literal(tool.as_bytes()))];
+        let ok=||vec![i(10,literal(b"code")),i(11,Op::JsonFieldString(2,10)),i(12,literal(b"Ok")),i(13,Op::EqBytes(11,12))];
+        let decode=||vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),i(80,Op::JsonFieldBytes(11,12)),
+            i(14,Op::Len(80)),i(15,Op::ConstU32(24)),i(16,Op::EqU32(14,15))];
+        let decide=if reuse{
+            block("decide",vec![b(90),b(81),b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(96)),i(12,Op::Slice(90,10,11)),i(13,Op::Slice(2,10,11)),i(14,Op::EqBytes(12,13))],
+                Terminator::Branch{condition:14,if_true:"second_exec".into(),true_args:vec![2,81],if_false:"repair_exec".into(),false_args:vec![2]})
+        }else{
+            block("decide",vec![b(90),b(81),b(2)],vec![],Terminator::Jump{target:"repair_exec".into(),args:vec![2]})
+        };
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{name:"main".into(),args:vec![Type::Bytes],returns:Type::Bytes,blocks:vec![
+            block("entry",vec![b(0)],vec![i(10,literal(B39_RUNTIME_PRODUCTION_INPUT.as_bytes()))],y(WorldCall::ReadBinary,vec![10],"first_status",vec![])),
+            block("first_status",vec![b(2)],status(),guard(12,"first_length",vec![2])),
+            block("first_length",vec![b(2)],length(),guard(12,"first_exec",vec![2])),
+            block("first_exec",vec![b(2)],exec(2,0,96),y(WorldCall::Exec,vec![18,17],"first_ok",vec![2])),
+            block("first_ok",vec![b(90),b(2)],ok(),guard(13,"first_decode",vec![90,2])),
+            block("first_decode",vec![b(90),b(2)],decode(),guard(16,"reread",vec![90,80])),
+            block("reread",vec![b(90),b(81)],vec![i(10,literal(B39_RUNTIME_PRODUCTION_INPUT.as_bytes()))],y(WorldCall::ReadBinary,vec![10],"second_status",vec![90,81])),
+            block("second_status",vec![b(90),b(81),b(2)],status(),guard(12,"second_length",vec![90,81,2])),
+            block("second_length",vec![b(90),b(81),b(2)],length(),guard(12,"decide",vec![90,81,2])),
+            decide,
+            block("repair_exec",vec![b(2)],exec(2,0,96),y(WorldCall::Exec,vec![18,17],"repair_ok",vec![2])),
+            block("repair_ok",vec![b(90),b(2)],ok(),guard(13,"repair_decode",vec![90,2])),
+            block("repair_decode",vec![b(90),b(2)],decode(),guard(16,"second_exec",vec![90,80])),
+            block("second_exec",vec![b(90),b(81)],exec(90,96,192),y(WorldCall::Exec,vec![18,17],"second_ok",vec![81])),
+            block("second_ok",vec![b(81),b(2)],ok(),guard(13,"second_decode",vec![81,2])),
+            block("second_decode",vec![b(81),b(2)],decode(),guard(16,"done",vec![81,80])),
+            block("done",vec![b(81),b(80)],vec![i(10,Op::Concat(81,80))],Terminator::Return{value:10}),
+            block("invalid",vec![],vec![i(10,literal(b""))],Terminator::Return{value:10})
+        ]}]};
+        p.validate().expect("B39 dependency-directed prefix repair");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_dependency_directed_repair(){
+        let tool=b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
+        let th=tool.content_hash().unwrap();let prior=b39_ordinal_rule(1);
+        let mut descriptor=prior.to_vec();descriptor.extend([0u8,3,0,3,0,3]);
+        let original=(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+        let changed=(0..192usize).map(|k|((k*31+41+k/10)%256) as u8).collect::<Vec<_>>();
+        let mut suffix=original.clone();suffix[96..].copy_from_slice(&changed[96..]);
+        let mut interior=original.clone();interior.swap(1,2);
+        let predict=|x:&[u8]|b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+        for (kind,update) in [("stable",None),("version_only",Some(original.clone())),("suffix",Some(suffix)),("full",Some(changed)),("interior",Some(interior))]{
+            let final_raw=update.as_ref().unwrap_or(&original);
+            for reuse in [false,true]{
+                let root=b39_prefix_repair_root(&th,&descriptor,reuse);let rh=root.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                for (key,bytes) in [(format!("/self/versions/{th}"),tool.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                    (B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                }
+                let setup=fees;let mut cas=0u64;let mut reads=0usize;let mut calls=0usize;let mut offsets=vec![];
+                while w.state.step<32{
+                    let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);
+                    fees+=t.gas_charged+t.vm_gas_charged;
+                    match w.audit.last().unwrap().action.clone(){
+                        Some(Action::Read{key,..})=>{
+                            assert_eq!(key,B39_RUNTIME_PRODUCTION_INPUT);assert!(reads<2);
+                            assert_eq!(&t.payload,if reads==0{&original}else{final_raw});reads+=1;
+                        },
+                        Some(Action::Exec{program_hash,input,..})=>{
+                            assert_eq!(program_hash,th);
+                            let offset=usize::from(input[10]);assert!([0,96].contains(&offset));
+                            let raw=if calls==0{assert_eq!((reads,offset),(1,0));&original}else{assert_eq!(reads,2);final_raw};
+                            let mut expected_input=descriptor.clone();expected_input.push(offset as u8);expected_input.extend(&raw[..offset+96]);
+                            assert_eq!(input,expected_input);
+                            let expected=(1..=12).flat_map(|k|u16::try_from(predict(&raw[..offset+8*k])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                            assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected));
+                            offsets.push(offset);calls+=1;
+                            if calls==1{if let Some(raw)=&update{
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:raw.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);cas=r.gas_charged+r.vm_gas_charged;fees+=cas;
+                            }}
+                        },
+                        None=>{},_=>panic!("unexpected repair action")
+                    }
+                    if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+                }
+                assert_eq!(reads,2);
+                let saved=reuse&&original[..96]==final_raw[..96];
+                assert_eq!(offsets,if saved{vec![0,96]}else{vec![0,0,96]});
+                let expected=(1..=24).flat_map(|k|u16::try_from(predict(&final_raw[..8*k])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected)));
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_DEPENDENCY_REPAIR kind={kind} reuse={reuse} calls={calls} offsets={offsets:?} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} outputs=24 replay=true",fees-setup-cas);
+            }
+        }
+    }
+
