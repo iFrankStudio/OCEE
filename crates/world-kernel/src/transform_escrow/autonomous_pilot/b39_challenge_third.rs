@@ -517,11 +517,24 @@
         }
     }
 
+    #[test]
+    fn s29_b39_depth_handoff_native_runtime_suffix_revision(){
+        // A real revision touches only the suffix not yet produced.
+        // The first 12 prefix results remain valid for both versions.
+        for mode in [26usize,27]{
+            b39_challenge_third_lifecycle_revision_shape(mode..mode+1,129,17,30000,None,Some(41),true);
+        }
+    }
+
     fn b39_challenge_third_lifecycle(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>)->Vec<(String,String,String)>{
         b39_challenge_third_lifecycle_with_revision(modes,seed,salt,budget,expected,None)
     }
 
     fn b39_challenge_third_lifecycle_with_revision(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>,revision_salt:Option<usize>)->Vec<(String,String,String)>{
+        b39_challenge_third_lifecycle_revision_shape(modes,seed,salt,budget,expected,revision_salt,false)
+    }
+
+    fn b39_challenge_third_lifecycle_revision_shape(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>,revision_salt:Option<usize>,suffix_only:bool)->Vec<(String,String,String)>{
         let mut roots=Vec::new();
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let joint=b39_packed_joint_filter();let jh=joint.content_hash().unwrap();
@@ -773,7 +786,9 @@
             let mut lc=0usize;let mut tc=0usize;let mut gc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
             let runtime_raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
             let mut runtime_reads=0usize;
-            let revision_raw=revision_salt.map(|s|(0..192usize).map(|k|((k*31+s+k/10)%256) as u8).collect::<Vec<_>>());
+            let revision_raw=revision_salt.map(|s|(0..192usize).map(|k|{
+                if suffix_only&&k<96{runtime_raw[k]}else{((k*31+s+k/10)%256) as u8}
+            }).collect::<Vec<_>>());
             let mut runtime_revised=false;
             let mut revision_cost=0u64;
             let mut mismatch_original=0usize;let mut mismatch_revised=0usize;
@@ -783,8 +798,10 @@
                 differs_first=(1..=12).filter(|&k|truth(&raw[..8*k])!=truth(&runtime_raw[..8*k])).count();
                 differs_second=(13..=24).filter(|&k|truth(&raw[..8*k])!=truth(&runtime_raw[..8*k])).count();
                 if revision_salt==Some(salt){assert_eq!(raw,&runtime_raw);assert_eq!((differs_first,differs_second),(0,0));}
-                else{assert_ne!(raw,&runtime_raw);assert!(differs_first>0&&differs_second>0);}
-                println!("B39_REVISION_ORACLE mode={mode} differs_first={differs_first} differs_second={differs_second}");
+                else{assert_ne!(raw,&runtime_raw);assert!(differs_second>0);
+                    if suffix_only{assert_eq!(&raw[..96],&runtime_raw[..96]);assert_eq!(differs_first,0);}else{assert!(differs_first>0);}
+                }
+                println!("B39_REVISION_ORACLE mode={mode} suffix_only={suffix_only} differs_first={differs_first} differs_second={differs_second}");
                 println!("B39_RUNTIME_REVISION_CASE mode={mode} salt={salt} revision_salt={revision_salt:?}");
             }
             let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;let mut pair_calls=0usize;
@@ -941,7 +958,9 @@
                         assert!(published&&trials==7&&outputs+production_width<=24);
                         if mode==26{assert_eq!(runtime_reads,outputs/production_width+1);}else if mode==27{assert_eq!(runtime_reads,1);}
                         let batch_salt=if mode==26&&runtime_revised{revision_salt.unwrap()}else{salt};
-                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+batch_salt+k/10)%256) as u8).collect::<Vec<_>>();
+                        let raw=if mode==26&&runtime_revised{
+                            revision_raw.as_ref().unwrap()[..8*(outputs+production_width)].to_vec()
+                        }else{runtime_raw[..8*(outputs+production_width)].to_vec()};
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
                         let result=(1..=production_width).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
@@ -1028,7 +1047,7 @@
                 assert!(runtime_revised);
                 assert_eq!((mismatch_original,mismatch_revised),if mode==26{(differs_second,differs_first)}else{(0,differs_first+differs_second)});
                 println!("B39_RUNTIME_REVISION_COMPLETE mode={mode} snapshot_consistent={} latest_second_batch={} total_A={fees}",mismatch_original==0,mode==26||differs_second==0);
-                println!("B39_REVISION_OUTCOME mode={mode} version_only={} mismatch_original={mismatch_original} mismatch_revised={mismatch_revised} cas_A={revision_cost} total_A={fees}",revision_salt==Some(salt));
+                println!("B39_REVISION_OUTCOME mode={mode} suffix_only={suffix_only} version_only={} mismatch_original={mismatch_original} mismatch_revised={mismatch_revised} cas_A={revision_cost} total_A={fees}",revision_salt==Some(salt));
             }
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} groups={gc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
