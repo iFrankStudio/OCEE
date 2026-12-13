@@ -1870,6 +1870,54 @@
         p.validate().expect("B39 semantic dependency repair");p
     }
 
+    // B39f.7n: specialize the sufficient feature proof to the actual
+    // fixed descriptor. This is a host compiler pass, not VM discovery.
+    fn b39_descriptor_dependency_features(descriptor:&[u8])->[bool;4]{
+        assert_eq!(descriptor.len(),10);
+        assert!(descriptor[0]<4&&descriptor[1]<4&&descriptor[2]<2&&descriptor[3]<3);
+        let mut used=[false;4];used[0]=true; // fixed length, including depth term
+        for k in [0usize,1,5,7,9]{
+            let f=usize::from(descriptor[k]);assert!(f<4);used[f]=true;
+        }
+        for k in [4usize,6,8]{assert!(descriptor[k]<2);}
+        used
+    }
+
+    fn b39_specialized_prefix_repair_root(tool:&str,descriptor:&[u8])->Program{
+        let used=b39_descriptor_dependency_features(descriptor);
+        let mut p=b39_semantic_prefix_repair_root(tool,descriptor);
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        if !used[2]{
+            let q=blocks.iter_mut().find(|q|q.id=="semantic_first").unwrap();
+            q.instructions=vec![i(71,Op::ConstU32(1))];
+            q.terminator=Terminator::Jump{target:"semantic_loop".into(),args:vec![90,81,2,71]};
+        }
+        if !used[1]{
+            let q=blocks.iter_mut().find(|q|q.id=="semantic_xor").unwrap();
+            q.instructions.clear();
+            q.terminator=Terminator::Jump{target:"semantic_last".into(),args:vec![90,81,2,71]};
+        }
+        if !used[3]{
+            let q=blocks.iter_mut().find(|q|q.id=="semantic_last").unwrap();
+            q.instructions=vec![i(10,Op::ConstU32(8)),i(16,Op::Add(71,10))];
+            q.terminator=Terminator::Jump{target:"semantic_loop".into(),args:vec![90,81,2,16]};
+        }
+        if !used[1]&&!used[3]{
+            let q=blocks.iter_mut().find(|q|q.id=="semantic_loop").unwrap();
+            q.terminator=Terminator::Jump{target:"second_exec".into(),args:vec![2,81]};
+            blocks.retain(|q|q.id!="semantic_xor"&&q.id!="semantic_last");
+        }
+        p.validate().expect("B39 descriptor-specialized dependency proof");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_descriptor_specialized_repair(){
+        for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(10,[1,1,0,3,1,0]),(28,[0,0,1,2,0,1])]{
+            b39_measure_dependency_repair_matrix(vec![2,3],ordinal,edits,true);
+        }
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_dependency_directed_repair(){
         b39_measure_dependency_repair(false);
@@ -1881,20 +1929,31 @@
     }
 
     fn b39_measure_dependency_repair(semantic:bool){
+        b39_measure_dependency_repair_matrix(if semantic{vec![2]}else{vec![0,1]},1,[0u8,3,0,3,0,3],false);
+    }
+
+    fn b39_measure_dependency_repair_matrix(policies:Vec<u8>,ordinal:usize,edits:[u8;6],specialized:bool){
         let tool=b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
-        let th=tool.content_hash().unwrap();let prior=b39_ordinal_rule(1);
-        let mut descriptor=prior.to_vec();descriptor.extend([0u8,3,0,3,0,3]);
+        let th=tool.content_hash().unwrap();let prior=b39_ordinal_rule(ordinal);
+        let mut descriptor=prior.to_vec();descriptor.extend(edits);
+        let used=b39_descriptor_dependency_features(&descriptor);
         let original=(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
         let changed=(0..192usize).map(|k|((k*31+41+k/10)%256) as u8).collect::<Vec<_>>();
         let mut suffix=original.clone();suffix[96..].copy_from_slice(&changed[96..]);
         let mut interior=original.clone();interior.swap(1,2);
-        let predict=|x:&[u8]|b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
-        for (kind,update) in [("stable",None),("version_only",Some(original.clone())),("suffix",Some(suffix)),("full",Some(changed)),("interior",Some(interior))]{
+        let predict=|x:&[u8]|{
+            let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+            edits.chunks_exact(2).fold(b39_rule_value(prior,x),|a,e|if e[0]==0{a+f[e[1] as usize]}else{a^f[e[1] as usize]})
+        };
+        let mut boundary=original.clone();boundary[6]^=1;boundary[7]^=1; // XOR preserved, last differs
+        let mut first=original.clone();first.swap(0,1); // XOR and last preserved
+        let cases=if specialized{vec![("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]}
+            else{vec![("stable",None),("version_only",Some(original.clone())),("suffix",Some(suffix)),("full",Some(changed)),("interior",Some(interior))]};
+        for (kind,update) in cases{
             let final_raw=update.as_ref().unwrap_or(&original);
-            let policies=if semantic{vec![2u8]}else{vec![0u8,1]};
-            for policy in policies{
+            for &policy in &policies{
                 let reuse=policy!=0;
-                let root=if policy==2{b39_semantic_prefix_repair_root(&th,&descriptor)}else{b39_prefix_repair_root(&th,&descriptor,reuse)};
+                let root=if policy==3{b39_specialized_prefix_repair_root(&th,&descriptor)}else if policy==2{b39_semantic_prefix_repair_root(&th,&descriptor)}else{b39_prefix_repair_root(&th,&descriptor,reuse)};
                 let rh=root.content_hash().unwrap();
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
@@ -1933,13 +1992,17 @@
                 assert_eq!(reads,2);
                 let features=|x:&[u8]|[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
                 let equivalent=(1..=12).all(|n|features(&original[..8*n])==features(&final_raw[..8*n]));
-                let saved=reuse&&(original[..96]==final_raw[..96]||(policy==2&&equivalent));
+                let relevant_equivalent=(1..=12).all(|n|{
+                    let a=features(&original[..8*n]);let b=features(&final_raw[..8*n]);
+                    (0..4).all(|f|!used[f]||a[f]==b[f])
+                });
+                let saved=reuse&&(original[..96]==final_raw[..96]||(policy==2&&equivalent)||(policy==3&&relevant_equivalent));
                 assert_eq!(offsets,if saved{vec![0,96]}else{vec![0,0,96]});
                 let expected=(1..=24).flat_map(|k|u16::try_from(predict(&final_raw[..8*k])).unwrap().to_le_bytes()).collect::<Vec<_>>();
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected)));
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-                println!("B39_DEPENDENCY_REPAIR kind={kind} policy={policy} reuse={reuse} calls={calls} offsets={offsets:?} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} outputs=24 replay=true",fees-setup-cas);
+                println!("B39_DEPENDENCY_REPAIR ordinal={ordinal} used={used:?} kind={kind} policy={policy} reuse={reuse} calls={calls} offsets={offsets:?} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} outputs=24 replay=true",fees-setup-cas);
             }
         }
     }
