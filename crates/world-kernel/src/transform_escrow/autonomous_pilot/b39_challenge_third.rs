@@ -945,9 +945,13 @@
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
                         let result=(1..=production_width).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
-                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(result));
+                        let actual=match serde_json::from_slice::<Value>(&t.payload).unwrap(){
+                            Value::Bytes(bytes)=>bytes,
+                            other=>panic!("expected production bytes, got {other:?}")
+                        };
+                        assert_eq!(actual,result);
                         if let Some(revised)=&revision_raw{
-                            for (k,bytes) in result.chunks_exact(2).enumerate(){
+                            for (k,bytes) in actual.chunks_exact(2).enumerate(){
                                 let n=8*(outputs+k+1);let value=u32::from(u16::from_le_bytes([bytes[0],bytes[1]]));
                                 mismatch_original+=usize::from(value!=truth(&runtime_raw[..n]));
                                 mismatch_revised+=usize::from(value!=truth(&revised[..n]));
