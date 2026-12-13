@@ -393,6 +393,35 @@
         p.validate().expect("B39 width-specific production root");p
     }
 
+
+    // B39f.7d: production input is supplied after publication, not in
+    // the program. Read and validate the real binary object on each batch.
+    const B39_RUNTIME_PRODUCTION_INPUT:&str="/self/b39-runtime-production-input";
+    fn b39_runtime_production_root(mut p:Program)->Program{
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};
+        let q=blocks.iter_mut().find(|q|q.id=="produce_call").unwrap();
+        let mut exec=q.clone();exec.id="runtime_production_exec".into();
+        let mut feedback=q.params.clone();
+        feedback.push(Param{id:2,ty:Type::Bytes});
+        let args=q.params.iter().map(|p|p.id).collect::<Vec<_>>();
+        let mut feedback_args=args.clone();feedback_args.push(2);
+        q.instructions=vec![i(10,literal(B39_RUNTIME_PRODUCTION_INPUT.as_bytes()))];
+        q.terminator=Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:"runtime_production_status".into(),next_args:args};
+        exec.params=feedback.clone();
+        assert_eq!(exec.instructions[0].id,10);
+        assert!(matches!(&exec.instructions[0].op,Op::ConstBytes{..}));
+        exec.instructions.splice(0..1,[i(1000,Op::ConstU32(1)),i(1001,Op::ConstU32(192)),i(10,Op::Slice(2,1000,1001))]);
+        blocks.push(Block{id:"runtime_production_status".into(),params:feedback.clone(),
+            instructions:vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))],
+            terminator:Terminator::Branch{condition:12,if_true:"runtime_production_length".into(),true_args:feedback_args.clone(),if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(Block{id:"runtime_production_length".into(),params:feedback,
+            instructions:vec![i(10,Op::Len(2)),i(11,Op::ConstU32(193)),i(12,Op::EqU32(10,11))],
+            terminator:Terminator::Branch{condition:12,if_true:"runtime_production_exec".into(),true_args:feedback_args,if_false:"failed".into(),false_args:vec![]}});
+        blocks.push(exec);
+        p.validate().expect("B39 runtime input production root");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_challenge_third(){
         b39_challenge_third_lifecycle(0..26,129,17,30000,None);
@@ -409,7 +438,17 @@
         }
     }
 
-    fn b39_challenge_third_lifecycle(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>){
+    #[test]
+    fn s29_b39_depth_handoff_native_runtime_production_input(){
+        // The same learned/recovery program bytes must serve both
+        // separately supplied production sequences. Failure is recorded.
+        let a=b39_challenge_third_lifecycle(26..27,129,17,30000,None);
+        let b=b39_challenge_third_lifecycle(26..27,129,41,30000,None);
+        assert_eq!(a,b,"runtime data must not specialize installed roots");
+    }
+
+    fn b39_challenge_third_lifecycle(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>)->Vec<(String,String,String)>{
+        let mut roots=Vec::new();
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let joint=b39_packed_joint_filter();let jh=joint.content_hash().unwrap();
         let sparse=b39_sparse_prior_agreement_tool();let sph=sparse.content_hash().unwrap();
@@ -472,7 +511,7 @@
                 println!("B39_BLOCK_NAMES name={name} before_B={before} candidate_B={after} selected_B={}",before.min(after));
                 let selected=if after<before{q}else{p};
                 let selected=if mode>=24{b39_measure_local_scalar_cse(name,selected)}else{selected};
-                if mode==25{b39_measure_local_total_dce(name,selected)}else{selected}
+                if mode>=25{b39_measure_local_total_dce(name,selected)}else{selected}
             };
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
@@ -491,12 +530,14 @@
             let selector=if grouped{&grouped_selector}else{&row_selector};
             let selector_compact=if tool_alpha{shrink(selector)}else{selector.clone()};let selector_compact=compact_blocks("third_selector",selector_compact);let selector=&selector_compact;let dh=selector.content_hash().unwrap();
             let tool_alpha_recovery=if tool_alpha{
-                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_width_production_root_with_salt(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32,salt),&pair_hash));
+                let p=b39_width_production_root_with_salt(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32,if mode==26{17}else{salt});
+                let p=if mode==26{b39_runtime_production_root(p)}else{p};
+                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(p,&pair_hash));
                 let before=b39_compact_lifecycle_registers(q.clone());
                 let q=if root_live{b39_compact_lifecycle_registers(b39_prune_learning_parameters(q))}else{before.clone()};
                 if root_live{println!("B39_ROOT_LIVE recovery before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
                 let q=if mode>=24{b39_measure_local_scalar_cse("recovery_root",q)}else{q};
-                Some(if mode==25{b39_measure_local_total_dce("recovery_root",q)}else{q})
+                Some(if mode>=25{b39_measure_local_total_dce("recovery_root",q)}else{q})
             }else{None};
             let recovery=if let Some(q)=&tool_alpha_recovery{q}else if alpha{&alpha_recovery}else if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};
@@ -510,7 +551,7 @@
                 assert!(q.canonical_bytes().len()<size);q
             }else{challenge};
             let challenge=if mode>=24{b39_measure_local_scalar_cse("challenge_root",challenge)}else{challenge};
-            let challenge=if mode==25{b39_measure_local_total_dce("challenge_root",challenge)}else{challenge};let ch=challenge.content_hash().unwrap();
+            let challenge=if mode>=25{b39_measure_local_total_dce("challenge_root",challenge)}else{challenge};let ch=challenge.content_hash().unwrap();
             println!("B39_LIFECYCLE_GRAPH_SIZE mode={mode} challenge_B={} recovery_B={}",challenge.canonical_bytes().len(),recovery.canonical_bytes().len());
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
             let before=learning.canonical_bytes().len();
@@ -524,6 +565,8 @@
             println!("B39_LEARNING_LIVENESS mode={mode} before_B={before} after_B={after} params_before={params_before} params_after={params_after}");
             let learning=if alpha{let size=learning.canonical_bytes().len();let q=b39_compact_lifecycle_registers(learning);assert!(q.canonical_bytes().len()<size);println!("B39_ALPHA_LEARNING before_B={size} after_B={}",q.canonical_bytes().len());q}else{learning};
             let learning=compact_blocks("learning_root",learning);let lh=learning.content_hash().unwrap();
+            roots.push((lh.clone(),ch.clone(),rh.clone()));
+            if mode==26{println!("B39_RUNTIME_INPUT_ROOTS learning={lh} challenge={ch} recovery={rh}");}
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
             let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
@@ -654,6 +697,8 @@
             // once, including root VM overhead in tool-call ticks.
             let mut phase_cost=std::collections::BTreeMap::<&str,(u64,u64,u64)>::new();
             let mut lc=0usize;let mut tc=0usize;let mut gc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
+            let runtime_raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
+            let mut runtime_reads=0usize;
             let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;let mut pair_calls=0usize;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
@@ -686,6 +731,7 @@
                     Some(Action::Write{key,..}) if key==B39_EXPANDED_RULE=>"publish",
                     Some(Action::Write{key,..}) if key==B39_CHALLENGE||key==B39_EXPANSION_QUERY=>"query",
                     Some(Action::Write{key,..}) if key==B39_THIRD_BOUND_MASK||key==B39_THIRD_STAGED||key=="/self/b39-challenge-live"=>"record_write",
+                    Some(Action::Read{key,..}) if key==B39_RUNTIME_PRODUCTION_INPUT=>"production_input_read",
                     Some(Action::Read{key,..}) if key==B39_EXAMPLES=>"evidence_read",
                     Some(Action::Read{key,..}) if key==B39_OLD_CANDIDATE=>"prior_read",
                     Some(Action::Read{..})=>"record_read",
@@ -805,6 +851,7 @@
                     Some(Action::Read{key,..}) if key==B39_THIRD_STAGED=>assert_eq!(t.payload,staged),
                     Some(Action::Exec{program_hash,input,..}) if batched&&program_hash==batch_hash=>{
                         assert!(published&&trials==7&&outputs+production_width<=24);
+                        if mode==26{assert_eq!(runtime_reads,outputs/production_width+1);}
                         let raw=(0..8*(outputs+production_width)).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
@@ -825,7 +872,20 @@
                         else if !published{expected.extend(&obs[trials]);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&obs[trials])));trials+=1;}
                         else{assert!(!batched);let x=(0..8*(outputs+1)).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
                     },
-                    Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{assert!(positive&&trials==7&&!published);assert_eq!(bytes,target);published=true;},
+                    Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{
+                        assert!(positive&&trials==7&&!published);assert_eq!(bytes,target);published=true;
+                        if mode==26{
+                            assert!(!w.state.objects.contains_key(B39_RUNTIME_PRODUCTION_INPUT));
+                            let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:runtime_raw.clone(),expected_version:None};
+                            let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                            let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;
+                            println!("B39_RUNTIME_INPUT_SUPPLY salt={salt} bytes={} cost_A={cost}",runtime_raw.len());
+                        }
+                    },
+                    Some(Action::Read{key,..}) if key==B39_RUNTIME_PRODUCTION_INPUT=>{
+                        assert!(mode==26&&published&&trials==7&&runtime_reads==outputs/production_width);
+                        assert_eq!(t.payload,runtime_raw);runtime_reads+=1;
+                    },
                     Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{assert!(published);assert_eq!(t.payload,target);},
                     None=>{},_=>panic!("unexpected challenge-third action")
                 }
@@ -844,14 +904,16 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25|26=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
             println!("B39_CHALLENGE_THIRD_PHASE mode={mode} setup_A={setup} response_A={response_cost} autonomous_A={autonomous} phases={phase_cost:?}");
             if expected==Some(true){assert_eq!(fees,budget);}
+            if mode==26{assert_eq!(runtime_reads,2);}
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} groups={gc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
+        roots
     }
 
 
