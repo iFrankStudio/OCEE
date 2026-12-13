@@ -1068,3 +1068,108 @@
             println!("B39_SINGLETON_THIRD_COMPARISON ordinal={ordinal} packed={} singleton={}",totals[0],totals[1]);
         }
     }
+
+
+    // B39f.6o: hoist immutable descriptor fields and their operation
+    // masks out of the four-prefix loop. The values remain runtime
+    // derived from the actual descriptor, never from the winning rule.
+    fn b39_hoisted_prefix_batch_interpreter()->Program{
+        let mut p=b39_prefix_batch_interpreter();
+        let blocks=&mut p.functions[0].blocks;
+        let q=blocks.iter().find(|q|q.id=="eval").unwrap();
+        let mut invariant=std::collections::BTreeSet::from([90u32]);
+        let mut hoisted=vec![];
+        // Deliberately keep constants used by the feature extraction
+        // within the loop: only hoist descriptor-dependent operations
+        // and their independent literal operands from the rule suffix.
+        let mut available=std::collections::BTreeSet::from([90u32]);
+        for ins in &q.instructions{
+            let operands=match &ins.op{
+                Op::ConstU32(_)=>Some(vec![]),
+                Op::ByteAt(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Div(a,b)=>Some(vec![*a,*b]),
+                _=>None
+            };
+            if operands.as_ref().is_some_and(|args|args.iter().all(|id|available.contains(id))){
+                available.insert(ins.id);
+                if !matches!(ins.op,Op::ConstU32(_)) {invariant.insert(ins.id);}
+                hoisted.push(ins.clone());
+            }
+        }
+        // Only move nonconstant invariant definitions. Constants that
+        // are needed to compute them are copied into init, and remain
+        // in eval to avoid increasing live parameters unnecessarily.
+        let moved=hoisted.iter().filter(|ins|invariant.contains(&ins.id)).map(|ins|ins.id).collect::<Vec<_>>();
+        assert!(moved.len()>=10);
+        let mut needed=std::collections::BTreeSet::new();
+        for ins in &hoisted{
+            if invariant.contains(&ins.id){
+                match ins.op{
+                    Op::ByteAt(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Div(a,b)=>{needed.insert(a);needed.insert(b);},
+                    _=>unreachable!()
+                }
+            }
+        }
+        hoisted.retain(|ins|invariant.contains(&ins.id)||needed.contains(&ins.id));
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        // Init has its own register namespace. Shift all new temporary
+        // IDs and use descriptor parameter 90 directly.
+        let i=|id,op|Instruction{id,op};
+        let remap=|id:u32|if id==90{90}else{id+1000};
+        for ins in hoisted{
+            let op=match ins.op{
+                Op::ConstU32(v)=>Op::ConstU32(v),
+                Op::ByteAt(a,b)=>Op::ByteAt(remap(a),remap(b)),
+                Op::Sub(a,b)=>Op::Sub(remap(a),remap(b)),
+                Op::Xor(a,b)=>Op::Xor(remap(a),remap(b)),
+                Op::And(a,b)=>Op::And(remap(a),remap(b)),
+                Op::Div(a,b)=>Op::Div(remap(a),remap(b)),
+                _=>unreachable!()
+            };
+            init.instructions.push(i(remap(ins.id),op));
+        }
+        if let Terminator::Jump{args,..}=&mut init.terminator{args.extend(moved.iter().map(|id|remap(*id)));}else{unreachable!()}
+        for name in ["loop","eval"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();
+            q.params.extend(moved.iter().map(|&id|Param{id,ty:Type::U32}));
+            if name=="eval"{q.instructions.retain(|ins|!invariant.contains(&ins.id)||ins.id==90);}
+            match &mut q.terminator{
+                Terminator::RepeatBounded{body_args,..}=>body_args.extend(&moved),
+                Terminator::Jump{args,..}=>args.extend(&moved),
+                _=>unreachable!()
+            }
+        }
+        p.validate().expect("B39 descriptor-hoisted prefix batch");
+        let p=b39_prune_learning_parameters(p);
+        b39_compact_lifecycle_registers(p)
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_hoisted_prefix_batch(){
+        for (ordinal,edits,salt) in [(1usize,[0u8,3,0,3,0,3],17usize),(10,[1,1,0,3,1,0],29),(28,[0,0,1,2,0,1],41)]{
+            let prior=b39_ordinal_rule(ordinal);
+            let raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
+            let predict=|x:&[u8]|{
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                edits.chunks_exact(2).fold(b39_rule_value(prior,x),|a,e|if e[0]==0{a+f[e[1] as usize]}else{a^f[e[1] as usize]})
+            };
+            for (kind,tool) in [("baseline",b39_compact_lifecycle_registers(b39_prefix_batch_interpreter())),("hoisted",b39_hoisted_prefix_batch_interpreter())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let setup=fees;let mut outputs=0usize;
+                while outputs<24{
+                    let mut input=prior.to_vec();input.extend(edits);input.push((8*outputs) as u8);input.extend(&raw[..8*(outputs+4)]);
+                    let expected=(1..=4).flat_map(|k|u16::try_from(predict(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected));
+                    fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);outputs+=4;
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_HOISTED_PREFIX ordinal={ordinal} kind={kind} outputs={outputs} setup_A={setup} exec_A={} total_A={fees} tool_B={} replay=true",fees-setup,tool.canonical_bytes().len());
+            }
+        }
+    }
