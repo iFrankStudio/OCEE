@@ -243,15 +243,21 @@
 
     // B39f.6e: compare end-to-end production overhead before rejecting
     // the batch algorithm on isolated tool costs alone.
-    fn b39_batch_production_root(mut p:Program,batch:&str)->Program{
+    fn b39_batch_production_root(p:Program,batch:&str)->Program{
+        b39_width_production_root(p,batch,4)
+    }
+
+    // B39f.6y: use the same raw-prefix ABI, with the independently accepted width.
+    fn b39_width_production_root(mut p:Program,batch:&str,width:u32)->Program{
+        assert!([4,8,12].contains(&width));
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
         let q=blocks.iter_mut().find(|q|q.id=="produce_loop").unwrap();
-        if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=6;}else{unreachable!()}
+        if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=(24/width) as _;}else{unreachable!()}
         let q=blocks.iter_mut().find(|q|q.id=="produce_call").unwrap();
         q.instructions=vec![
             i(10,literal(&(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>())),
-            i(11,Op::ConstU32(4)),i(12,Op::Add(71,11)),
+            i(11,Op::ConstU32(width)),i(12,Op::Add(71,11)),
             i(13,Op::Add(12,12)),i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),
             i(16,Op::Add(71,71)),i(17,Op::Add(16,16)),i(18,Op::Add(17,17)),
             i(19,Op::PackByte(18)),i(20,Op::ConstU32(0)),i(21,Op::Slice(10,20,15)),
@@ -263,9 +269,9 @@
         }else{unreachable!()}
         blocks.push(Block{id:"batch_output".into(),params:vec![Param{id:90,ty:Type::Bytes},Param{id:71,ty:Type::U32},Param{id:2,ty:Type::Bytes}],
             instructions:vec![i(10,literal(b"payload")),i(11,Op::JsonFieldBytes(2,10)),i(12,literal(b"Bytes")),
-                i(13,Op::JsonFieldBytes(11,12)),i(14,Op::Len(13)),i(15,Op::ConstU32(8)),i(16,Op::EqU32(14,15))],
+                i(13,Op::JsonFieldBytes(11,12)),i(14,Op::Len(13)),i(15,Op::ConstU32(2*width)),i(16,Op::EqU32(14,15))],
             terminator:Terminator::Branch{condition:16,if_true:"produce_loop".into(),true_args:vec![90,71],if_false:"failed".into(),false_args:vec![]}});
-        p.validate().expect("B39 four-prefix production root");p
+        p.validate().expect("B39 width-specific production root");p
     }
 
     #[test]
@@ -318,8 +324,9 @@
         // B39f.6q: extend the accepted conservative liveness pass to the other two roots.
         // B39f.6t: isolate the accepted inverse-depth initial learning filter.
         // B39f.6w: isolate the accepted streamed canonical partition tool.
-        for mode in 0..22usize{
-            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode==21;
+        // B39f.6y: mode22 changes only the accepted production width on mode21.
+        for mode in 0..23usize{
+            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode==22{12usize}else{4usize};
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
             let fused_compact=if tool_alpha{shrink(fused)}else{fused.clone()};let fused=&fused_compact;let fused_hash=fused.content_hash().unwrap();
@@ -328,7 +335,7 @@
             let score_compact=if tool_alpha{shrink(&score)}else{score.clone()};let score=&score_compact;let sh=score.content_hash().unwrap();
             let verify_compact=if tool_alpha{shrink(&verify)}else{verify.clone()};let verify=&verify_compact;let vh=verify.content_hash().unwrap();
             let group_compact=if tool_alpha{shrink(&group)}else{group.clone()};let group=&group_compact;let gh=group.content_hash().unwrap();
-            let batch_compact=if hoisted_batch{b39_hoisted_prefix_batch_interpreter()}else if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
+            let batch_compact=if mode==22{b39_wider_hoisted_prefix_batch(production_width as u32)}else if hoisted_batch{b39_hoisted_prefix_batch_interpreter()}else if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
             let pair_compact=if tool_alpha{shrink(&pair_tool)}else{pair_tool.clone()};let pair_tool=&pair_compact;let pair_hash=pair_tool.content_hash().unwrap();
             let partition_compact=if streamed_partition{b39_streamed_live_partition_tool()}else if tool_alpha{shrink(&partition)}else{partition.clone()};let partition=&partition_compact;let lph=partition.content_hash().unwrap();
             let batched=mode>=12;
@@ -337,7 +344,7 @@
             let selector=if grouped{&grouped_selector}else{&row_selector};
             let selector_compact=if tool_alpha{shrink(selector)}else{selector.clone()};let selector=&selector_compact;let dh=selector.content_hash().unwrap();
             let tool_alpha_recovery=if tool_alpha{
-                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_batch_production_root(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash),&pair_hash));
+                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_width_production_root(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32),&pair_hash));
                 let before=b39_compact_lifecycle_registers(q.clone());
                 let q=if root_live{b39_compact_lifecycle_registers(b39_prune_learning_parameters(q))}else{before.clone()};
                 if root_live{println!("B39_ROOT_LIVE recovery before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
@@ -647,13 +654,13 @@
                     Some(Action::Write{key,bytes,..}) if key==B39_THIRD_STAGED=>{assert!(positive&&evals==2);assert_eq!(bytes,staged);stage_saved=true;},
                     Some(Action::Read{key,..}) if key==B39_THIRD_STAGED=>assert_eq!(t.payload,staged),
                     Some(Action::Exec{program_hash,input,..}) if batched&&program_hash==batch_hash=>{
-                        assert!(published&&trials==7&&outputs+4<=24);
-                        let raw=(0..8*(outputs+4)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        assert!(published&&trials==7&&outputs+production_width<=24);
+                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
-                        let result=(1..=4).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                        let result=(1..=production_width).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(result));
-                        outputs+=4;
+                        outputs+=production_width;
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
                         let mut expected=vec![10];expected.extend(&target);
@@ -686,7 +693,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
