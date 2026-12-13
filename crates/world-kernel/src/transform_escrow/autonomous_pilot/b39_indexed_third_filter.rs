@@ -322,3 +322,141 @@
         ]);
         p.validate().expect("B39 active paired first observation");p
     }
+
+
+    // B39f.6r: a single third-depth tool handles both dense first-group
+    // pairs and sparse later intersections, without rebuilding two
+    // separately installed implementations. ABI:
+    // 0 || prior4 || group1 || group2 || JSON -> 8/16B complete masks
+    // 1 || prior4 || live8 || row_offset || JSON -> 8B intersection
+    // Normalize both inputs to prior4 || groups2 || live8 || JSON.
+    fn b39_fused_third_group_filter()->Program{
+        let mut p=b39_two_group_third_index();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let entry=&mut blocks[0];
+        entry.id="normalized".into();
+        entry.instructions.iter_mut().find(|i|i.id==5).unwrap().op=Op::ConstU32(14);
+        entry.instructions.extend([i(750,Op::ConstU32(6)),i(751,Op::ConstU32(8)),i(752,Op::Slice(0,750,751))]);
+        if let Terminator::Branch{true_args,..}=&mut entry.terminator{true_args.push(752);}else{unreachable!()}
+        let q=blocks.iter_mut().find(|q|q.id=="compare").unwrap();
+        q.params.push(b(752));
+        if let Terminator::Jump{args,..}=&mut q.terminator{args.push(752);}else{unreachable!()}
+        for name in ["group_loop","group_check","group_eval"]{
+            let q=blocks.iter_mut().find(|q|q.id==name).unwrap();q.params.push(b(752));
+            match &mut q.terminator{
+                Terminator::RepeatBounded{body_args,..}=>body_args.push(752),
+                Terminator::Branch{true_args,..}=>true_args.push(752),
+                Terminator::Jump{args,..}=>args.push(752),
+                _=>unreachable!()
+            }
+        }
+        // The indexed core emits all eight exact row masks. Intersect
+        // each with the supplied live byte before packing the result.
+        // Dense calls use all-ones masks for both groups.
+        let q=blocks.iter_mut().find(|q|q.id=="group_eval").unwrap();
+        let mut at=0usize;let mut row=0u32;let mut rewritten=vec![];
+        for ins in &q.instructions{
+            if let Op::PackByte(value)=ins.op{
+                let k=2000+row*3;rewritten.extend([i(k,Op::ConstU32(row)),i(k+1,Op::ByteAt(752,k)),i(k+2,Op::And(value,k+1))]);
+                rewritten.push(i(ins.id,Op::PackByte(k+2)));row+=1;
+            }else{rewritten.push(ins.clone());}
+            at+=1;
+        }
+        assert_eq!(row,8);assert_eq!(at,q.instructions.len());q.instructions=rewritten;
+        // Preserve empty-label behavior: sparse calls require 8 zeros,
+        // dense calls use the existing empty rejection marker.
+        let q=blocks.iter_mut().find(|q|q.id=="normalized").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut q.terminator{
+            *if_false="normalized_empty".into();*false_args=vec![702];
+        }else{unreachable!()}
+        blocks.insert(0,Block{id:"entry".into(),params:vec![b(0)],instructions:vec![
+            i(10,Op::ConstU32(0)),i(11,Op::ByteAt(0,10)),i(12,Op::EqU32(11,10))],
+            terminator:Terminator::Branch{condition:12,if_true:"dense_input".into(),true_args:vec![0],if_false:"mode_check".into(),false_args:vec![0,11]}});
+        blocks.extend([
+            Block{id:"dense_input".into(),params:vec![b(0)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::ConstU32(6)),i(12,Op::Slice(0,10,11)),i(13,Op::ConstU32(7)),
+                i(14,Op::Len(0)),i(15,Op::Sub(14,13)),i(16,Op::Slice(0,13,15)),i(17,literal(&[255u8;8])),
+                i(18,Op::Concat(12,17)),i(19,Op::Concat(18,16))],
+                terminator:Terminator::Jump{target:"normalized".into(),args:vec![19]}},
+            Block{id:"mode_check".into(),params:vec![b(0),u(11)],instructions:vec![i(10,Op::ConstU32(1)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"sparse_input".into(),true_args:vec![0],if_false:"empty".into(),false_args:vec![]}},
+            Block{id:"sparse_input".into(),params:vec![b(0)],instructions:vec![
+                i(10,Op::ConstU32(1)),i(11,Op::ConstU32(4)),i(12,Op::Slice(0,10,11)),
+                i(13,Op::ConstU32(5)),i(14,Op::ConstU32(8)),i(15,Op::Slice(0,13,14)),
+                i(16,Op::ConstU32(13)),i(17,Op::ByteAt(0,16)),i(18,Op::Div(17,14)),i(19,Op::PackByte(18)),
+                i(20,literal(&[255u8])),i(21,Op::Concat(19,20)),i(22,Op::ConstU32(14)),i(23,Op::Len(0)),
+                i(24,Op::Sub(23,22)),i(25,Op::Slice(0,22,24)),i(26,Op::Concat4(12,21,15,25))],
+                terminator:Terminator::Jump{target:"normalized".into(),args:vec![26]}},
+            Block{id:"normalized_empty".into(),params:vec![b(702)],instructions:vec![i(10,literal(&[0u8;8]))],
+                terminator:Terminator::Return{value:10}}
+        ]);
+        p.validate().expect("B39 fused dense/sparse third-depth index");
+        b39_compact_lifecycle_registers(b39_prune_learning_parameters(p))
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_fused_third_group_filter(){
+        let observations=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0],vec![0,3]];
+        for ordinal in [1usize,10,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            for fused in [false,true]{
+                let dense=b39_compact_lifecycle_registers(b39_two_group_third_index());
+                let sparse=b39_compact_lifecycle_registers(b39_packed_third_wide_filter());
+                let shared=b39_fused_third_group_filter();
+                let dh=dense.content_hash().unwrap();let sh=sparse.content_hash().unwrap();let fh=shared.content_hash().unwrap();
+                let installs=if fused{vec![(&fh,&shared)]}else{vec![(&dh,&dense),(&sh,&sparse)]};
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                for (hash,program) in installs{
+                    let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:program.canonical_bytes(),expected_version:None};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                }
+                let setup=fees;let mut live=vec![255u8;64];let mut calls=0usize;
+                let predict=|x:&[u8],n:usize|{
+                    let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                    [n/64,(n/8)%8,n%8].into_iter().fold(b39_rule_value(prior,x),|a,k|if k<4{a+f[k]}else{a^f[k%4]})
+                };
+                let x=&observations[5];let target=b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+                let e=serde_json::to_vec(&TransformExample{input:x.clone(),output:target}).unwrap();
+                let mut expected=vec![0u8;64];
+                for n in 0..512usize{if predict(x,n)==target{expected[n/8]|=1<<(n%8);}}
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                let y=b39_rule_value(prior,x);
+                let first=(0..8usize).map(|k|if k<4{y+f[k]}else{y^f[k%4]}).collect::<Vec<_>>();
+                let groups=(0..8usize).map(|k|first.iter().position(|&v|v==first[k]).unwrap()).collect::<Vec<_>>();
+                let reps=(0..8usize).filter(|&k|groups[k]==k).collect::<Vec<_>>();
+                for pair in reps.chunks(2){
+                    let mut input=if fused{vec![0]}else{vec![]};input.extend(prior);input.push(pair[0] as u8);input.push(pair.get(1).copied().unwrap_or(255) as u8);input.extend(&e);
+                    let mask=pair.iter().flat_map(|&k|expected[8*k..8*k+8].iter().copied()).collect::<Vec<_>>();
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:if fused{fh.clone()}else{dh.clone()},input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));
+                    for (j,&k) in pair.iter().enumerate(){live[8*k..8*k+8].copy_from_slice(&mask[8*j..8*j+8]);}
+                    fees+=t.gas_charged+t.vm_gas_charged;calls+=1;assert_eq!(t.a_credited,0);
+                }
+                for k in 0..8usize{let mask=live[8*groups[k]..8*groups[k]+8].to_vec();live[8*k..8*k+8].copy_from_slice(&mask);}
+                assert_eq!(live,expected);
+                for row in (0..64usize).step_by(8){
+                    for k in [4usize,0,1,2,3]{
+                        if live[row..row+8].iter().all(|&v|v==0){break;}
+                        let x=&observations[k];let target=b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap());
+                        let mut mask=live[row..row+8].to_vec();
+                        for n in 8*row..8*(row+8){if predict(x,n)!=target{mask[n/8-row]&=!(1<<(n%8));}}
+                        let mut input=if fused{vec![1]}else{vec![]};input.extend(prior);input.extend(&live[row..row+8]);input.push(row as u8);
+                        input.extend(serde_json::to_vec(&TransformExample{input:x.clone(),output:target}).unwrap());
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:if fused{fh.clone()}else{sh.clone()},input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(mask.clone()));
+                        live[row..row+8].copy_from_slice(&mask);fees+=t.gas_charged+t.vm_gas_charged;calls+=1;assert_eq!(t.a_credited,0);
+                    }
+                }
+                for n in 0..512usize{
+                    assert_eq!(live[n/8]&(1<<(n%8))!=0,observations.iter().all(|x|predict(x,n)==b39_rule_value(prior,x)+3*u32::from(*x.last().unwrap())));
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_FUSED_THIRD_GROUP ordinal={ordinal} fused={fused} calls={calls} setup_A={setup} execution_A={} total_A={fees} tool_B={} replay=true",fees-setup,if fused{shared.canonical_bytes().len()}else{dense.canonical_bytes().len()+sparse.canonical_bytes().len()});
+            }
+        }
+    }
