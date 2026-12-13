@@ -96,3 +96,5 @@ include!("b39_challenge_third.rs");
 include!("b39_shared_joint_score.rs");
 
 include!("b39_indexed_third_filter.rs");
+
+include!("b39_runtime_dependency.rs");
