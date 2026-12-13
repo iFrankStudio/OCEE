@@ -1636,18 +1636,72 @@
         p.validate().expect("B39 prefix dependency probe");p
     }
 
+    // B39f.7k: sufficient feature equivalence for the first twelve
+    // prefix tasks. Equal per-chunk XORs imply equal cumulative XORs.
+    // Same first byte, each boundary byte and length complete the proof.
+    fn b39_runtime_semantic_dependency_probe()->Program{
+        let mut p=b39_runtime_prefix_dependency_probe();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
+        let q=blocks.iter_mut().find(|q|q.id=="prefix").unwrap();
+        if let Terminator::Branch{if_false,false_args,..}=&mut q.terminator{
+            *if_false="feature_first".into();*false_args=vec![90,2];
+        }else{unreachable!()}
+        let ctx=||vec![b(90),b(2),u(71)];
+        let args=||vec![90,2,71];
+        blocks.extend([
+            Block{id:"feature_first".into(),params:vec![b(90),b(2)],
+                instructions:vec![i(71,Op::ConstU32(1)),i(10,Op::ByteAt(90,71)),i(11,Op::ByteAt(2,71)),i(12,Op::EqU32(10,11))],
+                terminator:Terminator::Branch{condition:12,if_true:"feature_loop".into(),true_args:args(),if_false:"changed".into(),false_args:vec![]}},
+            Block{id:"feature_loop".into(),params:ctx(),instructions:vec![],
+                terminator:Terminator::RepeatBounded{limit:12,body:"feature_xor".into(),body_args:args(),done:"equivalent".into(),done_args:vec![]}},
+            Block{id:"feature_xor".into(),params:ctx(),
+                instructions:vec![i(10,Op::ConstU32(8)),i(11,Op::Slice(90,71,10)),i(12,Op::Slice(2,71,10)),i(13,Op::XorFold(11)),i(14,Op::XorFold(12)),i(15,Op::EqU32(13,14))],
+                terminator:Terminator::Branch{condition:15,if_true:"feature_last".into(),true_args:args(),if_false:"changed".into(),false_args:vec![]}},
+            Block{id:"feature_last".into(),params:ctx(),
+                instructions:vec![i(10,Op::ConstU32(7)),i(11,Op::Add(71,10)),i(12,Op::ByteAt(90,11)),i(13,Op::ByteAt(2,11)),i(14,Op::EqU32(12,13)),i(15,Op::ConstU32(1)),i(16,Op::Add(11,15))],
+                terminator:Terminator::Branch{condition:14,if_true:"feature_loop".into(),true_args:vec![90,2,16],if_false:"changed".into(),false_args:vec![]}},
+            Block{id:"equivalent".into(),params:vec![],instructions:vec![i(1,Op::ConstU32(3))],terminator:Terminator::Return{value:1}}
+        ]);
+        p.validate().expect("B39 semantic dependency probe");p
+    }
+
     #[test]
     fn s29_b39_depth_handoff_native_prefix_dependency_probe(){
-        let p=b39_runtime_prefix_dependency_probe();let hash=p.content_hash().unwrap();
+        b39_measure_prefix_dependency(b39_runtime_prefix_dependency_probe(),false);
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_semantic_dependency_probe(){
+        b39_measure_prefix_dependency(b39_runtime_semantic_dependency_probe(),true);
+    }
+
+    fn b39_measure_prefix_dependency(p:Program,semantic:bool){
+        let hash=p.content_hash().unwrap();
         let original=(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
         let changed=(0..192usize).map(|k|((k*31+41+k/10)%256) as u8).collect::<Vec<_>>();
         let mut suffix=original.clone();suffix[96..].copy_from_slice(&changed[96..]);
         let mut prefix=original.clone();prefix[..96].copy_from_slice(&changed[..96]);
-        for (kind,update,want) in [
+        let mut cases=vec![
             ("stable",None,0u32),("version_only",Some(original.clone()),0),
             ("suffix",Some(suffix),1),("prefix",Some(prefix),2),("full",Some(changed),2),
             ("invalid_length",Some(vec![0u8;191]),u32::MAX)
-        ]{
+        ];
+        if semantic{
+            let mut interior=original.clone();interior.swap(1,2);
+            let mut cross=original.clone();cross.swap(1,9);
+            let mut first=original.clone();first.swap(0,1);
+            let mut last=original.clone();last.swap(6,7);
+            for raw in [&interior,&cross,&first,&last]{assert_ne!(&raw[..96],&original[..96]);}
+            let features=|x:&[u8]|[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+            assert!((1..=12).all(|n|features(&interior[..8*n])==features(&original[..8*n])));
+            for raw in [&cross,&first,&last]{
+                assert!((1..=12).any(|n|features(&raw[..8*n])!=features(&original[..8*n])));
+            }
+            cases.extend([("interior_permutation",Some(interior),3),("cross_chunk_permutation",Some(cross),2),
+                ("first_byte_permutation",Some(first),2),("last_byte_permutation",Some(last),2)]);
+        }
+        for (kind,update,want) in cases{
             let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
             for (key,bytes) in [(format!("/self/versions/{hash}"),p.canonical_bytes()),
@@ -1681,7 +1735,7 @@
             assert_eq!(reads,2);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(want)));
             assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
-            println!("B39_PREFIX_DEPENDENCY kind={kind} class={want} reads={reads} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} root_B={} hash={hash} replay=true",fees-setup-cas,p.canonical_bytes().len());
+            println!("B39_PREFIX_DEPENDENCY semantic={semantic} kind={kind} class={want} reads={reads} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} root_B={} hash={hash} replay=true",fees-setup-cas,p.canonical_bytes().len());
         }
     }
 
