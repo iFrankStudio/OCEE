@@ -304,6 +304,58 @@
         if after<=before&&new_count<old_count{q}else{p}
     }
 
+
+    // B39f.7b: reverse local use-def walk. Only remove statically total
+    // operations; preserve even unused potentially trapping operations.
+    fn b39_local_total_dce(mut p:Program)->Program{
+        for f in &mut p.functions{
+            for q in &mut f.blocks{
+                let mut live=std::collections::BTreeSet::<u32>::new();
+                match &q.terminator{
+                    Terminator::Return{value}=>{live.insert(*value);},
+                    Terminator::Jump{args,..}=>live.extend(args.iter().copied()),
+                    Terminator::Branch{condition,true_args,false_args,..}=>{live.insert(*condition);live.extend(true_args.iter().chain(false_args).copied());},
+                    Terminator::RepeatBounded{body_args,done_args,..}=>live.extend(body_args.iter().chain(done_args).copied()),
+                    Terminator::RepeatScoped{scope,body_args,done_args,..}=>{live.insert(*scope);live.extend(body_args.iter().chain(done_args).copied());},
+                    Terminator::Yield{args,next_args,..}=>live.extend(args.iter().chain(next_args).copied())
+                }
+                let mut kept=Vec::new();
+                for ins in std::mem::take(&mut q.instructions).into_iter().rev(){
+                    let total=matches!(&ins.op,Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}|
+                        Op::Add(..)|Op::Sub(..)|Op::Xor(..)|Op::And(..)|Op::EqU32(..)|Op::EqBytes(..)|Op::Len(..));
+                    if total&&!live.contains(&ins.id){continue;}
+                    live.remove(&ins.id);
+                    match &ins.op{
+                        Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}=>{},
+                        Op::Len(a)|Op::Sha256(a)|Op::HexEncode(a)|Op::XorFold(a)|Op::PackByte(a)|Op::PackU16Le(a)|Op::PackU16Be(a)|Op::TlvDecode(a)=>{live.insert(*a);},
+                        Op::Add(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Mod(a,b)|Op::Div(a,b)|
+                        Op::EqU32(a,b)|Op::EqBytes(a,b)|Op::ByteAt(a,b)|Op::Concat(a,b)|Op::JsonFieldBytes(a,b)|
+                        Op::JsonFieldString(a,b)|Op::JsonFieldU32(a,b)|Op::JsonFieldJson(a,b)|Op::JsonIndex(a,b)|
+                        Op::TlvEncode(a,b)|Op::TlvLookup(a,b)|Op::TlvReorder(a,b)|Op::TlvMatchesOrder(a,b)|
+                        Op::PrependBlocks(a,b)=>live.extend([*a,*b]),
+                        Op::Slice(a,b,c)|Op::ReplaceByte(a,b,c)=>live.extend([*a,*b,*c]),
+                        Op::Concat4(a,b,c,d)|Op::ByteStuffEncode(a,b,c,d)|Op::ByteStuffDecode(a,b,c,d)|
+                        Op::RewriteOp(a,b,c,d)|Op::AppendInstructions(a,b,c,d)=>live.extend([*a,*b,*c,*d]),
+                        Op::FindByteStrided(a,b,c,d,e)=>live.extend([*a,*b,*c,*d,*e])
+                    }
+                    kept.push(ins);
+                }
+                kept.reverse();q.instructions=kept;
+            }
+        }
+        p.validate().expect("B39 local total dead-code elimination");p
+    }
+
+    fn b39_measure_local_total_dce(name:&str,p:Program)->Program{
+        let count=|p:&Program|p.functions.iter().flat_map(|f|&f.blocks).map(|q|q.instructions.len()).sum::<usize>();
+        let before=p.canonical_bytes().len();let old_count=count(&p);
+        let q=b39_local_total_dce(p.clone());
+        let after=q.canonical_bytes().len();let new_count=count(&q);
+        assert!(new_count<=old_count);
+        println!("B39_LOCAL_DCE name={name} before_B={before} candidate_B={after} before_ops={old_count} candidate_ops={new_count}");
+        if after<=before&&new_count<old_count{q}else{p}
+    }
+
     // B39f.6e: compare end-to-end production overhead before rejecting
     // the batch algorithm on isolated tool costs alone.
     fn b39_batch_production_root(p:Program,batch:&str)->Program{
@@ -390,7 +442,8 @@
         // B39f.6y: mode22 changes only the accepted production width on mode21.
         // B39f.6z: mode23 changes only graph-local block names of installed tools and learning root.
         // B39f.7a: mode24 applies only local scalar CSE to mode23's graphs.
-        for mode in 0..25usize{
+        // B39f.7b: mode25 removes only locally dead total operations from mode24.
+        for mode in 0..26usize{
             let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode>=22{12usize}else{4usize};
             let compact_blocks=|name:&str,p:Program|{
                 if mode<23{return p;}
@@ -398,7 +451,8 @@
                 let after=q.canonical_bytes().len();
                 println!("B39_BLOCK_NAMES name={name} before_B={before} candidate_B={after} selected_B={}",before.min(after));
                 let selected=if after<before{q}else{p};
-                if mode==24{b39_measure_local_scalar_cse(name,selected)}else{selected}
+                let selected=if mode>=24{b39_measure_local_scalar_cse(name,selected)}else{selected};
+                if mode==25{b39_measure_local_total_dce(name,selected)}else{selected}
             };
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
@@ -421,7 +475,8 @@
                 let before=b39_compact_lifecycle_registers(q.clone());
                 let q=if root_live{b39_compact_lifecycle_registers(b39_prune_learning_parameters(q))}else{before.clone()};
                 if root_live{println!("B39_ROOT_LIVE recovery before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
-                Some(if mode==24{b39_measure_local_scalar_cse("recovery_root",q)}else{q})
+                let q=if mode>=24{b39_measure_local_scalar_cse("recovery_root",q)}else{q};
+                Some(if mode==25{b39_measure_local_total_dce("recovery_root",q)}else{q})
             }else{None};
             let recovery=if let Some(q)=&tool_alpha_recovery{q}else if alpha{&alpha_recovery}else if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};
@@ -434,7 +489,8 @@
                 if root_live{println!("B39_ROOT_LIVE challenge before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
                 assert!(q.canonical_bytes().len()<size);q
             }else{challenge};
-            let challenge=if mode==24{b39_measure_local_scalar_cse("challenge_root",challenge)}else{challenge};let ch=challenge.content_hash().unwrap();
+            let challenge=if mode>=24{b39_measure_local_scalar_cse("challenge_root",challenge)}else{challenge};
+            let challenge=if mode==25{b39_measure_local_total_dce("challenge_root",challenge)}else{challenge};let ch=challenge.content_hash().unwrap();
             println!("B39_LIFECYCLE_GRAPH_SIZE mode={mode} challenge_B={} recovery_B={}",challenge.canonical_bytes().len(),recovery.canonical_bytes().len());
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
             let before=learning.canonical_bytes().len();
@@ -766,7 +822,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24|25=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
