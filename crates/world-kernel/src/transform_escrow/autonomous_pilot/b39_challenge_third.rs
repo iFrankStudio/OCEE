@@ -325,24 +325,32 @@
         // B39f.6t: isolate the accepted inverse-depth initial learning filter.
         // B39f.6w: isolate the accepted streamed canonical partition tool.
         // B39f.6y: mode22 changes only the accepted production width on mode21.
-        for mode in 0..23usize{
-            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode==22{12usize}else{4usize};
+        // B39f.6z: mode23 changes only graph-local block names of installed tools and learning root.
+        for mode in 0..24usize{
+            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode>=22{12usize}else{4usize};
+            let compact_blocks=|name:&str,p:Program|{
+                if mode!=23{return p;}
+                let before=p.canonical_bytes().len();let q=b39_compact_third_lifecycle_root(p.clone());
+                let after=q.canonical_bytes().len();
+                println!("B39_BLOCK_NAMES name={name} before_B={before} candidate_B={after} selected_B={}",before.min(after));
+                if after<before{q}else{p}
+            };
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
-            let fused_compact=if tool_alpha{shrink(fused)}else{fused.clone()};let fused=&fused_compact;let fused_hash=fused.content_hash().unwrap();
-            let old_compact=if tool_alpha{shrink(&old)}else{old.clone()};let old=&old_compact;let oh=old.content_hash().unwrap();
-            let filter_compact=if tool_alpha{shrink(&filter)}else{filter.clone()};let filter=&filter_compact;let fh=filter.content_hash().unwrap();
-            let score_compact=if tool_alpha{shrink(&score)}else{score.clone()};let score=&score_compact;let sh=score.content_hash().unwrap();
-            let verify_compact=if tool_alpha{shrink(&verify)}else{verify.clone()};let verify=&verify_compact;let vh=verify.content_hash().unwrap();
-            let group_compact=if tool_alpha{shrink(&group)}else{group.clone()};let group=&group_compact;let gh=group.content_hash().unwrap();
-            let batch_compact=if mode==22{b39_wider_hoisted_prefix_batch(production_width as u32)}else if hoisted_batch{b39_hoisted_prefix_batch_interpreter()}else if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
-            let pair_compact=if tool_alpha{shrink(&pair_tool)}else{pair_tool.clone()};let pair_tool=&pair_compact;let pair_hash=pair_tool.content_hash().unwrap();
-            let partition_compact=if streamed_partition{b39_streamed_live_partition_tool()}else if tool_alpha{shrink(&partition)}else{partition.clone()};let partition=&partition_compact;let lph=partition.content_hash().unwrap();
+            let fused_compact=if tool_alpha{shrink(fused)}else{fused.clone()};let fused_compact=compact_blocks("shared_challenge",fused_compact);let fused=&fused_compact;let fused_hash=fused.content_hash().unwrap();
+            let old_compact=if tool_alpha{shrink(&old)}else{old.clone()};let old_compact=compact_blocks("old_interpreter",old_compact);let old=&old_compact;let oh=old.content_hash().unwrap();
+            let filter_compact=if tool_alpha{shrink(&filter)}else{filter.clone()};let filter_compact=compact_blocks("third_filter",filter_compact);let filter=&filter_compact;let fh=filter.content_hash().unwrap();
+            let score_compact=if tool_alpha{shrink(&score)}else{score.clone()};let score_compact=compact_blocks("third_score",score_compact);let score=&score_compact;let sh=score.content_hash().unwrap();
+            let verify_compact=if tool_alpha{shrink(&verify)}else{verify.clone()};let verify_compact=compact_blocks("third_interpreter",verify_compact);let verify=&verify_compact;let vh=verify.content_hash().unwrap();
+            let group_compact=if tool_alpha{shrink(&group)}else{group.clone()};let group_compact=compact_blocks("prefix_groups",group_compact);let group=&group_compact;let gh=group.content_hash().unwrap();
+            let batch_compact=if mode>=22{b39_wider_hoisted_prefix_batch(production_width as u32)}else if hoisted_batch{b39_hoisted_prefix_batch_interpreter()}else if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_compact=compact_blocks("batch_interpreter",batch_compact);let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
+            let pair_compact=if tool_alpha{shrink(&pair_tool)}else{pair_tool.clone()};let pair_compact=compact_blocks("paired_first_filter",pair_compact);let pair_tool=&pair_compact;let pair_hash=pair_tool.content_hash().unwrap();
+            let partition_compact=if streamed_partition{b39_streamed_live_partition_tool()}else if tool_alpha{shrink(&partition)}else{partition.clone()};let partition_compact=compact_blocks("learning_partition",partition_compact);let partition=&partition_compact;let lph=partition.content_hash().unwrap();
             let batched=mode>=12;
             let cumulative=(10..12).contains(&mode)||mode>=13;let compact_counts=mode==9||mode==11||mode>=13;
             let full=(3..12).contains(&mode)||mode>=13;let shared=full&&mode>=4;let weighted=full&&mode>=5;let compact=mode==6||cumulative;let grouped=mode==7||cumulative;let positive=mode==0||full||batched;
             let selector=if grouped{&grouped_selector}else{&row_selector};
-            let selector_compact=if tool_alpha{shrink(selector)}else{selector.clone()};let selector=&selector_compact;let dh=selector.content_hash().unwrap();
+            let selector_compact=if tool_alpha{shrink(selector)}else{selector.clone()};let selector_compact=compact_blocks("third_selector",selector_compact);let selector=&selector_compact;let dh=selector.content_hash().unwrap();
             let tool_alpha_recovery=if tool_alpha{
                 let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_width_production_root(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32),&pair_hash));
                 let before=b39_compact_lifecycle_registers(q.clone());
@@ -352,7 +360,7 @@
             }else{None};
             let recovery=if let Some(q)=&tool_alpha_recovery{q}else if alpha{&alpha_recovery}else if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};
-            let learning_filter_compact=if inverse_learning{b39_inverse_depth_learning_filter()}else if tool_alpha{shrink(learning_filter)}else{learning_filter.clone()};let learning_filter=&learning_filter_compact;let lfh=learning_filter.content_hash().unwrap();
+            let learning_filter_compact=if inverse_learning{b39_inverse_depth_learning_filter()}else if tool_alpha{shrink(learning_filter)}else{learning_filter.clone()};let learning_filter_compact=compact_blocks("learning_filter",learning_filter_compact);let learning_filter=&learning_filter_compact;let lfh=learning_filter.content_hash().unwrap();
             let challenge=if shared{b39_third_shared_challenge_root(&oh,&fused_hash,&rh)}else{b39_active_challenge_root(&oh,&jh,&jh,&sph,true,Some(&rh),u32::from(full),true)};
             let challenge=if compact{b39_compact_third_lifecycle_root(challenge)}else{challenge};
             let challenge=if alpha{
@@ -374,7 +382,7 @@
             if mode==9{assert_eq!(params_after,params_before);assert!(after<before);}
             println!("B39_LEARNING_LIVENESS mode={mode} before_B={before} after_B={after} params_before={params_before} params_after={params_after}");
             let learning=if alpha{let size=learning.canonical_bytes().len();let q=b39_compact_lifecycle_registers(learning);assert!(q.canonical_bytes().len()<size);println!("B39_ALPHA_LEARNING before_B={size} after_B={}",q.canonical_bytes().len());q}else{learning};
-            let lh=learning.content_hash().unwrap();
+            let learning=compact_blocks("learning_root",learning);let lh=learning.content_hash().unwrap();
             let depth=if mode==1{2}else{3};
             let truth=|x:&[u8]|b39_rule_value(prior,x)+depth*u32::from(*x.last().unwrap());
             let examples=obs.iter().map(|x|TransformExample{input:x.clone(),output:truth(x)}).collect::<Vec<_>>();
@@ -693,7 +701,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
