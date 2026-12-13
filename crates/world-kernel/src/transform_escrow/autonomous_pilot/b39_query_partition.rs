@@ -524,3 +524,98 @@
             println!("B39_DECODED_LIVE_PARTITION_COMPARISON ordinal={ordinal} live={} decoded_live={}",totals[0],totals[1]);
         }
     }
+
+
+    // B39f.6u: store one static byte per ordinal (two 2-bit feature
+    // indices, one operation bit, two depth bits). Decode the actual
+    // live ordinal only; hoist query-dependent depth contributions.
+    fn b39_compact_decoded_partition_tool()->Program{
+        let mut p=b39_live_partition_tool();
+        let blocks=&mut p.functions[0].blocks;
+        let i=|id,op|Instruction{id,op};let u=|id|Param{id,ty:Type::U32};let b=|id|Param{id,ty:Type::Bytes};
+        let table=(0..54usize).map(|j|{let [a,b,op,d]=b39_ordinal_rule(j);a+4*b+16*op+32*d}).collect::<Vec<_>>();
+        let init=blocks.iter_mut().find(|q|q.id=="init").unwrap();
+        init.instructions.extend([i(700,literal(&table)),i(701,Op::Add(12,12))]);
+        let carry=blocks.iter().filter(|q|!matches!(q.id.as_str(),"entry"|"invalid"|"init"|"done"))
+            .map(|q|q.id.clone()).collect::<std::collections::BTreeSet<_>>();
+        let add=|target:&str,args:&mut Vec<u32>,initial:bool|{
+            if carry.contains(target){args.extend(if initial{[700,12,701]}else{[700,702,701]});}
+        };
+        for q in blocks.iter_mut(){
+            let initial=q.id=="init";
+            if carry.contains(&q.id){q.params.extend([b(700),u(702),u(701)]);}
+            match &mut q.terminator{
+                Terminator::Jump{target,args}=>add(target,args,initial),
+                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                    add(if_true,true_args,initial);add(if_false,false_args,initial);
+                },
+                Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+                Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{
+                    add(body,body_args,initial);add(done,done_args,initial);
+                },
+                Terminator::Return{..}=>{},
+                _=>unreachable!()
+            }
+        }
+        let q=blocks.iter_mut().find(|q|q.id=="predict").unwrap();
+        // Preserve all downstream arithmetic/IDs and histogram updates.
+        // Decode the packed static descriptor and reuse the actual
+        // query length and doubled length rather than rereading them.
+        q.instructions.retain(|i|!matches!(i.id,10|11|12|13|17|18|19|20|21|22|25|37));
+        let mut prefix=vec![i(10,Op::ConstU32(4)),i(11,Op::ConstU32(16)),i(12,Op::ConstU32(2)),
+            i(13,Op::ConstU32(32)),i(703,Op::ByteAt(700,50)),i(17,Op::Mod(703,10)),
+            i(18,Op::Div(703,10)),i(19,Op::Mod(18,10)),i(20,Op::Div(703,11)),
+            i(21,Op::Mod(20,12)),i(22,Op::Div(703,13))];
+        for ins in &mut q.instructions{
+            match &mut ins.op{
+                Op::And(a,_) if *a==25=>*a=702,
+                Op::And(a,_) if *a==37=>*a=701,
+                _=>{}
+            }
+        }
+        prefix.append(&mut q.instructions);q.instructions=prefix;
+        p.validate().expect("B39 compact decoded partition");
+        b39_compact_lifecycle_registers(b39_prune_learning_parameters(p))
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_compact_decoded_partition(){
+        let reps=b39_canonical_ordinals();
+        let obs=[vec![0,0],vec![0],vec![1,0],vec![0,0,1,0],vec![3,0]];
+        let queries=[vec![0,0,0],vec![0,0,1,0],vec![1,0],vec![0,0,1,1],vec![3,0],vec![0,1],vec![255;192],vec![255;255]];
+        for ordinal in [1usize,10,19,28]{
+            let prior=b39_ordinal_rule(ordinal);
+            for (kind,tool) in [("live",b39_compact_lifecycle_registers(b39_live_partition_tool())),("compact",b39_compact_decoded_partition_tool())]{
+                let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);fees+=t.gas_charged+t.vm_gas_charged;
+                let setup=fees;let mut stage_costs=vec![];let mut dense_cost=0u64;
+                for count in [0usize,3,4,5]{
+                    let before=fees;let mut input_prefix=vec![255u8;21];
+                    for (k,x) in obs[..count].iter().enumerate(){
+                        let slot=k.min(2)*7;let target=b39_rule_value(prior,x);
+                        for j in 0..54usize{if b39_rule_value(b39_ordinal_rule(j),x)!=target{input_prefix[slot+j/8]&=!(1u8<<(j%8));}}
+                    }
+                    let live=reps.iter().copied().filter(|&j|obs[..count].iter().all(|x|b39_rule_value(b39_ordinal_rule(j),x)==b39_rule_value(prior,x))).collect::<Vec<_>>();
+                    // Dense control only uses short probes, avoiding a
+                    // change to the existing single-call gas ceiling.
+                    for x in if count==0{&queries[..2]}else{&queries[..]}{
+                        let mut bins=std::collections::BTreeMap::<u32,u32>::new();
+                        for &j in &live{*bins.entry(b39_rule_value(b39_ordinal_rule(j),x)).or_default()+=1;}
+                        let expected=bins.values().copied().max().unwrap_or(0);
+                        let mut input=input_prefix.clone();input.extend(x);
+                        let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                        let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok,"compact partition kind={kind} ordinal={ordinal} count={count}");
+                        assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(expected));
+                        fees+=t.gas_charged+t.vm_gas_charged;assert_eq!(t.a_credited,0);
+                    }
+                    if count==0{dense_cost=fees-before;}else{stage_costs.push((count,live.len(),fees-before));}
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                println!("B39_COMPACT_PARTITION ordinal={ordinal} kind={kind} setup_A={setup} dense_A={dense_cost} stages={stage_costs:?} total_A={fees} tool_B={} replay=true",tool.canonical_bytes().len());
+            }
+        }
+    }
