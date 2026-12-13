@@ -499,7 +499,20 @@
         assert_eq!(a,b,"cached runtime input must not specialize installed roots");
     }
 
+    #[test]
+    fn s29_b39_depth_handoff_native_runtime_input_revision(){
+        // No graph changes. Compare the existing two policies under
+        // exactly one paid CAS revision after the first successful batch.
+        for mode in [26usize,27]{
+            b39_challenge_third_lifecycle_with_revision(mode..mode+1,129,17,30000,None,Some(41));
+        }
+    }
+
     fn b39_challenge_third_lifecycle(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>)->Vec<(String,String,String)>{
+        b39_challenge_third_lifecycle_with_revision(modes,seed,salt,budget,expected,None)
+    }
+
+    fn b39_challenge_third_lifecycle_with_revision(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>,revision_salt:Option<usize>)->Vec<(String,String,String)>{
         let mut roots=Vec::new();
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let joint=b39_packed_joint_filter();let jh=joint.content_hash().unwrap();
@@ -751,6 +764,13 @@
             let mut lc=0usize;let mut tc=0usize;let mut gc=0usize;let mut scores=0usize;let mut requests=0usize;let mut carry=0usize;let mut carried_read=0usize;let mut switched=false;
             let runtime_raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
             let mut runtime_reads=0usize;
+            let revision_raw=revision_salt.map(|s|(0..192usize).map(|k|((k*31+s+k/10)%256) as u8).collect::<Vec<_>>());
+            let mut runtime_revised=false;
+            if let Some(raw)=&revision_raw{
+                assert!([26,27].contains(&mode));assert_ne!(raw,&runtime_raw);
+                assert!((13..=24).any(|k|truth(&raw[..8*k])!=truth(&runtime_raw[..8*k])));
+                println!("B39_RUNTIME_REVISION_CASE mode={mode} salt={salt} revision_salt={revision_salt:?}");
+            }
             let mut mask_saved=false;let mut stage_saved=false;let mut published=false;let mut outputs=0usize;let mut trials=0usize;let mut evals=0usize;let mut pair_calls=0usize;
             while w.state.step<256{
                 let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
@@ -904,12 +924,25 @@
                     Some(Action::Exec{program_hash,input,..}) if batched&&program_hash==batch_hash=>{
                         assert!(published&&trials==7&&outputs+production_width<=24);
                         if mode==26{assert_eq!(runtime_reads,outputs/production_width+1);}else if mode==27{assert_eq!(runtime_reads,1);}
-                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
+                        let batch_salt=if mode==26&&runtime_revised{revision_salt.unwrap()}else{salt};
+                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+batch_salt+k/10)%256) as u8).collect::<Vec<_>>();
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
                         let result=(1..=production_width).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
                         assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(result));
+                        if revision_salt.is_some(){
+                            println!("B39_RUNTIME_REVISION_BATCH mode={mode} first_index={} count={production_width} input_salt={batch_salt} correct=true",outputs+1);
+                        }
                         outputs+=production_width;
+                        if outputs==production_width{
+                            if let Some(raw)=&revision_raw{
+                                assert!(!runtime_revised);
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:raw.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);
+                                let cost=r.gas_charged+r.vm_gas_charged;fees+=cost;response_cost+=cost;runtime_revised=true;
+                                println!("B39_RUNTIME_REVISION_CAS mode={mode} step={} cost_A={cost}",w.state.step);
+                            }
+                        }
                     },
                     Some(Action::Exec{program_hash,input,..}) if program_hash==vh=>{
                         let mut expected=vec![10];expected.extend(&target);
@@ -937,7 +970,8 @@
                     Some(Action::Read{key,..}) if key==B39_RUNTIME_PRODUCTION_INPUT=>{
                         assert!(mode>=26&&published&&trials==7&&runtime_reads==outputs/production_width);
                         if mode==27{assert_eq!(runtime_reads,0);}
-                        assert_eq!(t.payload,runtime_raw);runtime_reads+=1;
+                        let expected_raw=if runtime_revised{revision_raw.as_ref().unwrap()}else{&runtime_raw};
+                        assert_eq!(&t.payload,expected_raw);runtime_reads+=1;
                     },
                     Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{assert!(published);assert_eq!(t.payload,target);},
                     None=>{},_=>panic!("unexpected challenge-third action")
@@ -964,6 +998,7 @@
             println!("B39_CHALLENGE_THIRD_PHASE mode={mode} setup_A={setup} response_A={response_cost} autonomous_A={autonomous} phases={phase_cost:?}");
             if expected==Some(true){assert_eq!(fees,budget);}
             if mode>=26{assert_eq!(runtime_reads,if mode==26{2}else{1});}
+            if revision_salt.is_some(){assert!(runtime_revised);println!("B39_RUNTIME_REVISION_COMPLETE mode={mode} snapshot_consistent={} latest_second_batch={} total_A={fees}",mode==27,mode==26);}
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} groups={gc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
         roots
