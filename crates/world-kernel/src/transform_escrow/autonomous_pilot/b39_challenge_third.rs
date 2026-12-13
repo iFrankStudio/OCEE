@@ -1605,3 +1605,83 @@
             }
         }
     }
+
+
+    // B39f.7i: independent metered dependency classifier. No host
+    // change label, version hint or output oracle enters the graph.
+    fn b39_runtime_prefix_dependency_probe()->Program{
+        let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};
+        let block=|id:&str,params,instructions,terminator|Block{id:id.into(),params,instructions,terminator};
+        let guard=|condition,yes:&str,args|Terminator::Branch{condition,if_true:yes.into(),true_args:args,if_false:"invalid".into(),false_args:vec![]};
+        let read=|next:&str,next_args|Terminator::Yield{call:WorldCall::ReadBinary,args:vec![10],next:next.into(),next_args};
+        let status=||vec![i(10,Op::ConstU32(0)),i(11,Op::ByteAt(2,10)),i(12,Op::EqU32(10,11))];
+        let length=||vec![i(10,Op::Len(2)),i(11,Op::ConstU32(193)),i(12,Op::EqU32(10,11))];
+        let p=Program{format_version:1,entry_function:"main".into(),functions:vec![Function{
+            name:"main".into(),args:vec![Type::Bytes],returns:Type::U32,blocks:vec![
+                block("entry",vec![b(0)],vec![i(10,literal(B39_RUNTIME_PRODUCTION_INPUT.as_bytes()))],read("first_status",vec![])),
+                block("first_status",vec![b(2)],status(),guard(12,"first_length",vec![2])),
+                block("first_length",vec![b(2)],length(),guard(12,"first_read",vec![2])),
+                block("first_read",vec![b(2)],vec![i(10,literal(B39_RUNTIME_PRODUCTION_INPUT.as_bytes()))],read("second_status",vec![2])),
+                block("second_status",vec![b(90),b(2)],status(),guard(12,"second_length",vec![90,2])),
+                block("second_length",vec![b(90),b(2)],length(),guard(12,"compare",vec![90,2])),
+                block("compare",vec![b(90),b(2)],vec![i(10,Op::EqBytes(90,2))],
+                    Terminator::Branch{condition:10,if_true:"same".into(),true_args:vec![],if_false:"prefix".into(),false_args:vec![90,2]}),
+                block("prefix",vec![b(90),b(2)],vec![i(10,Op::ConstU32(1)),i(11,Op::ConstU32(96)),i(12,Op::Slice(90,10,11)),i(13,Op::Slice(2,10,11)),i(14,Op::EqBytes(12,13))],
+                    Terminator::Branch{condition:14,if_true:"suffix".into(),true_args:vec![],if_false:"changed".into(),false_args:vec![]}),
+                block("same",vec![],vec![i(1,Op::ConstU32(0))],Terminator::Return{value:1}),
+                block("suffix",vec![],vec![i(1,Op::ConstU32(1))],Terminator::Return{value:1}),
+                block("changed",vec![],vec![i(1,Op::ConstU32(2))],Terminator::Return{value:1}),
+                block("invalid",vec![],vec![i(1,Op::ConstU32(u32::MAX))],Terminator::Return{value:1})
+            ]}]};
+        p.validate().expect("B39 prefix dependency probe");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_prefix_dependency_probe(){
+        let p=b39_runtime_prefix_dependency_probe();let hash=p.content_hash().unwrap();
+        let original=(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+        let changed=(0..192usize).map(|k|((k*31+41+k/10)%256) as u8).collect::<Vec<_>>();
+        let mut suffix=original.clone();suffix[96..].copy_from_slice(&changed[96..]);
+        let mut prefix=original.clone();prefix[..96].copy_from_slice(&changed[..96]);
+        for (kind,update,want) in [
+            ("stable",None,0u32),("version_only",Some(original.clone()),0),
+            ("suffix",Some(suffix),1),("prefix",Some(prefix),2),("full",Some(changed),2),
+            ("invalid_length",Some(vec![0u8;191]),u32::MAX)
+        ]{
+            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
+            for (key,bytes) in [(format!("/self/versions/{hash}"),p.canonical_bytes()),
+                (B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()),("/self/active".into(),hash.as_bytes().to_vec())]{
+                let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+            }
+            let setup=fees;let mut cas=0u64;let mut reads=0usize;
+            while w.state.step<32{
+                let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
+                match w.audit.last().unwrap().action.clone(){
+                    Some(Action::Read{key,..})=>{
+                        assert_eq!(key,B39_RUNTIME_PRODUCTION_INPUT);
+                        assert!(reads<2);
+                        let expected=if reads==0{&original}else{update.as_ref().unwrap_or(&original)};
+                        assert_eq!(&t.payload,expected);reads+=1;
+                        if reads==1{
+                            if let Some(raw)=&update{
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:raw.clone(),expected_version:Some(0)};
+                                let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);
+                                cas=r.gas_charged+r.vm_gas_charged;fees+=cas;
+                                assert_eq!(w.state.objects.get(B39_RUNTIME_PRODUCTION_INPUT).unwrap().version,1);
+                            }
+                        }
+                    },
+                    None=>{},_=>panic!("unexpected dependency probe action")
+                }
+                if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
+            }
+            assert_eq!(reads,2);assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(want)));
+            assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+            assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+            println!("B39_PREFIX_DEPENDENCY kind={kind} class={want} reads={reads} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} root_B={} hash={hash} replay=true",fees-setup-cas,p.canonical_bytes().len());
+        }
+    }
+
