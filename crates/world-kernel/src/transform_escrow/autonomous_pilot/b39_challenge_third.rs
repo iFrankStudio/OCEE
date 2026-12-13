@@ -314,8 +314,9 @@
         // B39f.6l: replace only the first observation's representative calls.
         // B39f.6m: keep all prior modes and isolate local SSA compaction.
         // B39f.6n: extend accepted local SSA compaction to installed tools.
-        for mode in 0..18usize{
-            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode==17;
+        // B39f.6p: isolate the accepted hoisted production interpreter on mode17.
+        for mode in 0..19usize{
+            let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode==18;
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
             let fused_compact=if tool_alpha{shrink(fused)}else{fused.clone()};let fused=&fused_compact;let fused_hash=fused.content_hash().unwrap();
@@ -324,7 +325,7 @@
             let score_compact=if tool_alpha{shrink(&score)}else{score.clone()};let score=&score_compact;let sh=score.content_hash().unwrap();
             let verify_compact=if tool_alpha{shrink(&verify)}else{verify.clone()};let verify=&verify_compact;let vh=verify.content_hash().unwrap();
             let group_compact=if tool_alpha{shrink(&group)}else{group.clone()};let group=&group_compact;let gh=group.content_hash().unwrap();
-            let batch_compact=if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
+            let batch_compact=if hoisted_batch{b39_hoisted_prefix_batch_interpreter()}else if tool_alpha{shrink(&batch_tool)}else{batch_tool.clone()};let batch_tool=&batch_compact;let batch_hash=batch_tool.content_hash().unwrap();
             let pair_compact=if tool_alpha{shrink(&pair_tool)}else{pair_tool.clone()};let pair_tool=&pair_compact;let pair_hash=pair_tool.content_hash().unwrap();
             let partition_compact=if tool_alpha{shrink(&partition)}else{partition.clone()};let partition=&partition_compact;let lph=partition.content_hash().unwrap();
             let batched=mode>=12;
@@ -671,7 +672,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
