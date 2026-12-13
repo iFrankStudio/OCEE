@@ -1188,3 +1188,61 @@
             }
         }
     }
+
+
+    // B39f.6x: vary batch width without changing descriptor semantics,
+    // the actual raw prefix ABI, or the total 24 production tasks.
+    fn b39_wider_hoisted_prefix_batch(width:u32)->Program{
+        assert!([4,8,12].contains(&width));
+        // Match the existing width and bound constants by value; the
+        // accepted invariant pass has already renamed local registers.
+        let mut p=b39_hoisted_prefix_batch_interpreter();
+        let entry=p.functions[0].blocks.iter_mut().find(|q|q.id=="entry").unwrap();
+        let bound=entry.instructions.iter_mut().filter(|i|i.op==Op::ConstU32(32)).collect::<Vec<_>>();
+        assert_eq!(bound.len(),1);
+        for i in bound{i.op=Op::ConstU32(8*width);}
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="bound").unwrap();
+        let limit=q.instructions.iter_mut().find(|i|i.op==Op::ConstU32(160)).unwrap();
+        limit.op=Op::ConstU32(192-8*width);
+        let q=p.functions[0].blocks.iter_mut().find(|q|q.id=="loop").unwrap();
+        if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=width as _;}else{unreachable!()}
+        p.validate().expect("B39 widened hoisted prefix interpreter");p
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_wider_prefix_batch(){
+        for (ordinal,edits,salt) in [(1usize,[0u8,3,0,3,0,3],17usize),(10,[1,1,0,3,1,0],29),(28,[0,0,1,2,0,1],41)]{
+            let prior=b39_ordinal_rule(ordinal);
+            let raw=(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
+            let predict=|x:&[u8]|{
+                let f=[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
+                edits.chunks_exact(2).fold(b39_rule_value(prior,x),|a,e|if e[0]==0{a+f[e[1] as usize]}else{a^f[e[1] as usize]})
+            };
+            for width in [4usize,8,12]{
+                let tool=b39_wider_hoisted_prefix_batch(width as u32);let hash=tool.content_hash().unwrap();
+                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                let a=Action::Write{actor:ORGANISM_ID,key:format!("/self/versions/{hash}"),bytes:tool.canonical_bytes(),expected_version:None};
+                let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);
+                let setup=t.gas_charged+t.vm_gas_charged;let mut fees=setup;let mut outputs=0usize;let mut batch_costs=vec![];let mut fault=None;
+                while outputs<24{
+                    let mut input=prior.to_vec();input.extend(edits);input.push((8*outputs) as u8);
+                    input.extend(&raw[..8*(outputs+width)]);
+                    let expected=(1..=width).flat_map(|k|u16::try_from(predict(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
+                    let a=Action::Exec{actor:ORGANISM_ID,program_hash:hash.clone(),input};
+                    let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.a_credited,0);
+                    let cost=t.gas_charged+t.vm_gas_charged;fees+=cost;batch_costs.push(cost);
+                    if t.code==Code::Gas{
+                        assert!(width>4,"accepted four-prefix control must succeed");
+                        fault=Some(cost);break;
+                    }
+                    assert_eq!(t.code,Code::Ok,"wider prefix width={width} ordinal={ordinal}");
+                    assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected));outputs+=width;
+                }
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                if fault.is_none(){assert_eq!(outputs,24);}
+                println!("B39_WIDER_PREFIX ordinal={ordinal} width={width} outputs={outputs} setup_A={setup} batches={batch_costs:?} exec_A={} total_A={fees} tool_B={} fault={fault:?} accepted={} replay=true",fees-setup,tool.canonical_bytes().len(),fault.is_none()&&outputs==24);
+            }
+        }
+    }
