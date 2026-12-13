@@ -363,7 +363,11 @@
     }
 
     // B39f.6y: use the same raw-prefix ABI, with the independently accepted width.
-    fn b39_width_production_root(mut p:Program,batch:&str,width:u32)->Program{
+    fn b39_width_production_root(p:Program,batch:&str,width:u32)->Program{
+        b39_width_production_root_with_salt(p,batch,width,17)
+    }
+
+    fn b39_width_production_root_with_salt(mut p:Program,batch:&str,width:u32,salt:usize)->Program{
         assert!([4,8,12].contains(&width));
         let blocks=&mut p.functions[0].blocks;
         let i=|id,op|Instruction{id,op};
@@ -371,7 +375,7 @@
         if let Terminator::RepeatBounded{limit,..}=&mut q.terminator{*limit=(24/width) as _;}else{unreachable!()}
         let q=blocks.iter_mut().find(|q|q.id=="produce_call").unwrap();
         q.instructions=vec![
-            i(10,literal(&(0..192usize).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>())),
+            i(10,literal(&(0..192usize).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>())),
             i(11,Op::ConstU32(width)),i(12,Op::Add(71,11)),
             i(13,Op::Add(12,12)),i(14,Op::Add(13,13)),i(15,Op::Add(14,14)),
             i(16,Op::Add(71,71)),i(17,Op::Add(16,16)),i(18,Op::Add(17,17)),
@@ -391,6 +395,21 @@
 
     #[test]
     fn s29_b39_depth_handoff_native_challenge_third(){
+        b39_challenge_third_lifecycle(0..26,129,17,30000,None);
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_lifecycle_boundary(){
+        // Freeze mode25; no search for favorable seeds or budget.
+        // Two new input/seed cases are exploratory; the exact boundary
+        // pair has a preregistered prediction from the accepted trace.
+        for (seed,salt,budget,expected) in [(130,29,30000,None),(131,41,30000,None),
+            (129,17,29891,Some(true)),(129,17,29890,Some(false))]{
+            b39_challenge_third_lifecycle(25..26,seed,salt,budget,expected);
+        }
+    }
+
+    fn b39_challenge_third_lifecycle(modes:std::ops::Range<usize>,seed:u64,salt:usize,budget:u64,expected:Option<bool>){
         let old=b39_rule_interpreter();let oh=old.content_hash().unwrap();
         let joint=b39_packed_joint_filter();let jh=joint.content_hash().unwrap();
         let sparse=b39_sparse_prior_agreement_tool();let sph=sparse.content_hash().unwrap();
@@ -443,7 +462,8 @@
         // B39f.6z: mode23 changes only graph-local block names of installed tools and learning root.
         // B39f.7a: mode24 applies only local scalar CSE to mode23's graphs.
         // B39f.7b: mode25 removes only locally dead total operations from mode24.
-        for mode in 0..26usize{
+        for mode in modes{
+            println!("B39_LIFECYCLE_CASE mode={mode} seed={seed} salt={salt} budget_A={budget} expected={expected:?}");
             let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode>=22{12usize}else{4usize};
             let compact_blocks=|name:&str,p:Program|{
                 if mode<23{return p;}
@@ -471,7 +491,7 @@
             let selector=if grouped{&grouped_selector}else{&row_selector};
             let selector_compact=if tool_alpha{shrink(selector)}else{selector.clone()};let selector_compact=compact_blocks("third_selector",selector_compact);let selector=&selector_compact;let dh=selector.content_hash().unwrap();
             let tool_alpha_recovery=if tool_alpha{
-                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_width_production_root(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32),&pair_hash));
+                let q=b39_compact_third_lifecycle_root(b39_pair_first_screen_root(b39_width_production_root_with_salt(b39_challenge_third_root(&oh,&fh,&dh,&sh,&vh,&gh),&batch_hash,production_width as u32,salt),&pair_hash));
                 let before=b39_compact_lifecycle_registers(q.clone());
                 let q=if root_live{b39_compact_lifecycle_registers(b39_prune_learning_parameters(q))}else{before.clone()};
                 if root_live{println!("B39_ROOT_LIVE recovery before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
@@ -558,7 +578,7 @@
             let mut target=prior.to_vec();target.extend([0,3,0,3,0,3]);
             let mut bound=prior.to_vec();bound.extend(live);bound.extend(sha2::Sha256::digest(&labels[1]));
             let mut staged=target.clone();staged.extend(sha2::Sha256::digest(&labels[2]));
-            let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+            let mut w=World::new(Config{seed,epoch_length:256,a_gas_per_epoch:budget,..Config::default()});
             let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
             // B39f.5y: account for every installed object independently.
             let mut install_cost=std::collections::BTreeMap::<&str,(usize,u64)>::new();
@@ -642,6 +662,7 @@
                     let remaining=w.state.nodes[&NodeId::A].gas_available;
                     println!("B39_FULL_THIRD_BUDGET_FAULT mode={mode} learned={learned} switched={switched} grouped={gc} third={tc} verified={trials} published={published} outputs={outputs} spent_before={fees} failing_action_A={} failing_vm_A={} remaining_A={remaining} step={} continuation={:?}",t.gas_charged,t.vm_gas_charged,w.state.step,w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().map(|c|(&c.block,c.pc)));
                     assert_eq!(t.a_credited,0);
+                    assert_eq!(remaining,budget-fees-t.gas_charged-t.vm_gas_charged);
                     break;
                 }
                 assert_eq!(t.code,Code::Ok,"challenge-third mode={mode} switched={switched} third={tc} outputs={outputs} fees={fees} step={}",w.state.step);
@@ -709,7 +730,7 @@
                         },
                         None=>{},_=>panic!("unexpected initial learning action")
                     }
-                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                    assert_eq!(w.state.nodes[&NodeId::A].gas_available,budget-fees);
                     assert!(!w.state.objects.contains_key(B39_RULE)&&!w.state.objects.contains_key(B39_EXPANDED_RULE));
                     continue;
                 }
@@ -784,7 +805,7 @@
                     Some(Action::Read{key,..}) if key==B39_THIRD_STAGED=>assert_eq!(t.payload,staged),
                     Some(Action::Exec{program_hash,input,..}) if batched&&program_hash==batch_hash=>{
                         assert!(published&&trials==7&&outputs+production_width<=24);
-                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();
+                        let raw=(0..8*(outputs+production_width)).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();
                         let mut expected=target.clone();expected.push((8*outputs) as u8);expected.extend(&raw);
                         assert_eq!(input,expected);
                         let result=(1..=production_width).flat_map(|k|u16::try_from(truth(&raw[..8*(outputs+k)])).unwrap().to_le_bytes()).collect::<Vec<_>>();
@@ -802,15 +823,16 @@
                             evals+=1;
                         }
                         else if !published{expected.extend(&obs[trials]);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&obs[trials])));trials+=1;}
-                        else{assert!(!batched);let x=(0..8*(outputs+1)).map(|k|((k*31+17+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
+                        else{assert!(!batched);let x=(0..8*(outputs+1)).map(|k|((k*31+salt+k/10)%256) as u8).collect::<Vec<_>>();expected.extend(&x);assert_eq!(input,expected);assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::U32(truth(&x)));outputs+=1;}
                     },
                     Some(Action::Write{key,bytes,..}) if key==B39_EXPANDED_RULE=>{assert!(positive&&trials==7&&!published);assert_eq!(bytes,target);published=true;},
                     Some(Action::Read{key,..}) if key==B39_EXPANDED_RULE=>{assert!(published);assert_eq!(t.payload,target);},
                     None=>{},_=>panic!("unexpected challenge-third action")
                 }
-                assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_available,budget-fees);
                 if w.state.organisms[&ORGANISM_ID].vm_continuation.as_ref().is_some_and(|c|c.finished){break;}
             }
+            if let Some(want)=expected{assert_eq!(!budget_fault,want,"frozen resource boundary seed={seed} salt={salt} budget={budget}");}
             if budget_fault{
                 assert!(full&&learned&&candidate_written&&switched);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
@@ -827,6 +849,7 @@
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
             println!("B39_CHALLENGE_THIRD_PHASE mode={mode} setup_A={setup} response_A={response_cost} autonomous_A={autonomous} phases={phase_cost:?}");
+            if expected==Some(true){assert_eq!(fees,budget);}
             println!("B39_CHALLENGE_THIRD mode={mode} lower={lc} groups={gc} third={tc} outputs={outputs} published={published} setup_A={setup} total_A={fees} steps={} replay=true",w.state.step);
         }
     }
