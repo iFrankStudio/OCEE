@@ -241,6 +241,69 @@
         p.validate().expect("B39 compact lifecycle root");p
     }
 
+
+    // B39f.7a: block-local common subexpressions only. A prior identical
+    // instruction has already succeeded on the same immutable SSA operands.
+    // Never move instructions across a guard, yield or bounded loop header.
+    fn b39_local_scalar_cse(mut p:Program)->Program{
+        for f in &mut p.functions{
+            for q in &mut f.blocks{
+                let mut aliases=std::collections::BTreeMap::<u32,u32>::new();
+                let mut seen=Vec::<(Op,u32)>::new();
+                let mut kept=Vec::new();
+                for mut ins in std::mem::take(&mut q.instructions){
+                    let remap=|id:&mut u32|{if let Some(&v)=aliases.get(id){*id=v;}};
+                    match &mut ins.op{
+                        Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}=>{},
+                        Op::Len(a)|Op::Sha256(a)|Op::HexEncode(a)|Op::XorFold(a)|Op::PackByte(a)|Op::PackU16Le(a)|Op::PackU16Be(a)|Op::TlvDecode(a)=>remap(a),
+                        Op::Add(a,b)|Op::Sub(a,b)|Op::Xor(a,b)|Op::And(a,b)|Op::Mod(a,b)|Op::Div(a,b)|
+                        Op::EqU32(a,b)|Op::EqBytes(a,b)|Op::ByteAt(a,b)|Op::Concat(a,b)|Op::JsonFieldBytes(a,b)|
+                        Op::JsonFieldString(a,b)|Op::JsonFieldU32(a,b)|Op::JsonFieldJson(a,b)|Op::JsonIndex(a,b)|
+                        Op::TlvEncode(a,b)|Op::TlvLookup(a,b)|Op::TlvReorder(a,b)|Op::TlvMatchesOrder(a,b)=>{remap(a);remap(b);},
+                        Op::Slice(a,b,c)|Op::ReplaceByte(a,b,c)=>{remap(a);remap(b);remap(c);},
+                        Op::Concat4(a,b,c,d)|Op::ByteStuffEncode(a,b,c,d)|Op::ByteStuffDecode(a,b,c,d)|
+                        Op::RewriteOp(a,b,c,d)|Op::AppendInstructions(a,b,c,d)=>{remap(a);remap(b);remap(c);remap(d);},
+                        Op::PrependBlocks(a,b)=>{remap(a);remap(b);},
+                        Op::FindByteStrided(a,b,c,d,e)=>{remap(a);remap(b);remap(c);remap(d);remap(e);}
+                    }
+                    let eligible=matches!(&ins.op,Op::ConstU32(_)|Op::ConstBool(_)|Op::ConstBytes{..}|
+                        Op::Add(..)|Op::Sub(..)|Op::Xor(..)|Op::And(..)|Op::Mod(..)|Op::Div(..)|
+                        Op::EqU32(..)|Op::EqBytes(..)|Op::Len(..));
+                    if eligible{
+                        if let Some((_,id))=seen.iter().find(|(op,_)|op==&ins.op){
+                            aliases.insert(ins.id,*id);continue;
+                        }
+                        seen.push((ins.op.clone(),ins.id));
+                    }
+                    kept.push(ins);
+                }
+                q.instructions=kept;
+                let remap=|id:&mut u32|{if let Some(&v)=aliases.get(id){*id=v;}};
+                let args=|v:&mut Vec<u32>|{for id in v{remap(id);}};
+                match &mut q.terminator{
+                    Terminator::Return{value}=>remap(value),
+                    Terminator::Jump{args:v,..}=>args(v),
+                    Terminator::Branch{condition,true_args,false_args,..}=>{remap(condition);args(true_args);args(false_args);},
+                    Terminator::RepeatBounded{body_args,done_args,..}=>{args(body_args);args(done_args);},
+                    Terminator::RepeatScoped{scope,body_args,done_args,..}=>{remap(scope);args(body_args);args(done_args);},
+                    Terminator::Yield{args:v,next_args,..}=>{args(v);args(next_args);}
+                }
+            }
+        }
+        p.validate().expect("B39 local scalar common-subexpression elimination");p
+    }
+
+    fn b39_measure_local_scalar_cse(name:&str,p:Program)->Program{
+        let before=p.canonical_bytes().len();
+        let count=|p:&Program|p.functions.iter().flat_map(|f|&f.blocks).map(|q|q.instructions.len()).sum::<usize>();
+        let old_count=count(&p);
+        let q=b39_local_scalar_cse(p.clone());
+        let after=q.canonical_bytes().len();let new_count=count(&q);
+        assert!(new_count<=old_count);
+        println!("B39_LOCAL_CSE name={name} before_B={before} candidate_B={after} before_ops={old_count} candidate_ops={new_count} selected={}",after<=before&&new_count<old_count);
+        if after<=before&&new_count<old_count{q}else{p}
+    }
+
     // B39f.6e: compare end-to-end production overhead before rejecting
     // the batch algorithm on isolated tool costs alone.
     fn b39_batch_production_root(p:Program,batch:&str)->Program{
@@ -326,14 +389,16 @@
         // B39f.6w: isolate the accepted streamed canonical partition tool.
         // B39f.6y: mode22 changes only the accepted production width on mode21.
         // B39f.6z: mode23 changes only graph-local block names of installed tools and learning root.
-        for mode in 0..24usize{
+        // B39f.7a: mode24 applies only local scalar CSE to mode23's graphs.
+        for mode in 0..25usize{
             let paired=mode>=15;let alpha=mode>=16;let tool_alpha=mode>=17;let hoisted_batch=mode>=18;let root_live=mode>=19;let inverse_learning=mode>=20;let streamed_partition=mode>=21;let production_width=if mode>=22{12usize}else{4usize};
             let compact_blocks=|name:&str,p:Program|{
-                if mode!=23{return p;}
+                if mode<23{return p;}
                 let before=p.canonical_bytes().len();let q=b39_compact_third_lifecycle_root(p.clone());
                 let after=q.canonical_bytes().len();
                 println!("B39_BLOCK_NAMES name={name} before_B={before} candidate_B={after} selected_B={}",before.min(after));
-                if after<before{q}else{p}
+                let selected=if after<before{q}else{p};
+                if mode==24{b39_measure_local_scalar_cse(name,selected)}else{selected}
             };
             let fused=if mode>=14{&indexed_fused}else{&packed_fused};
             let shrink=|p:&Program|{let q=b39_compact_lifecycle_registers(p.clone());if q.canonical_bytes().len()<p.canonical_bytes().len(){q}else{p.clone()}};
@@ -356,7 +421,7 @@
                 let before=b39_compact_lifecycle_registers(q.clone());
                 let q=if root_live{b39_compact_lifecycle_registers(b39_prune_learning_parameters(q))}else{before.clone()};
                 if root_live{println!("B39_ROOT_LIVE recovery before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
-                Some(q)
+                Some(if mode==24{b39_measure_local_scalar_cse("recovery_root",q)}else{q})
             }else{None};
             let recovery=if let Some(q)=&tool_alpha_recovery{q}else if alpha{&alpha_recovery}else if paired{&pair_recovery}else if mode>=13{&cumulative_batch_recovery}else if batched{&batch_recovery}else if cumulative{&compact_grouped_recovery}else if compact{&compact_recovery}else if grouped{&grouped_recovery}else{&baseline_recovery};let rh=recovery.content_hash().unwrap();
             let learning_filter=if weighted{&weighted_learning_filter}else{&baseline_learning_filter};
@@ -369,7 +434,7 @@
                 if root_live{println!("B39_ROOT_LIVE challenge before_B={} after_B={} before_params={} after_params={}",before.canonical_bytes().len(),q.canonical_bytes().len(),before.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>(),q.functions[0].blocks.iter().map(|b|b.params.len()).sum::<usize>());assert!(q.canonical_bytes().len()<=before.canonical_bytes().len());}
                 assert!(q.canonical_bytes().len()<size);q
             }else{challenge};
-            let ch=challenge.content_hash().unwrap();
+            let challenge=if mode==24{b39_measure_local_scalar_cse("challenge_root",challenge)}else{challenge};let ch=challenge.content_hash().unwrap();
             println!("B39_LIFECYCLE_GRAPH_SIZE mode={mode} challenge_B={} recovery_B={}",challenge.canonical_bytes().len(),recovery.canonical_bytes().len());
             let learning=b39_handoff_learning_root(&oh,&lfh,&lph,&ch);
             let before=learning.canonical_bytes().len();
@@ -701,7 +766,7 @@
             assert_eq!((lc,scores,carry,carried_read,switched),(6,4,1,1,true));
             assert_eq!(gc,usize::from(positive));assert_eq!(pair_calls,if paired{2}else{0});
             assert_eq!((requests,tc,evals,trials,outputs,published),if positive{(2,10,2,7,24,true)}else{(1,0,0,0,0,false)});
-            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23=>24,1=>0,_=>u32::MAX})));
+            assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::U32(match mode{0|3|4|5|6|7|8|9|10|11|12|13|14|15|16|17|18|19|20|21|22|23|24=>24,1=>0,_=>u32::MAX})));
             assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
             let autonomous=phase_cost.values().map(|&(_,a,v)|a+v).sum::<u64>();
             assert_eq!(setup+response_cost+autonomous,fees);
