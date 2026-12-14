@@ -4131,3 +4131,110 @@ fn cohort_policy_fresh() {
         println!("FRESH24 skip={skip} hit={hit} miss={miss} setup={setup} run={run}");
     }
 }
+
+fn boundary_screen(hit: usize, miss: usize) -> Vec<u8> {
+    assert!(hit > 0 && miss > 0 && hit * miss <= 32);
+    let mut table = vec![KEEP; 64];
+    for i in 0..hit * miss {
+        if i + miss >= hit * miss {
+            table[2 * i] = SWITCH_RULE;
+        } else {
+            table[2 * i] = (2 * (i + miss)) as u8;
+        }
+        if (i + 1) % miss != 0 {
+            table[2 * i + 1] = (2 * (i + 1)) as u8;
+        }
+    }
+    table
+}
+
+// Backward evaluation for exactly 60 publications at most. Outcomes after
+// the last available group have no value. An unresolved run pays the
+// timeout charge even if the overall deployment ends first.
+fn guarded_net(env: &Pause, table: &[u8]) -> f64 {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let mut value = 0.;
+    for initial in 0..2 {
+        let mut next = [[-2.; 2]; 32];
+        let mut now = next;
+        let mut stops = 0.;
+        let mut rewards = [0.; 2];
+        for age in (1..=60).rev() {
+            if age == 60 {
+                stops = env.stop[age..].iter().map(|w| w[initial]).sum();
+                next = [[-2. * stops; 2]; 32];
+            } else {
+                let end = env.stop[age][initial];
+                stops += end;
+                for row in &mut next {
+                    for x in row {
+                        *x -= 2. * end;
+                    }
+                }
+            }
+            rewards.fill(0.);
+            for r in age..env.stop.len() {
+                for j in 0..2 {
+                    rewards[j] += env.stop[r][initial] * env.future[r - age][j];
+                }
+            }
+            let resume = change(rewards, env.flip);
+            for i in 0..32 {
+                let wait = change(next[i], env.flip);
+                let [yes, no] = [table[2 * i], table[2 * i + 1]].map(|id| match id {
+                    KEEP => [0.; 2],
+                    SWITCH_RULE => resume,
+                    _ => change(next[id as usize / 2], env.flip),
+                });
+                for j in 0..2 {
+                    now[i][j] =
+                        (1. - first) * wait[j] + both[j] * yes[j] + (first - both[j]) * no[j]
+                            - stops * (20. + 16. * first);
+                }
+            }
+            std::mem::swap(&mut now, &mut next);
+        }
+        value += next[0][initial] - 161. * stops;
+    }
+    value
+}
+
+#[test]
+fn cohort_policy_threshold() {
+    let stable = Pause::new(0.);
+    let moving = Pause::new(0.0005);
+    let old = recovery_table();
+    assert_eq!(old, boundary_screen(4, 8));
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    for env in [&stable, &moving] {
+        let f = stream_flow(env)[59];
+        let check = f.gross
+            - 161. * f.entered
+            - f.groups * (20. + 16. * first)
+            - 2. * (f.entered - f.finished);
+        assert!((guarded_net(env, &old) - check).abs() < 1e-7);
+    }
+    let score = |table: &[u8]| (guarded_net(&stable, table) + guarded_net(&moving, table)) / 2.;
+    let mut best = (f64::NEG_INFINITY, 0, 0);
+    for hit in 1..=32 {
+        for miss in 1..=32 / hit {
+            let net = score(&boundary_screen(hit, miss));
+            if net > best.0 {
+                best = (net, hit, miss);
+            }
+        }
+    }
+    println!("GUARD24 original={:.6} best={best:.6?}", score(&old));
+    let chosen = boundary_screen(best.1, best.2);
+    let low = guarded_net(&stable, &chosen);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let env = Pause::new(flip);
+        let high = guarded_net(&env, &chosen);
+        let gain = (low + high) / 2.;
+        println!(
+            "GUARD24 flip={flip} low={low:.5} high={high:.5} gain={gain:.6} total={:.6}",
+            gain + (stable.net + env.net) / 2.
+        );
+    }
+}
