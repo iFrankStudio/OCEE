@@ -2454,6 +2454,8 @@ fn cohort_policy_counter() {
 // Each layer contains first arrivals after d valid observations. Paths with
 // no valid observation move down the calendar within the current layer.
 struct Valid {
+    exposure: Vec<f64>,
+    cross: Vec<f64>,
     gross: Vec<f64>,
     cost: f64,
     groups: f64,
@@ -2469,11 +2471,14 @@ fn valid_samples(env: &Pause, limit: usize) -> Vec<Valid> {
     let mut samples = 0.;
     for n in 1..=limit {
         let mut next = vec![[0.; 2]; (n + 1) * len];
+        let mut exposure = vec![0.; n];
+        let mut cross = vec![0.; n + 1];
         let before = layer.iter().flatten().sum::<f64>();
         for r in (1..len).rev() {
             for k in 0..n {
                 let w = layer[k * len + r];
                 let at = w[0] + w[1];
+                exposure[k] += at;
                 groups += at;
                 samples += first * at;
                 for event in 0..3 {
@@ -2487,6 +2492,10 @@ fn valid_samples(env: &Pause, limit: usize) -> Vec<Valid> {
                         }),
                         env.flip,
                     );
+                    if event == 2 {
+                        let v = env.future[r - 1];
+                        cross[k + 1] += after[0] * v[0] + after[1] * v[1];
+                    }
                     let dest = match event {
                         0 => &mut layer[k * len + r - 1],
                         1 => &mut next[k * len + r - 1],
@@ -2524,6 +2533,8 @@ fn valid_samples(env: &Pause, limit: usize) -> Vec<Valid> {
         let cost = 13. * groups + 19. * samples + 6. * finished;
         assert!((cost - (13. + 19. * first) * groups - 6. * finished).abs() < 1e-7);
         history.push(Valid {
+            exposure,
+            cross,
             gross,
             cost,
             groups,
@@ -2541,12 +2552,46 @@ fn cohort_policy_valid() {
     for flip in [0.0005, 0.001, 0.0025] {
         let moving = Pause::new(flip);
         let other = valid_samples(&moving, 48);
+        let mut internal = (f64::NEG_INFINITY, 0, 0, 0, 0., 0., 0.);
         let mut best = (f64::NEG_INFINITY, 0, 0, 0., 0., 0.);
         for (i, (a, b)) in fixed.iter().zip(&other).enumerate() {
             let cost = (a.cost + b.cost) / 2.;
             let mut gain = 0.;
             for cut in (1..=i + 1).rev() {
                 gain += (a.gross[cut] + b.gross[cut]) / 2.;
+                let n = i + 1;
+                let nodes = cut * (n + 1 - cut);
+                if let Some((_, price)) = [
+                    (7, 25),
+                    (11, 27),
+                    (15, 28),
+                    (19, 30),
+                    (23, 31),
+                    (41, 39),
+                    (60, 46),
+                ]
+                .into_iter()
+                .find(|(size, _)| nodes <= *size)
+                {
+                    let (ga, ea) = early_value(&fixed, n, cut);
+                    let (gb, eb) = early_value(&other, n, cut);
+                    let gross = (ga + gb) / 2.;
+                    let active = (ea + eb) / 2.;
+                    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+                    let net = gross - active * (13. + first * price as f64);
+                    assert!(active <= (a.groups + b.groups) / 2. + 1e-9);
+                    if net > internal.0 {
+                        internal = (
+                            net,
+                            n,
+                            cut,
+                            price,
+                            gross,
+                            active,
+                            net + (stable.net + moving.net) / 2.,
+                        );
+                    }
+                }
                 if gain - cost > best.0 {
                     best = (
                         gain - cost,
@@ -2560,10 +2605,28 @@ fn cohort_policy_valid() {
             }
         }
         println!(
-            "VALID23 flip={flip} best={best:.7?} slack={:.6} conditional_groups={:.3} total={:.6}",
+            "VALID23 internal={internal:.6?} flip={flip} best={best:.7?} slack={:.6} conditional_groups={:.3} total={:.6}",
             best.0 / best.4,
             best.4 / best.5,
             best.0 + (stable.net + moving.net) / 2.
         );
     }
+}
+
+// Before observation d+1, the prefix is still live iff neither boundary
+// has been crossed. Both counts are monotone, including with changing h.
+fn early_value(history: &[Valid], n: usize, cut: usize) -> (f64, f64) {
+    let mut gross = 0.;
+    let mut active = 0.;
+    for (d, item) in history[..n].iter().enumerate() {
+        if d + 1 >= cut {
+            gross += item.cross[cut];
+        }
+        for (k, w) in item.exposure.iter().enumerate() {
+            if k < cut && d - k <= n - cut {
+                active += w;
+            }
+        }
+    }
+    (gross, active)
 }
