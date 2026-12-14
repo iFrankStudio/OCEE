@@ -2450,3 +2450,120 @@ fn cohort_policy_counter() {
         );
     }
 }
+
+// Each layer contains first arrivals after d valid observations. Paths with
+// no valid observation move down the calendar within the current layer.
+struct Valid {
+    gross: Vec<f64>,
+    cost: f64,
+    groups: f64,
+    finished: f64,
+}
+fn valid_samples(env: &Pause, limit: usize) -> Vec<Valid> {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let len = env.stop.len();
+    let mut layer = env.stop.clone();
+    let mut history = vec![];
+    let mut groups = 0.;
+    let mut samples = 0.;
+    for n in 1..=limit {
+        let mut next = vec![[0.; 2]; (n + 1) * len];
+        let before = layer.iter().flatten().sum::<f64>();
+        for r in (1..len).rev() {
+            for k in 0..n {
+                let w = layer[k * len + r];
+                let at = w[0] + w[1];
+                groups += at;
+                samples += first * at;
+                for event in 0..3 {
+                    let after = change(
+                        [0, 1].map(|j| {
+                            w[j] * match event {
+                                0 => 1. - first,
+                                1 => first - both[j],
+                                _ => both[j],
+                            }
+                        }),
+                        env.flip,
+                    );
+                    let dest = match event {
+                        0 => &mut layer[k * len + r - 1],
+                        1 => &mut next[k * len + r - 1],
+                        _ => &mut next[(k + 1) * len + r - 1],
+                    };
+                    for j in 0..2 {
+                        dest[j] += after[j];
+                    }
+                }
+            }
+        }
+        let expired = (0..n)
+            .map(|k| layer[k * len].iter().sum::<f64>())
+            .sum::<f64>();
+        let finished = next.iter().flatten().sum::<f64>();
+        assert!((before - expired - finished).abs() < 1e-10);
+        if n == 1 {
+            let expected = env
+                .stop
+                .iter()
+                .enumerate()
+                .map(|(r, w)| (w[0] + w[1]) * (1. - (1. - first).powi(r as i32)))
+                .sum::<f64>();
+            assert!((expected - finished).abs() < 1e-10);
+        }
+        let gross = next
+            .chunks_exact(len)
+            .map(|row| {
+                row.iter()
+                    .zip(&env.future)
+                    .map(|(w, v)| w[0] * v[0] + w[1] * v[1])
+                    .sum::<f64>()
+            })
+            .collect();
+        let cost = 13. * groups + 19. * samples + 6. * finished;
+        assert!((cost - (13. + 19. * first) * groups - 6. * finished).abs() < 1e-7);
+        history.push(Valid {
+            gross,
+            cost,
+            groups,
+            finished,
+        });
+        layer = next;
+    }
+    history
+}
+
+#[test]
+fn cohort_policy_valid() {
+    let stable = Pause::new(0.);
+    let fixed = valid_samples(&stable, 48);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let other = valid_samples(&moving, 48);
+        let mut best = (f64::NEG_INFINITY, 0, 0, 0., 0., 0.);
+        for (i, (a, b)) in fixed.iter().zip(&other).enumerate() {
+            let cost = (a.cost + b.cost) / 2.;
+            let mut gain = 0.;
+            for cut in (1..=i + 1).rev() {
+                gain += (a.gross[cut] + b.gross[cut]) / 2.;
+                if gain - cost > best.0 {
+                    best = (
+                        gain - cost,
+                        i + 1,
+                        cut,
+                        cost,
+                        (a.groups + b.groups) / 2.,
+                        (a.finished + b.finished) / 2.,
+                    );
+                }
+            }
+        }
+        println!(
+            "VALID23 flip={flip} best={best:.7?} slack={:.6} conditional_groups={:.3} total={:.6}",
+            best.0 / best.4,
+            best.4 / best.5,
+            best.0 + (stable.net + moving.net) / 2.
+        );
+    }
+}
