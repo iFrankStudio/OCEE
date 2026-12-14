@@ -1604,3 +1604,146 @@ fn cohort_policy_expiry() {
         println!("EXP22 flip={flip} original={reference:.3} fixed={fixed:.3?} free={free:.3?} timed={timed:.3?}");
     }
 }
+
+// Probabilities below are for one ordered prefix, not all permutations.
+// When h stays fixed, ordering carries no further information at given d,k.
+fn sampling_plan(
+    g: usize,
+    cap: usize,
+    fee: f64,
+    arrivals: &[[(f64, f64); 129]; 2],
+) -> (f64, Vec<u8>) {
+    let (pay, _, p) = cohort_inputs();
+    let mut values = vec![0.; cap + 2];
+    let mut ids = vec![usize::MAX; cap + 2];
+    let mut rows = vec![];
+    let run = usize::MAX;
+    let stop = run - 1;
+    for d in (0..=cap).rev() {
+        for k in 0..=d {
+            let mut abandon = 0.;
+            let mut price = 0.;
+            for j in 0..2 {
+                let likelihood = p[j].powi(k as i32) * (1. - p[j]).powi((d - k) as i32) / 2.;
+                let remaining = if d == 0 { g as f64 } else { arrivals[j][d].0 };
+                abandon -= likelihood * pay[j] * remaining;
+                price += likelihood * fee * arrivals[j][d + 1].1;
+            }
+            let buy = values[k] + values[k + 1] - price;
+            if d < cap && buy > abandon.max(0.) {
+                values[k] = buy;
+                let pair = [ids[k], ids[k + 1]];
+                ids[k] = rows.len();
+                rows.push(pair);
+            } else {
+                values[k] = abandon.max(0.);
+                ids[k] = if abandon > 0. { stop } else { run };
+            }
+        }
+    }
+    // Drop unreachable subtrees before counting program bytes.
+    let mut used = vec![false; rows.len()];
+    if ids[0] >= stop {
+        return (values[0], vec![]);
+    }
+    used[ids[0]] = true;
+    for i in (0..rows.len()).rev() {
+        if used[i] {
+            for id in rows[i] {
+                if id < stop {
+                    used[id] = true;
+                }
+            }
+        }
+    }
+    let mut codes = vec![0; rows.len()];
+    let mut pairs = vec![];
+    for (i, row) in rows.into_iter().enumerate() {
+        if !used[i] {
+            continue;
+        }
+        let pair = row.map(|x| {
+            if x == run {
+                KEEP
+            } else if x == stop {
+                SWITCH_RULE
+            } else {
+                codes[x]
+            }
+        });
+        let index = pairs.iter().position(|x| *x == pair).unwrap_or_else(|| {
+            pairs.push(pair);
+            pairs.len() - 1
+        });
+        if index >= 127 {
+            return (values[0], vec![]);
+        }
+        codes[i] = (2 * index) as u8;
+    }
+    assert_eq!(codes[ids[0]] as usize + 2, pairs.len() * 2);
+    (values[0], pairs.into_iter().flatten().collect())
+}
+
+fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64) {
+    let (pay, sw, last) = cohort_inputs();
+    let n = table.len() / 2;
+    let mut mass = vec![[0.; 2]; n + 2];
+    mass[n - 1] = [0.5; 2];
+    let mut next = mass.clone();
+    let mut records = 0.;
+    let mut gross = 0.;
+    for _ in 0..g {
+        next.fill([0.; 2]);
+        for j in 0..2 {
+            gross -= pay[j] * mass[n + 1][j];
+            next[n][j] = mass[n][j];
+            next[n + 1][j] = mass[n + 1][j];
+            for i in 0..n {
+                let w = mass[i][j];
+                next[i][j] += w * (1. - sw[j]);
+                records += w * sw[j];
+                for flag in 0..2 {
+                    let dest = match table[2 * i + flag] {
+                        KEEP => n,
+                        SWITCH_RULE => n + 1,
+                        id => id as usize / 2,
+                    };
+                    next[dest][j] += w * sw[j] * if flag == 1 { last[j] } else { 1. - last[j] };
+                }
+            }
+        }
+        for w in &mut next {
+            *w = change(*w, flip);
+        }
+        std::mem::swap(&mut mass, &mut next);
+    }
+    assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-8);
+    (gross - fee * records, records)
+}
+
+#[test]
+fn cohort_policy_adaptive() {
+    let (_, sw, _) = cohort_inputs();
+    for g in [128, 256, 325, 512, 1024] {
+        let arrivals = sw.map(|p| opportunities(p, g)[g]);
+        let ideal = sampling_plan(g, 48, 16., &arrivals).0;
+        let mut best = (0., 0, 0, vec![]);
+        for (size, price) in [11, 15, 19, 23].into_iter().zip(TARIFFS) {
+            for cap in 1..=48 {
+                let (net, table) = sampling_plan(g, cap, (price - 44) as f64, &arrivals);
+                if !table.is_empty() && table.len() <= 2 * size && net > best.0 {
+                    best = (net, cap, price - 44, table);
+                }
+            }
+        }
+        let (net, cap, fee, table) = best;
+        assert!(net <= ideal + 1e-7);
+        if net > 0. {
+            let (actual, records) = replay_groups(&table, g, fee as f64, 0.);
+            assert!((actual - net).abs() < 1e-6);
+            println!("AUTO22 g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} table={table:?}");
+        } else {
+            println!("AUTO22 g={g} ideal={ideal:.4} net=0");
+        }
+    }
+}
