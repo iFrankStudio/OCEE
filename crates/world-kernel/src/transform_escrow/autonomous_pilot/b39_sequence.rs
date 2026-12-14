@@ -549,3 +549,41 @@ fn sequence_batch() {
         }
     }
 }
+
+// Incremental batch debits from sequence_batch. Zero means no read.
+const READS: [(usize, f64); 5] = [(0, 0.), (1, 94.), (8, 182.), (32, 484.), (65, 903.)];
+
+#[test]
+fn sequence_scale() {
+    let law = market(256);
+    let e = classifier(&law);
+    let table = fixed_table(e);
+    let menu = menus(&law);
+    let values = READS.map(|(n, cost)| {
+        let (x, _) = fixed_run(e, &table, n);
+        let result = evaluate_history(&menu, &x, &x);
+        if n <= 1 {
+            assert!(result.mean.abs() < 1e-9);
+        }
+        let threshold = if result.mean > 0. {
+            (cost / result.mean).ceil() as usize
+        } else {
+            0
+        };
+        println!(
+            "SCALE n={n} cost={cost} first={threshold} mean={} pay={:?}",
+            result.mean, result.pay
+        );
+        (n, cost, result)
+    });
+    for targets in [1., 128., 256., 432., 512., 1024.] {
+        let mut best = (0, 0., [0.; 2]);
+        for (n, cost, result) in &values {
+            let net = targets * result.mean - cost;
+            if net > best.1 {
+                best = (*n, net, result.pay.map(|x| targets * x - cost));
+            }
+        }
+        println!("SCALE targets={targets} best={best:.5?}");
+    }
+}
