@@ -419,3 +419,64 @@ fn sequence_fixed() {
         );
     }
 }
+
+fn vote_program(table: Option<&[u8]>) -> Program {
+    let mut p = compact_sampler(table);
+    let plan = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "plan")
+        .unwrap();
+    for i in &mut plan.instructions {
+        match i.id {
+            10 => i.op = Op::ConstU32(2),
+            11 => i.op = Op::ByteAt(2, 10),
+            _ => {}
+        }
+    }
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn sequence_native() {
+    let table = fixed_table(classifier(&market(256)));
+    let program = vote_program(Some(&table));
+    let vm = isolated(program.clone(), 8);
+    for (i, &expected) in table.iter().enumerate() {
+        let (Value::Bytes(out), _) =
+            ocee_organism_vm::run_isolated(&vm, vec![0, (i & !1) as u8, (i % 2) as u8], 10000)
+                .unwrap()
+        else {
+            panic!("missing output")
+        };
+        assert_eq!(out, [0, 0, 0, 0, expected]);
+        assert!(expected % 2 == 0 && usize::from(expected) + 1 < table.len());
+    }
+    let mut state = 0;
+    for fee in [8, 120] {
+        for vote in [0, 1] {
+            let orders = orders(4);
+            let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+            let mut cost = [0; 2];
+            let input = [state, vote];
+            let index = state + vote;
+            for (i, root) in [vote_program(None), program.clone()]
+                .into_iter()
+                .enumerate()
+            {
+                let (batch, out) =
+                    execute_batch(Policy::Calibrate, 64, fee, &orders, 120, root, Some(&input));
+                assert_eq!(batch.path, raw.path);
+                assert_eq!(batch.costs, raw.costs);
+                assert_eq!(out, [if i == 0 { index } else { table[index as usize] }]);
+                cost[i] = batch.total() as i64 - raw.total() as i64;
+            }
+            state = table[index as usize];
+            println!(
+                "NATIVE input={input:?} fee={fee} state={state} costs={cost:?} lookup={}",
+                cost[1] - cost[0]
+            );
+        }
+    }
+}
