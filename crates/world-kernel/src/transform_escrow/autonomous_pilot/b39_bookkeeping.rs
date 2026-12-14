@@ -3380,7 +3380,8 @@ fn cohort_policy_lookup() {
     lookup_cost(Lookup24::Conditional, 1, 62, None);
     let (install, base, _) = measured[0];
     let envs = [0., 0.0005].map(Pause::new);
-    for (setup, skip, hit) in measured {
+    println!("LOOK24 base_setup={install} base_run={base}");
+    for (setup, skip, hit) in measured.into_iter().skip(1) {
         let gain = |extra| {
             envs.iter()
                 .map(|e| {
@@ -3527,9 +3528,9 @@ fn stream_program(limit: u32, active: bool) -> Program {
     program
 }
 
-fn stream_bill(trace: &[[u8; 2]], active: bool) -> (i64, i64) {
+fn stream_bill(trace: &[[u8; 2]], active: bool, limit: u32) -> (i64, i64) {
     let mut w = routing_world(false);
-    let root = stream_program(trace.len() as u32, active);
+    let root = stream_program(limit, active);
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
     for (key, bytes) in [
@@ -3607,8 +3608,117 @@ fn cohort_policy_stream() {
         let mut trace = vec![[10, 1]; skip];
         trace.extend(vec![[1, 1]; hit]);
         trace.extend(vec![[1, 10]; miss]);
-        let (base, normal) = stream_bill(&trace, false);
-        let (install, run) = stream_bill(&trace, true);
+        let n = trace.len() as u32;
+        let terminal = hit == 4 || miss == 8;
+        let (base, normal) = stream_bill(&trace, false, n);
+        let (install, run) = stream_bill(&trace, true, if terminal { 60 } else { n });
+        assert_eq!(install - base, 60);
+        assert_eq!(normal, 5 + 12 * n as i64);
+        assert_eq!(
+            run - normal,
+            3 + n as i64 + 16 * (hit + miss) as i64 - i64::from(terminal)
+        );
         println!("STREAM24 skip={skip} hit={hit} miss={miss} base={base} setup={} normal={normal} extra={}",install-base,run-normal);
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Flow24 {
+    gross: f64,
+    entered: f64,
+    groups: f64,
+    finished: f64,
+    resumed: f64,
+}
+impl Flow24 {
+    fn net(self, shared: bool) -> f64 {
+        let valid = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+        // Includes installation only upon entry; the dedicated arm also
+        // pays for producing the input file, three A per version.
+        let (setup, step) = if shared {
+            (60. + 3., 1.)
+        } else {
+            (135. + 8., 16.)
+        };
+        self.gross - self.entered * setup - self.groups * (step + 16. * valid) + self.finished
+    }
+}
+
+fn stream_flow(env: &Pause) -> Vec<Flow24> {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let mut out = vec![Flow24::default(); 60];
+    for initial in 0..2 {
+        let mut w = [[0.; 2]; 32];
+        w[0][initial] = 1.;
+        let mut totals = Flow24::default();
+        totals.entered = env.stop[1..].iter().map(|x| x[initial]).sum();
+        for age in 1..=60 {
+            let mut next = [[0.; 2]; 32];
+            let mut yes = [0.; 2];
+            let mut no = 0.;
+            let active = w.iter().flatten().sum::<f64>();
+            for i in 0..32 {
+                for j in 0..2 {
+                    let x = w[i][j];
+                    next[i][j] += x * (1. - first);
+                    if i < 24 {
+                        next[i + 8][j] += x * both[j];
+                    } else {
+                        yes[j] += x * both[j];
+                    }
+                    if i % 8 < 7 {
+                        next[i + 1][j] += x * (first - both[j]);
+                    } else {
+                        no += x * (first - both[j]);
+                    }
+                }
+            }
+            let resume = change(yes, env.flip);
+            let done = no + yes[0] + yes[1];
+            w = next.map(|x| change(x, env.flip));
+            assert!((active - done - w.iter().flatten().sum::<f64>()).abs() < 1e-9);
+            for r in age..env.stop.len() {
+                let p = env.stop[r][initial];
+                let v = env.future[r - age];
+                totals.gross += p * (v[0] * resume[0] + v[1] * resume[1]);
+                totals.groups += p * active;
+                totals.finished += p * done;
+                totals.resumed += p * (yes[0] + yes[1]);
+            }
+            let row = &mut out[age - 1];
+            row.gross += totals.gross;
+            row.entered += totals.entered;
+            row.groups += totals.groups;
+            row.finished += totals.finished;
+            row.resumed += totals.resumed;
+        }
+    }
+    out
+}
+
+#[test]
+fn cohort_policy_stream_value() {
+    let mut trace = vec![[10, 1]; 60];
+    for d in [1, 4, 7, 19, 25, 43, 50] {
+        trace[d] = [1, 10];
+    }
+    for d in [3, 18, 27] {
+        trace[d] = [1, 1];
+    }
+    let (_, normal) = stream_bill(&trace, false, 60);
+    let (_, run) = stream_bill(&trace, true, 60);
+    assert_eq!(run - normal, 223);
+    let stable = Pause::new(0.);
+    let s = stream_flow(&stable);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let m = stream_flow(&moving);
+        for shared in [false, true] {
+            let net = |i: usize| (s[i].net(shared) + m[i].net(shared)) / 2.;
+            let best = (0..60).max_by(|&a, &b| net(a).total_cmp(&net(b))).unwrap();
+            let entry = s[best].entered + m[best].entered;
+            println!("FLOW24 flip={flip} shared={shared} cap={} gain={:.6} total={:.6} at60={:.6} groups={:.5} unresolved={:.5} resume={:.5}",best+1,net(best),net(best)+(stable.net+moving.net)/2.,net(59),(s[best].groups+m[best].groups)/entry,1.-(s[best].finished+m[best].finished)/entry,(s[best].resumed+m[best].resumed)/entry);
+        }
     }
 }
