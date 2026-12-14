@@ -1809,3 +1809,58 @@ fn cohort_policy_stage() {
         }
     }
 }
+
+#[test]
+fn cohort_policy_native() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    for a in [1u8, 2] {
+        // Row i in 0..5 needs i+1 consecutive exits to keep the policy.
+        // Rows 5 and above implement the initial screen.
+        let mut table = vec![];
+        for i in 0..5 + a {
+            let miss = if i < 5 { SWITCH_RULE } else { 8 };
+            let exit = if i == 0 || i == 5 { KEEP } else { 2 * (i - 1) };
+            table.extend([miss, exit]);
+        }
+        let root = decision_vm(&table);
+        let vm = isolated(root.clone(), 120);
+        for d in 0..5 + a {
+            for x in [0, 1, 2, 4, 6, 8, 10] {
+                let out = isolated_bytes(&vm, &[x, 2 * d]);
+                if x == 10 {
+                    if d == 5 || d == 0 {
+                        assert_eq!(out, [1, KEEP]);
+                    } else {
+                        assert_eq!(out, [1, 2 * d - 2]);
+                    }
+                } else {
+                    assert_eq!(out, [0, if d >= 5 { 8 } else { SWITCH_RULE }]);
+                }
+            }
+        }
+        let mut id = 2 * (4 + a);
+        let mut fee = None;
+        for i in 1..a + 5 {
+            let x = if i == a { 1 } else { 10 };
+            let (out, debit) = native(&raw, root.clone(), 120, &[x, id]);
+            assert_eq!(*fee.get_or_insert(debit - base), debit - base);
+            id = out[1];
+            assert!(id < KEEP);
+        }
+        assert_eq!(id, 0);
+        let fee = fee.unwrap() as f64;
+        for (x, target) in [(1, SWITCH_RULE), (10, KEEP)] {
+            let (out, debit) = native(&raw, root.clone(), 120, &[x, id]);
+            assert_eq!(out[1], target);
+            assert_eq!((debit - base) as f64, fee);
+        }
+        for g in [256, 325, 512] {
+            let (net, records) = replay_groups(&table, g, fee, 0.);
+            let drift = replay_groups(&table, g, fee, 0.0005).0;
+            let reset = replay_groups(&table, g, fee, 0.5).0;
+            assert!(records <= (5 + a) as f64 && reset < 0.);
+            println!("NATIVE22 a={a} g={g} fee={fee} records={records:.6} net={net:.6} drift={drift:.6} reset={reset:.6} break_even={:.5}",fee+net/records);
+        }
+    }
+}
