@@ -586,16 +586,27 @@ fn history_recheck() {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum Pause {
+    Fixed(usize),
+    Permanent,
+    Direction,
+    FreePair,
+}
+#[derive(Clone, Copy, Debug)]
 struct Route {
     start: usize,
-    pause: Option<usize>,
+    pause: Pause,
     fallback: usize,
 }
 
 impl Route {
     // Indices are half the VM byte. For permanent use state 5 is absorbing.
     fn visits(self, h: f64) -> Vec<[f64; 2]> {
-        let len = 5 + self.pause.unwrap_or(1);
+        let len = 5 + match self.pause {
+            Pause::Fixed(n) => n,
+            Pause::FreePair => 2,
+            _ => 1,
+        };
         let mut total = vec![[0.; 2]; len];
         let mut mass = total.clone();
         mass[self.start] = [0.5, 0.5];
@@ -605,8 +616,11 @@ impl Route {
                 for j in 0..2 {
                     let w = mass[i][j];
                     total[i][j] += w;
-                    if i == 0 || i > 4 {
-                        let to = if i == 0 || self.pause.is_none() {
+                    if i == 5 && matches!(self.pause, Pause::Direction) {
+                        next[4][j] += w / 2.;
+                        next[5][j] += w / 2.;
+                    } else if i == 0 || i > 4 {
+                        let to = if i == 0 || matches!(self.pause, Pause::Permanent) {
                             i
                         } else {
                             i - 1
@@ -639,7 +653,7 @@ impl Route {
             for (tariff, verify) in [25., 72.].into_iter().enumerate() {
                 let extra = if i <= 4 {
                     verify
-                } else if self.pause.is_some() {
+                } else if matches!(self.pause, Pause::Fixed(_)) {
                     16.
                 } else {
                     0.
@@ -656,16 +670,17 @@ impl Route {
 }
 
 fn price_native(options: &[OptionPay], blind: f64) {
+    direction(options, blind);
     let original = Route {
         start: 1,
-        pause: Some(3),
+        pause: Pause::Fixed(3),
         fallback: 2,
     };
     println!("RAW20 ends={:.4?}", original.evaluate(options, blind));
     let mut best = [[(f64::NEG_INFINITY, original, [0.; 2]); 2]; 2];
     for start in 1..=4 {
         for fallback in 0..=3 {
-            for pause in (0..=32).map(Some).chain([None]) {
+            for pause in (0..=32).map(Pause::Fixed).chain([Pause::Permanent]) {
                 let route = Route {
                     start,
                     pause,
@@ -673,7 +688,7 @@ fn price_native(options: &[OptionPay], blind: f64) {
                 };
                 for (tariff, ends) in route.evaluate(options, blind).into_iter().enumerate() {
                     let mean = (ends[0] + ends[1]) / 2.;
-                    let record = &mut best[tariff][usize::from(pause.is_none())];
+                    let record = &mut best[tariff][usize::from(matches!(pause, Pause::Permanent))];
                     if mean > record.0 {
                         *record = (mean, route, ends);
                     }
@@ -688,5 +703,54 @@ fn price_native(options: &[OptionPay], blind: f64) {
                 mean.max(0.)
             );
         }
+    }
+}
+
+fn direction(options: &[OptionPay], blind: f64) {
+    for pause in [Pause::Fixed(2), Pause::FreePair, Pause::Direction] {
+        let mut best = [(f64::NEG_INFINITY, 0, 0, [0.; 2]); 2];
+        for start in 1..=4 {
+            for fallback in 0..=3 {
+                let route = Route {
+                    start,
+                    pause,
+                    fallback,
+                };
+                for (rec, ends) in best.iter_mut().zip(route.evaluate(options, blind)) {
+                    let mean = (ends[0] + ends[1]) / 2.;
+                    if mean > rec.0 {
+                        *rec = (mean, start, fallback, ends);
+                    }
+                }
+            }
+        }
+        println!("EVENT20 pause={pause:?} best={best:.5?}");
+    }
+}
+
+#[test]
+fn history_recheck_event() {
+    // 0 is a recheck, 1 a purchase without verification, 10 exits.
+    let settle = settlement(&[1, 10, 4, 10, 6, 10, 8, 10, 1, 10]);
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut state = 2;
+    for (t, expected) in [4, 6, 8, 1, 1, 0, 1, 0, 10].into_iter().enumerate() {
+        let f = u8::from(matches!(t, 1 | 3 | 5 | 7));
+        let (out, price) = native(&raw, arithmetic(false), 120, &[f]);
+        assert_eq!(price, 41);
+        assert_eq!(out, [1 - f]);
+        state = match state {
+            1 => out[0],
+            0 | 2 | 4 | 6 | 8 => {
+                let actual = if t == 8 { 1 - f } else { f };
+                let (result, paid) = native(&raw, settle.clone(), 120, &[f, actual, state]);
+                assert_eq!(paid, 72);
+                assert_eq!(result[0], f ^ actual);
+                result[1]
+            }
+            _ => panic!("unexpected purchase after exit"),
+        };
+        assert_eq!(state, expected);
+        println!("BIT20 t={t} state={state}");
     }
 }
