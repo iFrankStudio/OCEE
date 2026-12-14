@@ -11,6 +11,7 @@ enum Policy {
     Inspect,
     Ledger,
     Lean,
+    Marginal,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -96,7 +97,12 @@ fn trader(policy: Policy, count: u32) -> Program {
         i(18, Op::ConstU32(29)),
         i(19, Op::Slice(2, 17, 18)),
     ]);
-    let blocks = if policy == Policy::Lean {
+    let marginal = policy == Policy::Marginal;
+    if marginal {
+        offer.drain(..5);
+        offer.push(i(44, Op::ConstU32(0)));
+    }
+    let mut blocks = if policy == Policy::Lean {
         // Direct lookup baseline pays for neither a journal nor a verifier.
         let plain = |next: &str, next_args| Terminator::Yield {
             call: WorldCall::ReadBinary,
@@ -215,7 +221,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                     i(
                         11,
                         match policy {
-                            Policy::Ledger => Op::Div(81, 80),
+                            Policy::Ledger | Policy::Marginal => Op::Div(81, 80),
                             Policy::Inspect => Op::ConstU32(0),
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
@@ -314,6 +320,40 @@ fn trader(policy: Policy, count: u32) -> Program {
             ),
         ]
     };
+    if marginal {
+        for q in &mut blocks {
+            match q.id.as_str() {
+                "round" => {
+                    if let Terminator::RepeatBounded { done_args, .. } = &mut q.terminator {
+                        *done_args = vec![80, 81];
+                    }
+                }
+                "book" => {
+                    q.instructions = vec![i(22, Op::ConstU32(0)), i(23, Op::EqU32(87, 22))];
+                    q.terminator = branch(
+                        23,
+                        "round",
+                        vec![86, 81, 82, 83],
+                        "round",
+                        vec![80, 86, 82, 83],
+                    );
+                }
+                "done" => {
+                    *q = block(
+                        "done",
+                        vec![u(80), u(81)],
+                        vec![
+                            i(10, Op::PackU16Le(80)),
+                            i(11, Op::PackU16Le(81)),
+                            i(12, Op::Concat(10, 11)),
+                        ],
+                        Terminator::Return { value: 12 },
+                    )
+                }
+                _ => {}
+            }
+        }
+    }
     let p = Program {
         format_version: 1,
         entry_function: "main".into(),
@@ -396,6 +436,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     let mut path = String::new();
     let mut journal = vec![];
     let (mut direct, mut checked) = (0, 0);
+    let mut route = 0;
     let mut subtotal = 0;
     let mut reads = vec![];
     while w.state.step < 127 {
@@ -408,6 +449,9 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
             Some(Action::Read { key, .. }) => {
                 assert!(t.gas_charged < 256 && t.vm_gas_charged < 256);
                 assert_eq!(t.a_credited, 0);
+                if key == PROOF || key == SOURCE {
+                    route += t.gas_charged + t.vm_gas_charged;
+                }
                 if key == PROOF {
                     assert_eq!(t.gas_charged, fee);
                 }
@@ -427,7 +471,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     && match policy {
                         Policy::Lean | Policy::Search => false,
                         Policy::Inspect => true,
-                        Policy::Ledger => checked < direct,
+                        Policy::Ledger | Policy::Marginal => checked < direct,
                     };
                 let mut expected = vec![OFFER];
                 if buy {
@@ -439,11 +483,17 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                 }
                 assert_eq!(reads, expected);
                 reads.clear();
-                if buy {
-                    checked = subtotal;
+                let observed = if policy == Policy::Marginal {
+                    route
                 } else {
-                    direct = subtotal;
+                    subtotal
+                };
+                if buy {
+                    checked = observed;
+                } else {
+                    direct = observed;
                 }
+                route = 0;
                 path.push(if !buy {
                     'S'
                 } else if miss {
@@ -472,6 +522,12 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         }
     }
     assert_eq!(costs.len(), values.len());
+    if policy == Policy::Marginal {
+        journal = [direct, checked]
+            .into_iter()
+            .flat_map(|a| u16::try_from(a).unwrap().to_le_bytes())
+            .collect();
+    }
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
         Some(Value::Bytes(if policy == Policy::Lean {
@@ -489,7 +545,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         tail: subtotal,
         path,
     };
-    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} tail={subtotal} total={}",values.len(),result.path,result.costs,result.total());
+    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
     result
 }
 
@@ -524,5 +580,24 @@ fn ledger_batch() {
             "AMORT n={n} reset={reset} ledger={ledger} lean={lean} credits={}",
             300 * n
         );
+    }
+}
+
+#[test]
+fn ledger_margin() {
+    for n in 1..=20 {
+        let orders = vec![7; n];
+        let lean = batch(Policy::Lean, 64, 8, &orders).total();
+        let cost = batch(Policy::Marginal, 64, 8, &orders).total();
+        println!(
+            "MARGIN n={n} lean={lean} cost={cost} saving={}",
+            lean as i64 - cost as i64
+        );
+    }
+    for rows in [16, 64] {
+        for fee in [8, 120] {
+            batch(Policy::Marginal, rows, fee, &[7; 6]);
+            batch(Policy::Marginal, rows, fee, &[1, 2, 3, 4, 5, 6]);
+        }
     }
 }
