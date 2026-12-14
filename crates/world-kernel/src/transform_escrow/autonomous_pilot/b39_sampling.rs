@@ -596,3 +596,123 @@ fn sampling_select() {
         }
     }
 }
+
+// Fixed actions before the next paid decision. No state advances based
+// on prices during these open-loop actions. Empty successors end the chain.
+const SEGMENTS: [(&str, Option<[u8; 2]>); 15] = [
+    ("", Some([1, 2])),
+    ("", Some([3, 4])),
+    ("", Some([4, 5])),
+    ("", Some([6, 7])),
+    ("RRRRR", None),
+    ("", Some([7, 8])),
+    ("V", Some([9, 10])),
+    ("RRRR", None),
+    ("", Some([11, 12])),
+    ("VV", None),
+    ("RR", None),
+    ("L", Some([13, 14])),
+    ("RRR", None),
+    ("L", None),
+    ("R", None),
+];
+
+fn paid_action(action: u8, x: usize) -> (i64, u8) {
+    let fee = [8, 120][x];
+    let values = orders(4);
+    let base = match action {
+        b'R' => Policy::Calibrate,
+        b'V' => Policy::BareVerify,
+        b'L' => Policy::Lean,
+        index => {
+            let ids = SEGMENTS[index as usize].1.unwrap();
+            let (r, out) = execute_batch(
+                Policy::Calibrate,
+                64,
+                fee,
+                &values,
+                120,
+                select_next(ids),
+                Some(&[]),
+            );
+            assert_eq!(out, [ids[x]]);
+            assert_eq!(r.total(), [2431 + 22, 4080 + 22][x]);
+            return (2880 - r.total() as i64, out[0]);
+        }
+    };
+    (
+        2880 - paid_batch(base, 64, fee, &values, 120).total() as i64,
+        0,
+    )
+}
+
+fn execute_tree(bits: u8, mut step: impl FnMut(u8, usize) -> (i64, u8)) -> (i64, String) {
+    let mut id = 0;
+    let mut i = 0;
+    let mut net = 0;
+    let mut trace = String::new();
+    loop {
+        let (fixed, branch) = SEGMENTS[id as usize];
+        for action in fixed.bytes().chain(branch.map(|_| id)) {
+            assert!(i < 7);
+            if i <= 2 {
+                net += step(b'V', 0).0;
+                trace.push('V');
+            }
+            let (gain, next) = step(action, usize::from((bits >> i) & 1));
+            net += gain;
+            if action < 15 {
+                id = next;
+                trace.push('M');
+            } else {
+                trace.push(action as char);
+            }
+            i += 1;
+        }
+        if branch.is_none() {
+            break;
+        }
+    }
+    assert_eq!(i, 7);
+    (net, trace)
+}
+
+#[test]
+fn sampling_tree() {
+    let mut cache = std::collections::BTreeMap::new();
+    let mut totals = [[0.; 3]; 2];
+    for bits in 0..128u8 {
+        let result = execute_tree(bits, |a, x| {
+            *cache.entry((a, x)).or_insert_with(|| paid_action(a, x))
+        });
+        if bits == 0 || bits == 7 {
+            assert_eq!(execute_tree(bits, paid_action), result);
+            println!("TREE_NATIVE bits={bits} result={result:?}");
+        }
+        let k = (bits & 3).count_ones() as usize;
+        let t = bits >> 2;
+        let h = (t ^ ((t << 1) & 31)).count_ones() as usize;
+        for (j, w) in [weight(k + h, 7), weight(k, 2) * weight(h, 5)]
+            .into_iter()
+            .enumerate()
+        {
+            totals[j][0] += w * result.0 as f64;
+            totals[j][1] += w * result.1.matches('M').count() as f64;
+            totals[j][2] += w * (3 * 679 + 7 * 449 - 1649 * bits.count_ones() as i64) as f64;
+        }
+    }
+    let paths: Vec<_> = (0..128u8)
+        .map(|bits| {
+            let k = (bits & 3).count_ones() as usize;
+            let t = bits >> 2;
+            (
+                bits,
+                weight(k + (t ^ ((t << 1) & 31)).count_ones() as usize, 7),
+            )
+        })
+        .collect();
+    let (value, count) = information(&paths, 0, 22.);
+    assert!((totals[0][0] - 3. * 679. - value).abs() < 1e-8);
+    assert!((totals[0][1] - count).abs() < 1e-8);
+    println!("TREE_TOTAL distinct={} results={totals:?}", cache.len());
+}
