@@ -157,3 +157,54 @@ foreach($model in 'fixed','updated','0.1','0.5','0.75','1'){
 |预测|固定矩阵|更新预测|q=0.1|q=0.5|q=0.75|q=1|
 |---|---:|---:|---:|---:|---:|---:|
 |相对净差 A|225.94|191.58|373.03|−237.13|−288.30|−271|
+
+## 12p 间隔两端的可见信息
+
+检验忽略间隔两端的联系是否会改变 12n、12o 的续费结论。冻结已经执行的两个对照，不改原生策略。假设二状态一阶平稳转移、两行独立均匀先验，条件在首批 H，后续只用可见记录 HH--H、HH--HH---H。对每个历史枚举所有隐藏补全和三批未来，按每步对应行的平滑概率连乘后归一化，得到下一批低价概率和购买配对减暂停的期望收益。总计 (4+32)×8 条加权路径。比较忽略间隔的结果，核对预测分布归一和后验符号。此处只在离线分析器中积分，未计入 VM 的计算与存储费用。
+
+以下复算使用 12m 的 HHHHH 前缀作未来差额查表，12n 已核实其与所有隐藏补全相同。12o 第十批前的两段缺口内只执行查表，单批净 −777 A，前缀损益相减抵消，跳过期间没有记忆写入。
+
+```powershell
+function Get-PathWeight([string]$path){
+    $counts=@{HH=1;HC=1;CH=1;CC=1}
+    $w=1.0
+    for($i=1;$i -lt $path.Length;$i++){
+        $src=$path.Substring($i-1,1)
+        $key=$path.Substring($i-1,2)
+        $w*=$counts[$key]/($counts[$src+'H']+$counts[$src+'C'])
+        $counts[$key]++
+    }
+    return $w
+}
+foreach($history in 'HH--H','HH--HH---H'){
+    $gains=@{}
+    if($history.Length -eq 5){
+        foreach($line in Get-Content experiments/E001/local/B39-12m.log){
+            if($line -match '^PAIR tape=HHHHH([CH]{3}) .* delta=(-?\d+)$'){$gains[$Matches[1]]=-[int]$Matches[2]}
+        }
+    }else{
+        foreach($line in Get-Content experiments/E001/local/B39-12o2.log){
+            if($line -match '^EVIDENCE suffix=([CH]{3}) .* delta=(-?\d+)$'){$gains[$Matches[1]]=-[int]$Matches[2]}
+        }
+    }
+    if($gains.Count -ne 8){throw 'Missing future'}
+    $total=$cheap=$gain=$prior=0.0
+    $width=($history -replace 'H','').Length
+    for($mask=0;$mask -lt (1 -shl $width);$mask++){
+        $path=$history
+        for($i=0;$i -lt $width;$i++){
+            $j=$path.IndexOf('-')
+            $path=$path.Remove($j,1).Insert($j,('C','H')[($mask -shr $i) -band 1])
+        }
+        $prior+=Get-PathWeight $path
+        foreach($s in $gains.Keys){
+            $w=Get-PathWeight ($path+$s)
+            $total+=$w
+            if($s.StartsWith('C')){$cheap+=$w}
+            $gain+=$w*$gains[$s]
+        }
+    }
+    if([math]::Abs($total-$prior) -gt 1e-10){throw 'Mass mismatch'}
+    Write-Host $history $total ($cheap/$total) ($gain/$total)
+}
+```
