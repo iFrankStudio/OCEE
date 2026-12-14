@@ -2518,3 +2518,62 @@ fn cohort_policy_age25() {
         }
     }
 }
+
+// Apply the unnormalised transition over gaps 1..limit. Lost mass
+// takes the default retry action, so no conditioning on future arrivals.
+fn recent25(entry: f64, drift: f64, limit: i32) -> [f64; 2] {
+    let mass = 1. - (1. - entry).powi(limit);
+    let moment = gap25(entry, drift) * (1. - ((1. - entry) * (1. - 2. * drift)).powi(limit));
+    [(mass + moment) / 2., (mass - moment) / 2.]
+}
+
+fn clean25(study: &DelayStudy, entry: f64, k: usize, prior: [f64; 2], last: [f64; 2]) -> f64 {
+    let mut w = [0.5; 2];
+    for i in 1..=k {
+        let [same, other] = if i == k { last } else { prior };
+        let [a, b] = [0, 1].map(|j| w[j] * (1. - study.signal[0][j] / entry));
+        w = [a * same + b * other, b * same + a * other];
+    }
+    (0..2)
+        .map(|j| w[j] * (study.payoff[j][1] - study.payoff[j][2]) / entry)
+        .sum()
+}
+
+#[test]
+fn cohort_policy_expiry25() {
+    let entry = entry25();
+    let study = DelayStudy::new(0.05);
+    let base = decision25(study.payoff, [0.5; 2]);
+    assert_eq!(base.1, 2);
+    for drift in [0., 0.001, 0.01, 0.05] {
+        let full = recent25(entry, drift, 4096);
+        let mut upper = 0.;
+        let mut mass = entry;
+        for gap in 1..=4096 {
+            upper += mass * (previous25(&study, (1. - 2. * drift).powi(gap)).0 - base.0) / entry;
+            mass *= 1. - entry;
+        }
+        let mut best = [(0., 0, 0); 3];
+        for k in 1..=8 {
+            let plain = clean25(&study, entry, k, full, full);
+            let flow = |n| online25(&study, entry, k, drift, false, 2, n);
+            let check = (2. * flow(4096) - flow(2048) - base.0) / entry;
+            assert!((check - plain).abs() < 1e-6);
+            for limit in 1..=512 {
+                let short = recent25(entry, drift, limit);
+                let recent = clean25(&study, entry, k, full, short);
+                let all = clean25(&study, entry, k, short, short);
+                for (i, gain) in [plain, recent, all].into_iter().enumerate() {
+                    assert!(gain <= upper + 1e-8);
+                    if gain > best[i].0 {
+                        best[i] = (gain, k, if i == 0 { 0 } else { limit });
+                    }
+                }
+            }
+        }
+        println!(
+            "EXPIRY25 drift={drift} bound={upper:.7} plain/latest/all={best:.8?} paid={:.8}",
+            best.iter().map(|x| x.0).fold(0., f64::max) - 1.
+        );
+    }
+}
