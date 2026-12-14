@@ -3402,3 +3402,213 @@ fn cohort_policy_lookup() {
         );
     }
 }
+
+// One input version per group. The state and tally are forwarded solely
+// through the VM continuation. Both arms compute the same mandatory tally.
+fn stream_program(limit: u32, active: bool) -> Program {
+    let u = |id| Param { id, ty: Type::U32 };
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let ins = |id, op| Instruction { id, op };
+    let args = if active { vec![80, 81] } else { vec![80] };
+    let ctx = || args.iter().copied().map(u).collect::<Vec<_>>();
+    let jump = |target: &str, args| Terminator::Jump {
+        target: target.into(),
+        args,
+    };
+    let mut fb = ctx();
+    fb.push(bytes(2));
+    let mut body = vec![
+        ins(10, Op::ConstU32(1)),
+        ins(11, Op::ByteAt(2, 10)),
+        ins(12, Op::ConstU32(10)),
+        ins(13, Op::Div(11, 12)),
+        ins(14, Op::Add(80, 13)),
+    ];
+    let mut output = vec![ins(15, Op::PackByte(80))];
+    if active {
+        body.push(ins(16, Op::EqU32(13, 10)));
+        output.extend([ins(17, Op::PackByte(81)), ins(18, Op::Concat(15, 17))]);
+    }
+    let mut blocks = vec![
+        Block {
+            id: "entry".into(),
+            params: vec![bytes(0)],
+            instructions: vec![ins(5, Op::ConstU32(0))],
+            terminator: jump("head", vec![5; args.len()]),
+        },
+        Block {
+            id: "head".into(),
+            params: ctx(),
+            instructions: vec![],
+            terminator: Terminator::RepeatBounded {
+                limit,
+                body: "read".into(),
+                body_args: args.clone(),
+                done: "end".into(),
+                done_args: args.clone(),
+            },
+        },
+        Block {
+            id: "read".into(),
+            params: ctx(),
+            instructions: vec![ins(1, literal(b"/self/in"))],
+            terminator: Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![1],
+                next: "first".into(),
+                next_args: args.clone(),
+            },
+        },
+        Block {
+            id: "first".into(),
+            params: fb,
+            instructions: body,
+            terminator: if active {
+                Terminator::Branch {
+                    condition: 16,
+                    if_true: "head".into(),
+                    true_args: vec![14, 81],
+                    if_false: "last".into(),
+                    false_args: vec![14, 81, 2],
+                }
+            } else {
+                jump("head", vec![14])
+            },
+        },
+        Block {
+            id: "end".into(),
+            params: ctx(),
+            instructions: output,
+            terminator: Terminator::Return {
+                value: if active { 18 } else { 15 },
+            },
+        },
+    ];
+    if active {
+        blocks.push(Block {
+            id: "last".into(),
+            params: vec![u(80), u(81), bytes(2)],
+            instructions: vec![
+                ins(20, Op::ConstU32(2)),
+                ins(21, Op::ByteAt(2, 20)),
+                ins(22, Op::ConstU32(10)),
+                ins(23, Op::Div(21, 22)),
+                ins(24, Op::Add(81, 23)),
+                ins(25, literal(&recovery_table())),
+                ins(26, Op::ByteAt(25, 24)),
+                ins(27, Op::ConstU32(254)),
+                ins(28, Op::Div(26, 27)),
+                ins(29, Op::ConstU32(0)),
+                ins(30, Op::EqU32(28, 29)),
+            ],
+            terminator: Terminator::Branch {
+                condition: 30,
+                if_true: "head".into(),
+                true_args: vec![80, 26],
+                if_false: "end".into(),
+                false_args: vec![80, 26],
+            },
+        });
+    }
+    let program = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::Bytes,
+            blocks,
+        }],
+    };
+    program.validate().unwrap();
+    program
+}
+
+fn stream_bill(trace: &[[u8; 2]], active: bool) -> (i64, i64) {
+    let mut w = routing_world(false);
+    let root = stream_program(trace.len() as u32, active);
+    let hash = root.content_hash().unwrap();
+    let mut setup = 0;
+    for (key, bytes) in [
+        (format!("/self/versions/{hash}"), root.canonical_bytes()),
+        ("/self/active".into(), hash.into_bytes()),
+    ] {
+        let t = w.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        }));
+        assert_eq!(t.code, Code::Ok);
+        setup += t.gas_charged;
+    }
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut runtime = 0;
+    let mut id = 0;
+    let mut exits = 0;
+    let table = recovery_table();
+    for (i, &[first, last]) in trace.iter().enumerate() {
+        let write = Action::Write {
+            actor: ORGANISM_ID,
+            key: "/self/in".into(),
+            bytes: vec![first, last],
+            expected_version: (i as u64).checked_sub(1),
+        };
+        let t = w.tick(Some(write.clone()));
+        assert_eq!(t, replay.tick(Some(write)));
+        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.gas_charged, 3);
+        let read = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(read, replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(read.code, Code::Ok);
+        assert_eq!(read.payload, [first, last]);
+        runtime += read.gas_charged + read.vm_gas_charged;
+        if i == trace.len() / 2 {
+            replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+        }
+        if first == 10 {
+            exits += 1;
+        } else {
+            id = table[id as usize + usize::from(last == 10)];
+        }
+    }
+    let t = w.tick_autonomous(ORGANISM_ID);
+    assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+    assert_eq!(t.code, Code::Ok);
+    runtime += t.gas_charged + t.vm_gas_charged;
+    let expected = if active { vec![exits, id] } else { vec![exits] };
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::Bytes(expected))
+    );
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(
+        w.state.nodes[&NodeId::A].gas_available,
+        3000 - setup - runtime - 3 * trace.len() as u64
+    );
+    (setup as i64, runtime as i64)
+}
+
+#[test]
+fn cohort_policy_stream() {
+    for (skip, hit, miss) in [
+        (1, 0, 0),
+        (2, 0, 0),
+        (0, 1, 0),
+        (1, 1, 0),
+        (0, 4, 0),
+        (0, 0, 8),
+        (49, 3, 8),
+        (60, 0, 0),
+    ] {
+        let mut trace = vec![[10, 1]; skip];
+        trace.extend(vec![[1, 1]; hit]);
+        trace.extend(vec![[1, 10]; miss]);
+        let (base, normal) = stream_bill(&trace, false);
+        let (install, run) = stream_bill(&trace, true);
+        println!("STREAM24 skip={skip} hit={hit} miss={miss} base={base} setup={} normal={normal} extra={}",install-base,run-normal);
+    }
+}
