@@ -41,13 +41,17 @@ fn choose(
 }
 
 fn allocate(fee: f64) -> (Decision, Vec<Node>) {
+    plan_risk(fee, 0.05)
+}
+
+fn plan_risk(fee: f64, risk: f64) -> (Decision, Vec<Node>) {
     let empty = Decision { value: 0., id: 0 };
     let mut pre = [[empty; 17]; 17];
     let mut nodes = Vec::new();
     for n in (0..=16).rev() {
         for k in 0..=n {
             let old = 1. / (1. + 2f64.powi(k as i32) * (2f64 / 3.).powi(n as i32));
-            let prior = old + (1. - 2. * old) * 0.05;
+            let prior = old + (1. - 2. * old) * risk;
             let cap = (16 - n).min(4);
             let mut post = [[empty; 5]; 5];
             for i in (0..=cap).rev() {
@@ -198,4 +202,104 @@ fn allocation_price() {
 fn allocation_native() {
     assert!((allocate(235.).0.value - 1199.08689634131).abs() < 1e-6);
     assert_eq!(measure(235, true), 235);
+}
+// Propagate identical observed paths under all four latent type pairs.
+// Posterior learning sees the receipts only, never the two latent bits.
+#[derive(Clone, Copy)]
+struct Path {
+    prob: [f64; 4],
+    before: usize,
+    after: usize,
+}
+
+fn forward(nodes: &[Node], id: usize, path: Path, report: &mut Report) {
+    if id < 2 {
+        report.add(path, id == 1);
+        return;
+    }
+    let node = &nodes[id - 2];
+    let mut next = path;
+    if node.phase == Phase::Before {
+        assert_eq!(path.after, 0);
+        next.before += 1;
+    } else {
+        next.after += 1;
+    }
+    assert!(next.before + next.after <= 16 && next.after <= 4);
+    for same in 0..2 {
+        for hidden in 0..4 {
+            let reset = if node.phase == Phase::Before {
+                hidden / 2
+            } else {
+                hidden % 2
+            };
+            let q = if reset == 0 { 2. / 3. } else { 0.5 };
+            next.prob[hidden] = path.prob[hidden] * if same == 1 { q } else { 1. - q };
+        }
+        forward(nodes, node.next[same], next, report);
+    }
+}
+
+#[derive(Default)]
+struct Report {
+    mass: [f64; 4],
+    value: [f64; 4],
+    purchases: [f64; 4],
+    enable: [f64; 4],
+    paths: usize,
+}
+impl Report {
+    fn add(&mut self, path: Path, on: bool) {
+        self.paths += 1;
+        for (i, w) in path.prob.into_iter().enumerate() {
+            let pairs = (path.before + path.after) as f64;
+            let reward = if on {
+                self.enable[i] += w;
+                [117500., -77120000. / 90.][i % 2]
+            } else {
+                0.
+            };
+            self.mass[i] += w;
+            self.purchases[i] += w * pairs;
+            self.value[i] += w * (reward - 235. * pairs);
+        }
+    }
+}
+
+fn mixture(v: [f64; 4], risk: f64) -> f64 {
+    ((1. - risk) * (v[0] + v[3]) + risk * (v[1] + v[2])) / 2.
+}
+
+#[test]
+fn allocation_exposure() {
+    let (initial, nodes) = allocate(235.);
+    let mut report = Report::default();
+    forward(
+        &nodes,
+        initial.id,
+        Path {
+            prob: [1.; 4],
+            before: 0,
+            after: 0,
+        },
+        &mut report,
+    );
+    for m in report.mass {
+        assert!((m - 1.).abs() < 1e-9);
+    }
+    assert!((mixture(report.value, 0.05) - initial.value).abs() < 1e-6);
+    println!(
+        "ALLOCATION_PATHS n={} payoffs={:?}",
+        report.paths, report.value
+    );
+    for e in [0., 0.05, 0.1, 0.2, 0.5] {
+        let payoff = mixture(report.value, e);
+        let best = plan_risk(235., e).0.value;
+        assert!(best + 1e-6 >= payoff && best >= 0.);
+        println!(
+            "EXPOSURE14 risk={e} net={payoff} pairs={} on={} known={best}",
+            mixture(report.purchases, e),
+            mixture(report.enable, e)
+        );
+    }
 }
