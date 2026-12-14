@@ -492,3 +492,66 @@ fn history_clock() {
         println!("CLOCK19 x={x} next={next:?} regular={regular} cost={cost} extra={extra}");
     }
 }
+
+// In both encodings the daily phase is the low bit. State >= 2 means refuse.
+fn arithmetic(expire: bool) -> Program {
+    let mut root = batch_program(&[0, 1], 1, false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let mut body = vec![ins(10, Op::ConstU32(1)), ins(11, Op::ByteAt(2, 10))];
+    if expire {
+        // Wrapping decrement maps zero to MAX, reduced to one by this modulus.
+        body.extend([
+            ins(12, Op::Sub(11, 10)),
+            ins(13, Op::ConstU32(u32::MAX - 1)),
+            ins(14, Op::Mod(12, 13)),
+        ]);
+    } else {
+        body.push(ins(14, Op::Xor(11, 10)));
+    }
+    body.extend([ins(18, Op::PackByte(14)), ins(19, Op::Concat(3, 18))]);
+    plan.instructions = body;
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_arithmetic() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let plain = arithmetic(false);
+    let timer = arithmetic(true);
+    let vm = isolated(timer.clone(), 120);
+    for x in 0..=176 {
+        assert_eq!(isolated_bytes(&vm, &[x]), [if x == 0 { 1 } else { x - 1 }]);
+    }
+    for k in [11, 12] {
+        let tape: Vec<u8> = (0..128)
+            .flat_map(|i| [0, if i < k { 8 } else { 7 }])
+            .collect();
+        let (mut state, first) = native(&raw, encoded(128, 11, 4, [2, 0]), 120, &tape);
+        assert_eq!(state, [if k == 11 { 0 } else { 2 }]);
+        for step in 1..=2 {
+            let (daily, regular) = native(&raw, plain.clone(), 120, &[state[0] % 2]);
+            let (next, paid) = native(&raw, plain.clone(), 120, &state);
+            assert_eq!(daily, [step % 2]);
+            assert_eq!(next, [daily[0] + if k == 11 { 0 } else { 2 }]);
+            assert_eq!(regular, paid);
+            println!("ARITH19 k={k} first={first} state={next:?} regular={regular} paid={paid}");
+            state = next;
+        }
+    }
+    for x in [176, 2, 1, 0] {
+        let (daily, regular) = native(&raw, plain.clone(), 120, &[x % 2]);
+        let (next, paid) = native(&raw, timer.clone(), 120, &[x]);
+        assert_eq!(next, isolated_bytes(&vm, &[x]));
+        assert_eq!(daily, [next[0] % 2]);
+        println!(
+            "TIMER19 x={x} regular={regular} paid={paid} extra={}",
+            paid - regular
+        );
+    }
+}
