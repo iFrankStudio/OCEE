@@ -657,6 +657,9 @@ fn sequence_continue() {
     let (full, _) = advance_table(e, &table, 32, initial);
     let mut check = vec![[[0.; 2]; 2]; full.len()];
     let mut branches = vec![];
+    let mut renew = vec![false; full.len()];
+    let mut pooled = check.clone();
+    let mut retained = 0.;
     for (i, s) in prefix.into_iter().enumerate() {
         let mass = s.iter().flatten().sum::<f64>() / 2.;
         if mass == 0. {
@@ -675,6 +678,13 @@ fn sequence_continue() {
         let stop = score(&[s]);
         let read = score(&end);
         assert!(read + 1e-10 >= stop);
+        if 256. * (read - stop) > fee * mass {
+            renew[i] = true;
+            retained += read;
+            for (dst, x) in pooled.iter_mut().zip(end) {
+                add_mass(dst, x);
+            }
+        }
         branches.push((mass, stop, read));
     }
     for (x, y) in check
@@ -698,6 +708,88 @@ fn sequence_continue() {
             }
         }
         assert!(optional + 1e-9 >= early.max(all));
+        if targets == 256. {
+            let x: Law = pooled.iter().map(|s| s.map(|r| r[0] + r[1])).collect();
+            let loss = targets * (retained - evaluate_history(&menu, &x, &x).mean);
+            assert!(loss >= -1e-9);
+            println!("FORGET loss={loss} net={}", optional - loss);
+            verify_signal(&table, &renew, fee);
+        }
         println!("CONT targets={targets} fee={fee} prob={prob:.6} early={early:.5} all={all:.5} optional={optional:.5} chosen={:.5}",optional.max(0.));
     }
+}
+
+fn verify_signal(table: &[u8], renew: &[bool], fee: f64) {
+    let mut order: Vec<_> = (0..renew.len()).collect();
+    order.sort_by_key(|&i| renew[i]);
+    let cut = 2 * order.iter().take_while(|&&i| !renew[i]).count();
+    let mut code = vec![0; renew.len()];
+    for (i, &old) in order.iter().enumerate() {
+        code[old] = (2 * i) as u8;
+    }
+    assert_eq!(code[0], 0);
+    let remap = |s: u8| code[usize::from(s) / 2];
+    let encoded: Vec<_> = order
+        .iter()
+        .flat_map(|&i| [remap(table[2 * i]), remap(table[2 * i + 1])])
+        .collect();
+    for (i, &next) in table.iter().enumerate() {
+        assert_eq!(encoded[code[i / 2] as usize + i % 2], remap(next));
+    }
+    let root = batch_program(&encoded, 8, false);
+    let vm = isolated(root.clone(), 8);
+    let mut examples = [vec![], vec![]];
+    let mut yes = 0;
+    for mask in 0..256 {
+        let tape: Vec<u8> = (0..8).map(|i| ((mask >> i) & 1) as u8).collect();
+        let old = tape.iter().fold(0u8, |s, v| table[(s + v) as usize]);
+        let mut input = vec![0];
+        input.extend_from_slice(&tape);
+        let (Value::Bytes(out), _) = ocee_organism_vm::run_isolated(&vm, input, 10000).unwrap()
+        else {
+            panic!("missing signal")
+        };
+        assert_eq!(out, [0, 0, 0, 0, remap(old)]);
+        let send = out[4] as usize >= cut;
+        assert_eq!(send, renew[old as usize / 2]);
+        yes += usize::from(send);
+        examples[usize::from(send)] = tape;
+    }
+    assert!(yes > 0 && yes < 256);
+    let run = |price, root, input: &[u8], cost| {
+        let orders = orders(4);
+        let raw = paid_batch(Policy::Calibrate, 64, price, &orders, 120);
+        let (batch, out) = execute_batch(
+            Policy::Calibrate,
+            64,
+            price,
+            &orders,
+            120,
+            root,
+            Some(input),
+        );
+        assert_eq!(batch.path, raw.path);
+        assert_eq!(batch.costs, raw.costs);
+        assert_eq!(batch.total() as f64 - raw.total() as f64, cost);
+        assert_eq!(out.len(), 1);
+        out[0]
+    };
+    for (send, tape) in examples.iter().enumerate() {
+        let state = run(8, root.clone(), tape, 182.);
+        let start = tape.iter().fold(0u8, |s, v| table[(s + v) as usize]);
+        assert_eq!(state, remap(start));
+        assert_eq!(state as usize >= cut, send == 1);
+        if send == 1 {
+            for bit in [0, 1] {
+                let mut input = vec![state];
+                input.extend([bit; 24]);
+                let end = (0..24).fold(start, |s, _| table[(s + bit) as usize]);
+                assert_eq!(
+                    run(120, batch_program(&encoded, 24, true), &input, fee),
+                    remap(end)
+                );
+            }
+        }
+    }
+    println!("SIGNAL cut={cut} yes={yes} bytes={}", encoded.len());
 }
