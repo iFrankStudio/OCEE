@@ -925,6 +925,11 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             let frozen = scale * ((1. - z) * good + z * bad);
             let net = scale * solve(&changed, rows[50][1], "updated", fees, true);
             if z == 0.05 {
+                let mut repaired = changed.clone();
+                alternative_purchase(&mut repaired[0], rows);
+                let adjusted_pay = scale * solve(&repaired, rows[50][1], "repair", fees, true);
+                assert!(adjusted_pay + 1e-8 >= net);
+                println!("LOCAL18 name={name} new={adjusted_pay:.6} previous={net:.6}");
                 for (mode, revalue, regate) in [
                     ("old", false, false),
                     ("price", true, false),
@@ -978,4 +983,45 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             );
         }
     }
+}
+
+fn alternative_purchase(stage: &mut Stage, rows: &[PolicyPair]) {
+    let k = 17;
+    assert_eq!(stage.actions[k], 0);
+    let skip = stage.rule[k][0];
+    let z = stage.expiry;
+    let mut best = 0.;
+    let mut candidate = None;
+    for (id, row) in rows.iter().enumerate() {
+        let rule = [skip, row[1]];
+        let bad = (0..=100)
+            .filter(|&i| advantage(rule, i as f64 / 100.) < 0.)
+            .count() as f64
+            / 101.;
+        let mut harm = [0.; 2];
+        let mut mass = [0.; 2];
+        let mut gain = 0.;
+        for (i, archive) in stage.likelihood.iter().enumerate() {
+            let p = i as f64 / 100.;
+            let d = advantage(rule, p);
+            gain += archive[k] * ((1. - z) * d + z * advantage(rule, 0.5)) / 101.;
+            let error = (1. - z) * f64::from(u8::from(d < 0.)) + z * bad;
+            for (j, w) in [2. * (1. - p), 2. * p].into_iter().enumerate() {
+                mass[j] += w * archive[k];
+                harm[j] += w * archive[k] * error;
+            }
+        }
+        let rates = [0, 1].map(|j| harm[j] / mass[j]);
+        if gain > best && rates.iter().all(|&x| x <= 0.1) {
+            candidate = Some((id, rates, bad));
+            best = gain;
+        }
+    }
+    if let Some((id, _, bad)) = candidate {
+        stage.actions[k] = 1;
+        stage.rule[k][1] = rows[id][1];
+        stage.reset_error[k] = bad;
+    }
+    assert_eq!(stage.rule[k][0], skip);
+    println!("REPAIR18 candidate={candidate:.6?} average={best:.6}");
 }
