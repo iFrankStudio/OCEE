@@ -812,3 +812,58 @@ fn verify_signal(table: &[u8], renew: &[bool], fee: f64) {
     }
     println!("SIGNAL cut={cut} yes={yes} bytes={}", encoded.len());
 }
+
+#[test]
+fn sequence_reprice() {
+    let law = market(256);
+    let e = classifier(&law);
+    let table = fixed_table(e);
+    let menu = menus(&law);
+    let (prefix, _) = advance_table(e, &table, 8, initial_states(&table));
+    let mut branches = vec![];
+    for (i, s) in prefix.into_iter().enumerate() {
+        let weight = s.map(|x| x[0] + x[1]);
+        if weight[0] + weight[1] == 0. {
+            continue;
+        }
+        let mut start = vec![[[0.; 2]; 2]; table.len() / 2];
+        start[i] = s;
+        let (end, _) = advance_table(e, &table, 24, start);
+        let joint: Law = end
+            .into_iter()
+            .map(|x| x.map(|r| r[0] + r[1]))
+            .filter(|x| x[0] + x[1] > 0.)
+            .collect();
+        branches.push((weight, joint));
+    }
+    let direct = [(32, 484.), (65, 903.)].map(|(n, c)| (fixed_run(e, &table, n).0, c));
+    for p in [0., 0.25, 0.45, 0.49, 0.5, 0.51, 0.55, 0.75, 0.90, 0.95, 1.] {
+        let score = |history: &[[f64; 2]]| {
+            let weighted: Law = history
+                .iter()
+                .map(|x| [2. * p * x[0], 2. * (1. - p) * x[1]])
+                .collect();
+            256. * evaluate_history(&menu, &weighted, &weighted).mean
+        };
+        let base = score(&[[1., 1.]]);
+        let mut net = -182. - base;
+        let mut prob = 0.;
+        for &(x, ref joint) in &branches {
+            let mass = p * x[0] + (1. - p) * x[1];
+            let stop = score(&[x]);
+            let read = score(joint) - 390. * mass;
+            if read > stop {
+                prob += mass;
+            }
+            net += stop.max(read);
+        }
+        let other = direct.each_ref().map(|(x, c)| score(x) - c - base);
+        if p == 0. || p == 1. {
+            assert!((net + 182.).abs() < 1e-7 && prob == 0.);
+        }
+        if p == 0.5 {
+            assert!((net - 8.73076003636).abs() < 1e-7);
+        }
+        println!("REPRICE p={p} base={base:.5} staged={net:.5} direct={other:.5?} renewal={prob:.5} best={:.5}",net.max(other[0]).max(other[1]).max(0.));
+    }
+}
