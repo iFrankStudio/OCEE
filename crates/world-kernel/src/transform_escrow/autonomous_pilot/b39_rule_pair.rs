@@ -323,3 +323,6 @@ fn s29_b39_depth_handoff_native_conflicting_pair_writes() {
         }
     }
 }
+
+#[path = "b39_pair_publisher.rs"]
+mod publisher;

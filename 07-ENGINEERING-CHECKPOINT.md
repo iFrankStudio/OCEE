@@ -2921,3 +2921,7 @@ B39e.9b 冻结：同世界同actor同根双任务持久化前置实验。两臂�
 ### 2026-12-14 — B39f.7y 同版本写竞争（基线 5350cdc）
 - [协议](experiments/E001/DEV-B39-RULE-SWITCH.md)沿用 7s 参数，cargo test -p ocee-world-kernel --lib b39_rule_switch -- --nocapture，本地 7/7 通过。新增两臂 × 放弃/重读重试四个独立世界。四种规则和数据组合的输出向量两两不同。
 - 过期写均返回 Conflict，消耗一个 tick，动作扣费 0 A，版本和胜者数据不变。宿主通过成功写入回执取得版本，另付 20 A 读回并合并，四轮均保留首字节 99。字节总费 3839→3903 A，掩码 4202→4257 A，均 12→14 tick。差额还含新公式触发的验证和执行。重试决策仍由宿主给出。
+
+### 2026-12-14 — B39f.7z VM 有界重试（基线 7e7e056）
+- [协议](experiments/E001/DEV-B39-RULE-SWITCH.md)及 7s 参数，cargo test -p ocee-world-kernel --lib b39_rule_switch -- --nocapture，本地 8/8 通过。同一活动根接收真实冲突反馈，宿主仅初始化和注入竞争。
+- 无竞争 3692 A/11 tick，一次竞争 3778 A/14 tick，均写入并生产 24/24。两次竞争 1938 A/11 tick，竞争者改规则 1874 A/9 tick，均保留胜者对象、零 Exec、返回空串。每次冲突写动作 0 A，但准备失败写的 VM 仍花 48 A。仅已知起始版本 0、固定编辑和一次重试。下一步用已有 /sys/self-object/ 元数据读消除版本猜测。
