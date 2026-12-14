@@ -1292,6 +1292,27 @@ fn retention_receipt_optional() {
 }
 
 fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
+    let mut u = 0.;
+    let mut v = 0.;
+    for k in 0..iid.len() {
+        let stable = (lo[k] + hi[k]) / 2.;
+        if stable >= iid[k] {
+            u += stable;
+            v += iid[k];
+        }
+    }
+    let p = (u + v) / 2.;
+    let disagreement =
+        [0.1, 0.5].map(|r| (1. - r) * (u * (1. - u) + v * (1. - v)) + 2. * r * p * (1. - p));
+    let samples = [0, 4, 16, 64];
+    let mut histories = vec![];
+    for (j, n) in samples.into_iter().enumerate() {
+        let [slow, fast] = disagreement.map(|d| count_law(n, d));
+        for k in 0..=n {
+            histories.push((j, [slow[k], fast[k]]));
+        }
+    }
+    let mut learned = [[0.; 2]; 4];
     let mut fixed = [0.; 32];
     let mut realized = [[0.; 2]; 3];
     let mut sent = [0.; 3];
@@ -1307,12 +1328,14 @@ fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
         let cold = -(a + b) * mass / 2.;
         let mut w = [1.; 2];
         let mut value = [-47. * mass; 2];
+        let mut choices = [[0.; 2]; 32];
         let mut best = [(0., 0, [0.; 2]); 3];
         for (i, total) in fixed.iter_mut().enumerate() {
             for j in 0..2 {
                 value[j] += cold + w[j] * (first - cold);
                 w[j] *= [0.9, 0.5][j];
             }
+            choices[i] = value;
             *total += value[0].max(0.);
             for (j, score) in [value[0], value[1], (value[0] + value[1]) / 2.]
                 .into_iter()
@@ -1321,6 +1344,20 @@ fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
                 if score > best[j].0 {
                     best[j] = (score, i + 1, value);
                 }
+            }
+        }
+
+        // Joint masses avoid dividing by a tiny history probability.
+        for &(j, prob) in &histories {
+            let mut selected = [0.; 2];
+            for pay in &choices {
+                let joint = [pay[0] * prob[0], pay[1] * prob[1]];
+                if joint[0] + joint[1] > selected[0] + selected[1] {
+                    selected = joint;
+                }
+            }
+            for h in 0..2 {
+                learned[j][h] += selected[h];
             }
         }
         for (j, (_, n, pay)) in best.into_iter().enumerate() {
@@ -1346,6 +1383,20 @@ fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
             "LENGTH model={j} sent={} length={length} pay={:?}",
             sent[j], realized[j]
         );
+    }
+    let oracle = (realized[0][0] + realized[1][1]) / 2.;
+    let prior = (realized[2][0] + realized[2][1]) / 2.;
+    let mut last = prior;
+    for (n, pay) in samples.into_iter().zip(learned) {
+        let mean = (pay[0] + pay[1]) / 2.;
+        if n == 0 {
+            assert!((mean - prior).abs() < 1e-9);
+        }
+        assert!(mean + 1e-9 >= last && mean <= oracle + 1e-9);
+        println!(
+            "LEARN n={n} disagreement={disagreement:?} pay={pay:?} mean={mean} oracle={oracle}"
+        );
+        last = mean;
     }
     base
 }
