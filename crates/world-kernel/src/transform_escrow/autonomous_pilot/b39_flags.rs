@@ -964,3 +964,92 @@ fn cohort_policy_gate26() {
         println!("GATE26 n={n} k={} oracle={oracle:.5} direct={direct:.5} batches={:.5} before={:.5} chosen={:.5}",best.1,best.3,best.0,net.max(direct));
     }
 }
+
+fn sequences26(study: &DelayStudy, entry: f64) -> Vec<[f64; 4]> {
+    let late = study.signal[0].map(|q| q / entry);
+    let mut patterns = vec![[0.; 4]; 256];
+    for (j, d) in [0., 0.001, 0.01, 0.05].into_iter().enumerate() {
+        let mut grouped = [0.; 8];
+        let flip = (1. - gap25(entry, d)) / 2.;
+        for (bits, row) in patterns.iter_mut().enumerate() {
+            let mut w = [0.5; 2];
+            for i in 0..8 {
+                for m in 0..2 {
+                    w[m] *= if bits & (1 << i) == 0 {
+                        1. - late[m]
+                    } else {
+                        late[m]
+                    };
+                }
+                w = change(w, flip);
+            }
+            row[j] = w[0] + w[1];
+            grouped[flips(bits as u8) as usize] += row[j];
+        }
+        for (q, v) in grouped.into_iter().zip(changes25(study, entry, d, 8)) {
+            assert!((q - v).abs() < 1e-10);
+        }
+    }
+    patterns
+}
+
+// Exchangeability is across independent markets only. Keep all
+// within-market order when assigning a likelihood to each pattern.
+fn free26(rows: &[[f64; 4]], arms: &[[f64; 4]]) -> (f64, f64) {
+    let mut total = 0.;
+    let mut buy = 0.;
+    let mut gain = 0.;
+    for (a, x) in rows.iter().enumerate() {
+        for (b, y) in rows[..=a].iter().enumerate() {
+            for (c, z) in rows[..=b].iter().enumerate() {
+                let permutations = if a == c {
+                    1.
+                } else if a == b || b == c {
+                    3.
+                } else {
+                    6.
+                };
+                let w = [0, 1, 2, 3].map(|j| x[j] * y[j] * z[j] * permutations * 0.25);
+                let mass = w[0] + w[1] + w[2] + w[3];
+                total += mass;
+                let mut best: f64 = 0.;
+                for v in arms {
+                    best = best.max(w[0] * v[0] + w[1] * v[1] + w[2] * v[2] + w[3] * v[3]);
+                }
+                if best > 0. {
+                    buy += mass;
+                }
+                gain += best;
+            }
+        }
+    }
+    assert!((total - 1.).abs() < 1e-8);
+    (gain, buy)
+}
+
+#[test]
+fn cohort_policy_information26() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let (a, b) = report_cost26(true);
+    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    let raw = sequences26(&study, entry);
+    let mut compressed = [[0.; 4]; 8];
+    for (i, w) in raw.iter().enumerate() {
+        for j in 0..4 {
+            compressed[flips(i as u8) as usize][j] += w[j];
+        }
+    }
+    for n in [4096, 16384] {
+        let values = arms
+            .each_ref()
+            .map(|arm| [0., 0.001, 0.01, 0.05].map(|d| arm.value(&study, entry, d, n).0));
+        let oracle = (0..4)
+            .map(|j| values.iter().map(|v| v[j]).fold(0., f64::max) / 4.)
+            .sum::<f64>();
+        let count = free26(&compressed, &values);
+        let all = free26(&raw, &values);
+        assert!(count.0 <= all.0 + 1e-7 && all.0 <= oracle + 1e-7);
+        println!("INFO26 n={n} count={count:.9?} all={all:.9?} oracle={oracle:.6}");
+    }
+}
