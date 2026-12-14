@@ -212,6 +212,9 @@ fn replay(model: &Model, policy: &Policy20, actual: f64) -> Score {
 fn experiment(options: &[OptionPay], blind: f64, fee: f64, expected: f64) {
     for size in [256, 2048] {
         let model = Model::new(options, blind, size);
+        if size == 2048 {
+            hidden(&model, fee);
+        }
         for h in SWITCH {
             let policy = solve20(&model, h, fee, 64);
             let score = replay(&model, &policy, h);
@@ -281,4 +284,26 @@ fn compare(model: &Model, policy: &Policy20, score: &Score) {
         }
         println!("TRACE20 fee={fee} h={h} right={checks:?}");
     }
+}
+
+const HAZARDS: [f64; 2] = [0.005, 0.02];
+
+fn hidden(model: &Model, fee: f64) {
+    let mut oracle = 0.;
+    let mut best = 0_f64;
+    for assumed in [HAZARDS[0], (HAZARDS[0] + HAZARDS[1]) / 2., HAZARDS[1]] {
+        let policy = solve20(model, assumed, fee, 64);
+        if HAZARDS.contains(&assumed) {
+            oracle += policy.upper / 2.;
+        }
+        let nets = HAZARDS.map(|h| replay(model, &policy, h).net);
+        let average = (nets[0] + nets[1]) / 2.;
+        best = best.max(average);
+        println!("MISS20 fee={fee} assumed={assumed} ends={nets:.5?} average={average:.5}");
+    }
+    assert!(oracle + 1e-7 >= best);
+    println!(
+        "HEAD20 fee={fee} upper={oracle:.5} best={best:.5} room={:.5}",
+        oracle - best
+    );
 }
