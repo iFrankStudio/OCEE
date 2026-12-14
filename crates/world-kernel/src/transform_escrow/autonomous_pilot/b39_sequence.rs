@@ -319,3 +319,103 @@ fn sequence_memory() {
         }
     }
 }
+
+fn add_mass(dest: &mut Belief, x: Belief) {
+    for j in 0..2 {
+        for h in 0..2 {
+            dest[j][h] += x[j][h];
+        }
+    }
+}
+
+fn fixed_run(e: [f64; 2], table: &[u8], markets: usize) -> (Law, Vec<Belief>) {
+    let mut states = vec![[[0.; 2]; 2]; table.len() / 2];
+    states[0] = [[0.5; 2]; 2];
+    let mut totals = states.clone();
+    for _ in 0..markets {
+        let mut next = vec![[[0.; 2]; 2]; states.len()];
+        for (i, &s) in states.iter().enumerate() {
+            for v in 0..2 {
+                let d = usize::from(table[2 * i + v]) / 2;
+                let m = advance(s, e, v);
+                add_mass(&mut next[d], m);
+                add_mass(&mut totals[d], m);
+            }
+        }
+        states = next;
+    }
+    let law: Law = states
+        .into_iter()
+        .map(|s| s.map(|r| r[0] + r[1]))
+        .filter(|x| x[0] + x[1] > 0.)
+        .collect();
+    for h in 0..2 {
+        assert!((law.iter().map(|x| x[h]).sum::<f64>() - 1.).abs() < 1e-9);
+    }
+    (law, totals)
+}
+
+fn fixed_table(e: [f64; 2]) -> Vec<u8> {
+    let mut best = (1., vec![], [0; 3], 0);
+    for bins in [
+        [6, 6, 3],
+        [8, 5, 3],
+        [10, 6, 2],
+        [12, 5, 2],
+        [14, 4, 2],
+        [16, 7, 1],
+    ] {
+        let mut centers = vec![[[0.5; 2]; 2]];
+        for i in 0..bins.iter().product::<usize>() {
+            let mut index = i;
+            let mut p = [0.; 3];
+            for j in (0..3).rev() {
+                p[j] = ((index % bins[j]) as f64 + 0.5) / bins[j] as f64;
+                index /= bins[j];
+            }
+            centers.push([0, 1].map(|j| {
+                let w = if j == 0 { p[0] } else { 1. - p[0] };
+                [w * p[j + 1], w * (1. - p[j + 1])]
+            }));
+        }
+        for step in 0..=12 {
+            let mut table = vec![];
+            for &s in &centers {
+                for v in 0..2 {
+                    let dest = 1 + bucket(advance(s, e, v), bins);
+                    table.push(u8::try_from(2 * dest).unwrap());
+                }
+            }
+            let (law, totals) = fixed_run(e, &table, 65);
+            if [0, 1, 4, 12].contains(&step) {
+                let loss = calibration(&law, &law).0;
+                if loss < best.0 {
+                    best = (loss, table, bins, step);
+                }
+            }
+            for (old, new) in centers.iter_mut().zip(totals).skip(1) {
+                if new.iter().flatten().sum::<f64>() > 0. {
+                    *old = new;
+                }
+            }
+        }
+    }
+    println!("FIXED loss={} bins={:?} step={}", best.0, best.2, best.3);
+    best.1
+}
+
+#[test]
+fn sequence_fixed() {
+    for pairs in [128, 256] {
+        let law = market(pairs);
+        let e = classifier(&law);
+        let table = fixed_table(e);
+        let (x, _) = fixed_run(e, &table, 65);
+        let result = evaluate_history(&menus(&law), &x, &x);
+        println!(
+            "TABLE pairs={pairs} bytes={} used={} result={result:.6?}",
+            table.len(),
+            x.len()
+        );
+    }
+}
