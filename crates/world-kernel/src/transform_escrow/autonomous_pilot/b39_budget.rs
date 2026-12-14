@@ -339,6 +339,23 @@ fn sequence(
     expected_rounds: usize,
     expected_conflicts: usize,
 ) -> Vec<u64> {
+    schedule(
+        start_limit,
+        contention,
+        budget,
+        expected_rounds,
+        expected_conflicts,
+        None,
+    )
+}
+fn schedule(
+    start_limit: u32,
+    contention: bool,
+    budget: u64,
+    expected_rounds: usize,
+    expected_conflicts: usize,
+    previous: Option<bool>,
+) -> Vec<u64> {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
@@ -347,6 +364,10 @@ fn sequence(
     gate(&mut p, "retry", "get1", 2100);
     let mut root = super::cycles::cycling_root(p);
     gate(&mut root, "round", "get0", start_limit);
+    if previous.is_some() {
+        remember_retry(&mut root);
+    }
+    let prior = previous == Some(true);
 
     let mut t = Trial::with_budget(root.clone(), tool.clone(), true, budget);
     let mut data = original_input();
@@ -381,8 +402,8 @@ fn sequence(
             Some(Action::Read { key, .. }) => {
                 assert_eq!(key, META);
                 reads += 1;
-                if contention && reads == 2 {
-                    data[0] = 99;
+                if (prior && reads == 1) || (contention && reads == 2 + usize::from(prior)) {
+                    data[0] = if reads == 1 { 66 } else { 99 };
                     t.write(PAIR, packet(rule, &data));
                 }
             }
@@ -432,7 +453,7 @@ fn sequence(
             break;
         }
     }
-    println!("B39_FINITE limit={start_limit} contention={contention} budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
+    println!("B39_FINITE previous={previous:?} limit={start_limit} contention={contention} budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
     assert_eq!(
         (rounds, conflicts, calls),
         (expected_rounds, expected_conflicts, 2 * expected_rounds)
@@ -459,4 +480,67 @@ fn budget_opportunity_cost() {
     }
     assert_eq!(sequence(2150, false, 5787, 2, 0)[1], 2150);
     assert_eq!(sequence(2387, true, 6024, 2, 1)[1], 2387);
+}
+
+// Route one U32 through the continuation, including every paid yield.
+// Only the actual paths through get0 and get1 update the following round's reserve.
+fn remember_retry(root: &mut Program) {
+    for q in &mut root.functions[0].blocks {
+        if q.id != "start" {
+            q.params.insert(
+                0,
+                Param {
+                    id: 500,
+                    ty: Type::U32,
+                },
+            );
+        }
+        let next = match q.id.as_str() {
+            "start" | "get0" => Some(2150),
+            "get1" => Some(2387),
+            _ => None,
+        };
+        if let Some(n) = next {
+            q.instructions.push(Instruction {
+                id: 501,
+                op: Op::ConstU32(n),
+            });
+        }
+        if q.id == "decide_round" {
+            q.instructions.retain(|i| i.id != 7);
+            q.instructions.iter_mut().find(|i| i.id == 8).unwrap().op = Op::Div(6, 500);
+        }
+        b39_visit_edges(q, |_, args| {
+            args.insert(0, if next.is_some() { 501 } else { 500 })
+        });
+    }
+    root.validate()
+        .expect("previous attempt sets next round reserve");
+}
+
+#[test]
+fn budget_retry_memory() {
+    for prior in [false, true] {
+        let conflicts = usize::from(prior);
+        let rich = schedule(2150, false, 12000, 4, conflicts, Some(prior));
+        let index = 1 + conflicts;
+        let before = 12000 - rich[index];
+        for contested in [false, true] {
+            let rounds = if !prior && !contested { 2 } else { 1 };
+            let observed = schedule(
+                2150,
+                contested,
+                before + 2250,
+                rounds,
+                usize::from(prior || contested),
+                Some(prior),
+            );
+            assert_eq!(observed[index], 2250);
+        }
+        if prior {
+            let third = 12000 - rich[index + 1];
+            let observed = schedule(2150, false, third + 2250, 3, 1, Some(true));
+            assert_eq!(observed[index + 1], 2250);
+        }
+    }
 }
