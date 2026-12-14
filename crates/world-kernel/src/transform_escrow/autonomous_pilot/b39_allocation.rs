@@ -470,3 +470,125 @@ fn allocation_histories() {
         println!("HISTORIES {label} {bounds:?}");
     }
 }
+
+// Enumerate the same stopped paths with the actual VM edge outputs.
+// The low-frequency terminal symbols occupy codes above all live states.
+fn tagged_paths(
+    edges: &[[u8; 2]],
+    start: u8,
+    prob: [f64; 4],
+    schedule: &Schedule,
+    groups: &mut [[f64; 4]],
+) -> usize {
+    let index = usize::from(start - 2) / 5;
+    let mut leaves = 0;
+    for same in 0..2 {
+        let next = edges[index][same];
+        let mut child = prob;
+        for (i, w) in child.iter_mut().enumerate() {
+            let kind = if schedule.phases[index] == Phase::Before {
+                i / 2
+            } else {
+                i % 2
+            };
+            let m = if kind == 0 { 2. / 3. } else { 0.5 };
+            *w *= if same == 1 { m } else { 1. - m };
+        }
+        if usize::from(next) >= schedule.table.len() {
+            for (v, w) in groups[usize::from(next) - schedule.table.len()]
+                .iter_mut()
+                .zip(child)
+            {
+                *v += w;
+            }
+            leaves += 1;
+        } else {
+            leaves += tagged_paths(edges, next, child, schedule, groups);
+        }
+    }
+    leaves
+}
+
+#[test]
+fn allocation_tags() {
+    let (initial, nodes) = allocate(235.);
+    let mut schedule = Schedule {
+        table: vec![0, 1],
+        phases: vec![],
+    };
+    let start = schedule.encode(&nodes, initial.id);
+    let mut tagged = schedule.table.clone();
+    let mut terminals = Vec::new();
+    for base in (2..tagged.len()).step_by(5) {
+        for parity in 0..2 {
+            let action = tagged[base + parity];
+            if action >= 2 {
+                continue;
+            }
+            let code = u8::try_from(tagged.len() + terminals.len()).unwrap();
+            terminals.push(action);
+            for h in (parity..5).step_by(2) {
+                tagged[base + h] = code;
+            }
+        }
+    }
+    let old = compact_sampler(Some(&schedule.table));
+    let new = compact_sampler(Some(&tagged));
+    let ps = [8, 120].map(|fee| isolated(new.clone(), fee));
+    let mut measured = [false; 2];
+    let mut edges = vec![[0; 2]; schedule.phases.len()];
+    for base in (2..tagged.len()).step_by(5) {
+        for h in 0..=4 {
+            let x = usize::from(h == 4);
+            let input = (base + h - x) as u8;
+            let out = transition(&ps, input, x);
+            let action = schedule.table[base + h];
+            if action >= 2 {
+                assert_eq!(out, action);
+            } else {
+                assert_eq!(terminals[usize::from(out) - tagged.len()], action);
+                if !measured[action as usize] {
+                    let (a, price) = charge(old.clone(), input, x);
+                    let (b, updated) = charge(new.clone(), input, x);
+                    assert_eq!((a, b, price), (action, out, updated));
+                    measured[action as usize] = true;
+                    println!("TAG_PRICE action={a} symbol={b} fee={price}");
+                }
+            }
+            let dest = &mut edges[(base - 2) / 5][usize::from(h % 2 == 0)];
+            if h > 1 {
+                assert_eq!(*dest, out);
+            }
+            *dest = out;
+        }
+    }
+    assert_eq!(measured, [true, true]);
+    let mut groups = vec![[0.; 4]; terminals.len()];
+    let count = tagged_paths(&edges, start, [1.; 4], &schedule, &mut groups);
+    let mut aggregate = [[0.; 4]; 2];
+    for (g, &act) in groups.iter().zip(&terminals) {
+        for i in 0..4 {
+            aggregate[act as usize][i] += g[i];
+        }
+    }
+    let mut check = Report::default();
+    forward(
+        &nodes,
+        initial.id,
+        Path {
+            prob: [1.; 4],
+            before: 0,
+            after: 0,
+        },
+        &mut check,
+    );
+    assert_eq!(count, check.paths);
+    for i in 0..4 {
+        assert!((check.enable[i] - aggregate[1][i]).abs() < 1e-9);
+    }
+    let bounds = history_bounds(&groups, &mut std::collections::BTreeMap::new());
+    println!(
+        "TAGGED leaves={count} symbols={} bounds={bounds:?}",
+        groups.len()
+    );
+}
