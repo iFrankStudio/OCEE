@@ -10,6 +10,8 @@ enum Policy {
     Always,
     Never,
     Experience,
+    Early,
+    TwoLoss,
 }
 
 // Register 80 is the previous paid balance, 81 the learned retry bit.
@@ -70,12 +72,12 @@ fn participant(policy: Policy) -> Program {
     learn.push(i(
         16,
         match policy {
-            Policy::Experience => Op::Div(15, 80),
+            Policy::Experience | Policy::Early | Policy::TwoLoss => Op::Div(15, 80),
             Policy::Always => Op::ConstU32(1),
             Policy::Never => Op::ConstU32(0),
         },
     ));
-    let p = Program {
+    let mut p = Program {
         format_version: 1,
         entry_function: "main".into(),
         functions: vec![Function {
@@ -244,6 +246,47 @@ fn participant(policy: Policy) -> Program {
             ],
         }],
     };
+    if matches!(policy, Policy::Early | Policy::TwoLoss) {
+        let blocks = &mut p.functions[0].blocks;
+        for q in blocks.iter_mut() {
+            match q.id.as_str() {
+                "choose" => {
+                    q.instructions.clear();
+                    q.terminator = Terminator::Jump {
+                        target: "retry".into(),
+                        args: vec![81, 80, 82, 83],
+                    };
+                }
+                "retry" | "receipt" | "after" => {
+                    q.params.insert(0, u(81));
+                    b39_visit_edges(q, |name, args| {
+                        if name != "exit" {
+                            args.insert(0, 81)
+                        }
+                    });
+                }
+                "learn" => {
+                    q.params.insert(0, u(81));
+                    q.instructions.push(i(17, Op::ConstU32(0)));
+                    let loss = if policy == Policy::TwoLoss {
+                        q.instructions.push(i(18, Op::Add(81, 16)));
+                        18
+                    } else {
+                        16
+                    };
+                    q.instructions.push(i(19, Op::EqU32(loss, 17)));
+                    q.terminator = Terminator::Branch {
+                        condition: 19,
+                        if_true: "exit".into(),
+                        true_args: vec![],
+                        if_false: "round".into(),
+                        false_args: vec![15, 16],
+                    };
+                }
+                _ => {}
+            }
+        }
+    }
     p.validate().unwrap();
     p
 }
@@ -368,7 +411,8 @@ fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
             break;
         }
     }
-    assert_eq!(conflicts, (paid + 1).min(6));
+    let early = matches!(policy, Policy::Early | Policy::TwoLoss);
+    assert_eq!(conflicts, if early { paid } else { (paid + 1).min(6) });
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
         Some(Value::U32(u32::from(paid == 6)))
@@ -389,6 +433,28 @@ fn paid_retry_learning() {
         assert_eq!((all.0, stop.0, learned.0), (6, 0, n));
         if n < 6 {
             assert!(learned.1 > all.1);
+        }
+    }
+}
+
+#[test]
+fn paid_retry_reversals() {
+    for (prices, one, two) in [
+        ([5; 6], 1, 2),
+        ([5, 600, 600, 600, 600, 600], 1, 6),
+        ([5, 5, 600, 600, 600, 600], 1, 2),
+        ([600, 600, 600, 5, 5, 5], 4, 5),
+        ([600, 5, 600, 5, 600, 600], 2, 6),
+    ] {
+        let a = market(Policy::Early, prices);
+        let b = market(Policy::TwoLoss, prices);
+        let c = market(Policy::Always, prices);
+        assert_eq!((a.0, b.0), (one, two));
+        if two == 6 {
+            assert!(b.1 > a.1);
+        }
+        if prices[0..2] == [5, 5] && prices[2] == 600 {
+            assert!(c.1 > b.1);
         }
     }
 }
