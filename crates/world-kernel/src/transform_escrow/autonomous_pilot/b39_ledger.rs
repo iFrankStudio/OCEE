@@ -1,0 +1,424 @@
+use super::*;
+
+const OFFER: &str = "/public/E001/transform";
+const SOURCE: &str = "/public/E001/compose";
+const PROOF: &str = "/sys/table-commitment";
+const PREFIX: &str = "/self/artifact-result/";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Policy {
+    Search,
+    Inspect,
+    Ledger,
+}
+
+fn trader(policy: Policy, count: u32) -> Program {
+    let i = |id, op| Instruction { id, op };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let u = |id| Param { id, ty: Type::U32 };
+    let block = |id: &str, params, instructions, terminator| Block {
+        id: id.into(),
+        params,
+        instructions,
+        terminator,
+    };
+    let read = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::ReadMetered,
+        args: vec![10],
+        next: next.into(),
+        next_args,
+    };
+    let jump = |target: &str, args| Terminator::Jump {
+        target: target.into(),
+        args,
+    };
+    let branch = |condition, t: &str, true_args, f: &str, false_args| Terminator::Branch {
+        condition,
+        if_true: t.into(),
+        true_args,
+        if_false: f.into(),
+        false_args,
+    };
+    // 80 and 81 are the most recent whole-order debits for search and inspection.
+    // 82 last result, 83 journal, 84 nonce, 85 tag, 86 subtotal, 87 inspected.
+    let state = || vec![u(80), u(81), b(82), b(83)];
+    let ctx = || vec![u(80), u(81), b(82), b(83), b(84), u(85), u(86), u(87)];
+    let carry = || vec![80, 81, 82, 83, 84, 85, 86, 87];
+    let feedback = || {
+        let mut v = ctx();
+        v.push(b(2));
+        v
+    };
+    // Each fee is checked to fit in a byte by the world-side auditor.
+    let meter = || {
+        [
+            i(40, Op::ConstU32(1)),
+            i(41, Op::ConstU32(9)),
+            i(42, Op::ByteAt(2, 40)),
+            i(43, Op::ByteAt(2, 41)),
+            i(44, Op::Add(42, 43)),
+        ]
+    };
+    let mut offer = meter().to_vec();
+    offer.extend([
+        i(11, Op::ConstU32(17)),
+        i(12, Op::ConstU32(16)),
+        i(13, Op::ConstU32(33)),
+        i(84, Op::Slice(2, 11, 12)),
+        i(85, Op::ByteAt(2, 13)),
+        i(14, Op::ConstU32(0)),
+        i(15, Op::EqU32(80, 14)),
+    ]);
+    let mut verify = meter().to_vec();
+    verify.extend([
+        i(45, Op::Add(86, 44)),
+        i(11, Op::Concat(84, 82)),
+        i(12, Op::Sha256(11)),
+        i(13, Op::ConstU32(49)),
+        i(14, Op::ConstU32(32)),
+        i(15, Op::Slice(2, 13, 14)),
+        i(16, Op::EqBytes(12, 15)),
+    ]);
+    let mut lookup = meter().to_vec();
+    lookup.extend([
+        i(45, Op::Add(86, 44)),
+        i(11, Op::ConstU32(17)),
+        i(12, Op::ConstU32(32)),
+        i(13, Op::Len(2)),
+        i(14, Op::Div(13, 12)),
+        i(15, Op::FindByteStrided(2, 11, 12, 14, 85)),
+        i(16, Op::ConstU32(3)),
+        i(17, Op::Add(15, 16)),
+        i(18, Op::ConstU32(29)),
+        i(19, Op::Slice(2, 17, 18)),
+    ]);
+    let blocks = vec![
+        block(
+            "start",
+            vec![b(0)],
+            vec![i(10, Op::ConstU32(0)), i(11, literal(b""))],
+            jump("round", vec![10, 10, 11, 11]),
+        ),
+        block(
+            "round",
+            state(),
+            vec![],
+            Terminator::RepeatBounded {
+                limit: count,
+                body: "offer".into(),
+                body_args: vec![80, 81, 82, 83],
+                done: "done".into(),
+                done_args: vec![83],
+            },
+        ),
+        block(
+            "offer",
+            state(),
+            vec![i(10, literal(OFFER.as_bytes()))],
+            read("decide", vec![80, 81, 82, 83]),
+        ),
+        block(
+            "decide",
+            vec![u(80), u(81), b(82), b(83), b(2)],
+            offer,
+            branch(
+                15,
+                "source",
+                vec![80, 81, 82, 83, 84, 85, 44, 14],
+                "compare",
+                vec![80, 81, 82, 83, 84, 85, 44, 14],
+            ),
+        ),
+        block(
+            "compare",
+            ctx(),
+            vec![
+                i(
+                    11,
+                    match policy {
+                        Policy::Ledger => Op::Div(81, 80),
+                        Policy::Inspect => Op::ConstU32(0),
+                        Policy::Search => Op::ConstU32(1),
+                    },
+                ),
+                i(12, Op::ConstU32(0)),
+                i(13, Op::EqU32(11, 12)),
+                i(14, Op::ConstU32(1)),
+            ],
+            branch(
+                13,
+                "inspect",
+                vec![80, 81, 82, 83, 84, 85, 86, 14],
+                "source",
+                carry(),
+            ),
+        ),
+        block(
+            "inspect",
+            ctx(),
+            vec![i(10, literal(PROOF.as_bytes()))],
+            read("verify", carry()),
+        ),
+        block(
+            "verify",
+            feedback(),
+            verify,
+            branch(
+                16,
+                "emit",
+                vec![80, 81, 82, 83, 84, 45, 87],
+                "source",
+                vec![80, 81, 82, 83, 84, 85, 45, 87],
+            ),
+        ),
+        block(
+            "source",
+            ctx(),
+            vec![i(10, literal(SOURCE.as_bytes()))],
+            read("lookup", carry()),
+        ),
+        block(
+            "lookup",
+            feedback(),
+            lookup,
+            jump("emit", vec![80, 81, 19, 83, 84, 45, 87]),
+        ),
+        block(
+            "emit",
+            vec![u(80), u(81), b(82), b(83), b(84), u(86), u(87)],
+            vec![
+                i(10, literal(PREFIX.as_bytes())),
+                i(11, Op::HexEncode(84)),
+                i(12, Op::Concat(10, 11)),
+                i(13, Op::Concat(84, 82)),
+                i(14, Op::ConstU32(u32::MAX)),
+            ],
+            Terminator::Yield {
+                call: WorldCall::Write,
+                args: vec![12, 13, 14],
+                next: "book".into(),
+                next_args: vec![80, 81, 82, 83, 86, 87],
+            },
+        ),
+        block(
+            "book",
+            vec![u(80), u(81), b(82), b(83), u(86), u(87), b(2)],
+            vec![
+                i(10, literal(b"gas_charged")),
+                i(11, literal(b"vm_gas_charged")),
+                i(12, literal(b"a_credited")),
+                i(13, Op::JsonFieldU32(2, 10)),
+                i(14, Op::JsonFieldU32(2, 11)),
+                i(15, Op::JsonFieldU32(2, 12)),
+                i(16, Op::Add(86, 13)),
+                i(17, Op::Add(16, 14)),
+                i(18, Op::PackU16Le(17)),
+                i(19, Op::PackU16Le(15)),
+                i(20, Op::Concat(18, 19)),
+                i(21, Op::Concat(83, 20)),
+                i(22, Op::ConstU32(0)),
+                i(23, Op::EqU32(87, 22)),
+            ],
+            branch(
+                23,
+                "round",
+                vec![17, 81, 82, 21],
+                "round",
+                vec![80, 17, 82, 21],
+            ),
+        ),
+        block(
+            "done",
+            vec![b(83)],
+            vec![],
+            Terminator::Return { value: 83 },
+        ),
+    ];
+    let p = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::Bytes,
+            blocks,
+        }],
+    };
+    p.validate().unwrap();
+    p
+}
+
+struct Batch {
+    setup: u64,
+    costs: Vec<u64>,
+    tail: u64,
+    path: String,
+}
+impl Batch {
+    fn total(&self) -> u64 {
+        self.setup + self.costs.iter().sum::<u64>() + self.tail
+    }
+}
+
+fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
+    let mut sources = vec![];
+    let mut orders = vec![];
+    for (n, &value) in values.iter().enumerate() {
+        if n == 0 || value != values[n - 1] {
+            sources.push(TableSource {
+                version: sources.len() as u64 + 1,
+                bytes: (0..rows)
+                    .flat_map(|k| {
+                        let tag = (k * 3) % rows;
+                        let mut row = vec![tag, 0, 29];
+                        row.extend([if tag == 3 { value } else { tag }; 29]);
+                        row
+                    })
+                    .collect(),
+            });
+        }
+        orders.push(TableDemand {
+            nonce: [n as u8 + 1; 16],
+            tag: 3,
+            version: sources.len() as u64,
+            price: 300,
+        });
+    }
+    let cfg = Config {
+        seed: 129,
+        epoch_length: 128,
+        a_gas_per_epoch: 3000,
+        ..Config::default()
+    };
+    let mut w =
+        World::with_committed_table_escrow(cfg, sources, orders, values.len() as u64 * 300, fee)
+            .unwrap();
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let root = trader(policy, values.len() as u32);
+    let hash = root.content_hash().unwrap();
+    let mut setup = 0;
+    for (key, bytes) in [
+        (format!("/self/versions/{hash}"), root.canonical_bytes()),
+        ("/self/active".into(), hash.into_bytes()),
+    ] {
+        let a = Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        };
+        let t = w.tick(Some(a.clone()));
+        assert_eq!(t, replay.tick(Some(a)));
+        assert_eq!(t.code, Code::Ok);
+        setup += t.gas_charged + t.vm_gas_charged;
+    }
+    let mut costs = vec![];
+    let mut path = String::new();
+    let mut journal = vec![];
+    let (mut direct, mut checked) = (0, 0);
+    let mut subtotal = 0;
+    let mut reads = vec![];
+    while w.state.step < 127 {
+        let t = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(t.code, Code::Ok);
+        subtotal += t.gas_charged + t.vm_gas_charged;
+        let n = costs.len();
+        match &w.audit.last().unwrap().action {
+            Some(Action::Read { key, .. }) => {
+                assert!(t.gas_charged < 256 && t.vm_gas_charged < 256);
+                assert_eq!(t.a_credited, 0);
+                if key == PROOF {
+                    assert_eq!(t.gas_charged, fee);
+                }
+                reads.push(key.clone());
+            }
+            Some(Action::Write { key, bytes, .. }) => {
+                assert_eq!(
+                    key,
+                    &format!("{PREFIX}{}", format!("{:02x}", n + 1).repeat(16))
+                );
+                assert_eq!(
+                    bytes,
+                    &[vec![n as u8 + 1; 16], vec![values[n]; 29]].concat()
+                );
+                assert_eq!(t.a_credited, 300);
+                let buy = n > 0
+                    && match policy {
+                        Policy::Search => false,
+                        Policy::Inspect => true,
+                        Policy::Ledger => checked < direct,
+                    };
+                let mut expected = vec![OFFER];
+                if buy {
+                    expected.push(PROOF);
+                }
+                let miss = buy && values[n] != values[n - 1];
+                if !buy || miss {
+                    expected.push(SOURCE);
+                }
+                assert_eq!(reads, expected);
+                reads.clear();
+                if buy {
+                    checked = subtotal;
+                } else {
+                    direct = subtotal;
+                }
+                path.push(if !buy {
+                    'S'
+                } else if miss {
+                    'M'
+                } else {
+                    'H'
+                });
+                journal.extend(u16::try_from(subtotal).unwrap().to_le_bytes());
+                journal.extend(300u16.to_le_bytes());
+                costs.push(subtotal);
+                subtotal = 0;
+            }
+            None => {}
+            _ => panic!("unexpected action"),
+        }
+        assert_eq!(
+            w.state.nodes[&NodeId::A].gas_available + setup + costs.iter().sum::<u64>() + subtotal,
+            3000 + 300 * costs.len() as u64
+        );
+        if w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    assert_eq!(costs.len(), values.len());
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::Bytes(journal))
+    );
+    assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a, 0);
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(w.audit, replay.audit);
+    let result = Batch {
+        setup,
+        costs,
+        tail: subtotal,
+        path,
+    };
+    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} tail={subtotal} total={}",values.len(),result.path,result.costs,result.total());
+    result
+}
+
+#[test]
+fn ledger_prices() {
+    for rows in [16, 64] {
+        for fee in [8, 120] {
+            for policy in [Policy::Ledger, Policy::Search, Policy::Inspect] {
+                batch(policy, rows, fee, &[7; 6]);
+            }
+        }
+    }
+}
