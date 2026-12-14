@@ -1243,3 +1243,79 @@ fn history_recheck_archive() {
         }
     }
 }
+
+fn running(cut: Option<usize>) -> Program {
+    let mut root = end_program(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    plan.instructions.pop();
+    plan.instructions.extend([
+        ins(20, Op::ConstU32(2)),
+        ins(21, Op::ByteAt(2, 20)),
+        ins(22, Op::Add(21, 13)),
+    ]);
+    let result = if let Some(k) = cut {
+        plan.instructions
+            .extend([ins(23, Op::ConstU32(k as u32)), ins(24, Op::Div(22, 23))]);
+        24
+    } else {
+        22
+    };
+    plan.instructions.extend([
+        ins(25, Op::PackByte(result)),
+        ins(26, Op::Concat(14, 25)),
+        ins(19, Op::Concat(3, 26)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_recheck_counter() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let count = running(None);
+    let mut step = None;
+    let mut saved = 0;
+    for t in 1..24 {
+        let state = if t % 7 == 0 { 8 } else { 10 };
+        let (out, paid) = native(&raw, count.clone(), 120, &[state, saved]);
+        assert_eq!(*step.get_or_insert(paid), paid);
+        let flag = u8::from(state == 10);
+        assert_eq!(out, [flag, saved + flag]);
+        saved = out[1];
+    }
+    let step = step.unwrap();
+    for n in [8, 16, 24, 32, 48, 64] {
+        let (cut, gain) = bulk_rule(n);
+        let last = running(Some(cut));
+        let vm = isolated(last.clone(), 120);
+        for old in 0..n {
+            for state in [0, 1, 2, 4, 6, 8, 10] {
+                let flag = u8::from(state == 10);
+                assert_eq!(
+                    isolated_bytes(&vm, &[state, old as u8]),
+                    [flag, u8::from(old + flag as usize >= cut)]
+                );
+            }
+        }
+        let prev = if n == 24 { saved } else { (cut - 1) as u8 };
+        assert_eq!(prev as usize, cut - 1);
+        let mut final_price = None;
+        for state in [1, 10] {
+            let (out, paid) = native(&raw, last.clone(), 120, &[state, prev]);
+            assert_eq!(*final_price.get_or_insert(paid), paid);
+            assert_eq!(out, [u8::from(state == 10); 2]);
+        }
+        let end = final_price.unwrap();
+        for shared in [false, true] {
+            let debit = step * (n as i64 - 1) + end - if shared { base * n as i64 } else { 0 };
+            let first = n + (debit as f64 / gain).floor() as usize + 1;
+            println!("COUNT20 n={n} shared={shared} step={step} end={end} debit={debit} first={first} net128={:.4} net256={:.4}",(128-n) as f64*gain-debit as f64,(256-n) as f64*gain-debit as f64);
+        }
+    }
+}
