@@ -244,3 +244,14 @@ foreach($n in 6,15){
     Write-Host $n $fee $none $fresh ($full-$fresh) ($perfect-$fresh) $rare
 }
 ```
+
+## 14l 划分增益来源并计入近期采样开销
+
+冻结 14k 的参考价，按近期配对数量 k 拆解旧记录的增量价值。再让 n 从 0 到 16，扣除所有 n 对近期样本相对无记忆试价的增量成本，找出哪一种固定样本量最合算。对照仅等到部署时买四对，以及不采样方案。旧记录仍视为已有。
+
+复用 14k 脚本，将 n 循环设为 0..16，输出替换如下。
+
+```powershell
+        if($n -eq 15){Write-Host k $k $w ($w*($conditional-$flat.value))}
+    Write-Host n $n ($fresh-$fee*$n) ($full-$fee*$n) ($perfect-$fee*$n)
+```
