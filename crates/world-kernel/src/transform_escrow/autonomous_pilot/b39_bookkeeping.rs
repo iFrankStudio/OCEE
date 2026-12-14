@@ -356,6 +356,7 @@ const TARIFFS: [i64; 4] = [71, 72, 74, 75];
 
 #[derive(Default, Clone, Copy, Debug)]
 struct Outcome {
+    switched_last_exit: f64,
     gross: f64,
     records: f64,
     switched: f64,
@@ -406,6 +407,7 @@ fn stopped(table: &[u8], initial: u8, h: f64) -> [Outcome; 2] {
         std::mem::swap(&mut mass, &mut next);
         if t == 128 || t == 256 {
             assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-8);
+            score.switched_last_exit = (0..2).map(|j| next[switch][j] * EXIT_PROBS[1][j]).sum();
             score.switched = mass[switch].iter().sum();
             result[t / 128 - 1] = score;
         }
@@ -1326,4 +1328,63 @@ fn contract_policy_longest() {
     let net = |fee| (low.net(fee) + high.net(fee)) / 2.;
     assert!(net(31) > 0. && net(75) < 0.);
     println!("LONG21 prior={prior:.6} mean={records:.6} cost={:.5} margin={:.6} independent={:.5} switch={:.6}",31.*records,net(31)/records,net(75),(low.switched+high.switched)/2.);
+}
+
+// Groups start independently given the common change probability.
+fn cohort_inputs() -> ([f64; 2], [f64; 2], [f64; 2]) {
+    let (table, depth) = compact(&timed_table(14, 7, 2, 17).0);
+    assert!(depth < 256);
+    let out = [0.0005, 0.0025].map(|h| stopped(&table, 44, h)[1]);
+    (
+        out.map(|x| x.net(31)),
+        out.map(|x| x.switched),
+        out.map(|x| x.switched_last_exit / x.switched),
+    )
+}
+
+fn counts22(p: [f64; 2], n: usize) -> Vec<[f64; 2]> {
+    let mut dist = vec![[0.; 2]; n + 1];
+    dist[0] = [1.; 2];
+    for d in 1..=n {
+        for i in (0..=d).rev() {
+            for j in 0..2 {
+                dist[i][j] *= 1. - p[j];
+                if i > 0 {
+                    dist[i][j] += dist[i - 1][j] * p[j];
+                }
+            }
+        }
+    }
+    for j in 0..2 {
+        assert!((dist.iter().map(|w| w[j]).sum::<f64>() - 1.).abs() < 1e-9);
+    }
+    dist
+}
+
+#[test]
+fn cohort_policy_signal() {
+    let (pay, sw, last) = cohort_inputs();
+    println!("COHORT22 pay={pay:.7?} switch={sw:.7?} last={last:.7?}");
+    let base = (pay[0] + pay[1]) / 2.;
+    for (name, p) in [("switch", sw), ("last", last)] {
+        let mut previous = base;
+        for n in [1, 4, 16, 64, 128, 256] {
+            let dist = counts22(p, n);
+            let mut correct = 0.;
+            let mut value = 0.;
+            let mut reset = 0.;
+            for [a, b] in dist {
+                correct += a.max(b) / 2.;
+                value += (pay[0] * a + pay[1] * b).max(0.) / 2.;
+                reset += (a + b) * base.max(0.) / 2.;
+            }
+            assert!((reset - base).abs() < 1e-8);
+            assert!(value >= previous - 1e-8 && value <= pay[0] / 2. + 1e-8);
+            previous = value;
+            println!(
+                "COHORT22 {name} n={n} correct={correct:.6} gain={:.6}",
+                value - base
+            );
+        }
+    }
 }
