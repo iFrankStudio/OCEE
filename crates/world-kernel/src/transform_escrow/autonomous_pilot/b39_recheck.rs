@@ -1343,7 +1343,7 @@ fn exit_counts(n: usize, switch: f64) -> Vec<[f64; 2]> {
 }
 
 fn changing_speed(menus: [Contract; 2]) {
-    let values = [[291.07406, -6.59937], [213.56798, 24.83731]];
+    let values = bookkeeping::VALUES;
     for i in 0..2 {
         for j in 0..2 {
             assert!((menus[i].exit[j] - EXIT_PROBS[i][j]).abs() < 0.000001);
@@ -1391,3 +1391,6 @@ fn changing_speed(menus: [Contract; 2]) {
         }
     }
 }
+
+#[path = "b39_bookkeeping.rs"]
+mod bookkeeping;
