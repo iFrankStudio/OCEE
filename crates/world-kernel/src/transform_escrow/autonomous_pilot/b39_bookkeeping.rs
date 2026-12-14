@@ -261,3 +261,89 @@ fn ablations() {
         }
     }
 }
+
+const KEEP: u8 = 254;
+const SWITCH_RULE: u8 = 255;
+const LIMITS: [(i16, i16); 4] = [(4, 8), (4, 12), (8, 12), (8, 16)];
+
+fn code(score: i16, l: i16, u: i16) -> u8 {
+    if score <= -l {
+        KEEP
+    } else if score >= u {
+        SWITCH_RULE
+    } else {
+        ((score + l - 1) * 2).try_into().unwrap()
+    }
+}
+
+fn decision_vm(table: &[u8]) -> Program {
+    let mut root = end_program(true);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    plan.instructions
+        .iter_mut()
+        .find(|x| x.id == 23)
+        .unwrap()
+        .op = literal(table);
+    root.validate().unwrap();
+    root
+}
+
+fn stop_table(l: i16, u: i16) -> Vec<u8> {
+    (-l + 1..u)
+        .flat_map(|s| [code(s - 4, l, u), code(s + 1, l, u)])
+        .collect()
+}
+
+#[test]
+fn contract_policy_meter() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (flag, base) = native(&raw, end_program(false), 120, &[10]);
+    assert_eq!(flag, [1]);
+    for (l, u) in LIMITS {
+        let table = stop_table(l, u);
+        let root = decision_vm(&table);
+        let vm = isolated(root.clone(), 120);
+        for s in -l + 1..u {
+            for x in [0, 1, 2, 4, 6, 8, 10] {
+                let next = s + if x == 10 { 1 } else { -4 };
+                let out = isolated_bytes(&vm, &[x, code(s, l, u)]);
+                assert_eq!(out[0], u8::from(x == 10));
+                match out[1] {
+                    KEEP => assert!(next <= -l),
+                    SWITCH_RULE => assert!(next >= u),
+                    id => assert_eq!(i16::from(id) / 2 - l + 1, next),
+                }
+            }
+        }
+        let mut price = None;
+        for (s, x, end) in [(u - 1, 10, SWITCH_RULE), (1 - l, 8, KEEP)] {
+            let (out, paid) = native(&raw, root.clone(), 120, &[x, code(s, l, u)]);
+            assert_eq!(out, [u8::from(x == 10), end]);
+            assert_eq!(*price.get_or_insert(paid), paid);
+        }
+        if (l, u) == LIMITS[0] {
+            for (terminal, expected) in [(10, SWITCH_RULE), (0, KEEP)] {
+                let mut state = code(0, l, u);
+                for _ in 0..u {
+                    let (out, paid) = native(&raw, root.clone(), 120, &[terminal, state]);
+                    assert_eq!(Some(paid), price);
+                    state = out[1];
+                    if state >= KEEP {
+                        break;
+                    }
+                }
+                assert_eq!(state, expected);
+            }
+        }
+        let paid = price.unwrap();
+        println!(
+            "METER21 l={l} u={u} bytes={} base={base} paid={paid} extra={}",
+            table.len(),
+            paid - base
+        );
+    }
+}
