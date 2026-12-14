@@ -890,6 +890,7 @@ fn sequence_reprice() {
         policies.push([skip, buy]);
     }
     prior_stress(&policies);
+    prior_learning(&policies, classifier(&fixed_run(e, &table, 8).0));
 }
 
 type PolicyPair = [[f64; 2]; 2];
@@ -933,5 +934,96 @@ fn prior_stress(policies: &[PolicyPair]) {
             }
         }
         println!("STRESS17 radius={radius} count={} worst={worst:.4} regret={regret:.4} accepted={accepted:?}",accepted.len());
+    }
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+struct Risk {
+    regret: f64,
+    buy: f64,
+    harmful: f64,
+    extra: f64,
+}
+
+fn select_policy(rows: &[PolicyPair], p: f64) -> PolicyPair {
+    [0, 1].map(|k| {
+        rows.iter()
+            .map(|r| r[k])
+            .max_by(|&x, &y| mix(x, p).total_cmp(&mix(y, p)))
+            .unwrap()
+    })
+}
+
+fn observe(risk: &mut Risk, row: PolicyPair, buy: bool, p: f64, mass: f64, oracle: f64) {
+    let regret = oracle - mix(row[usize::from(buy)], p);
+    assert!(regret >= -1e-7);
+    risk.regret += mass * regret;
+    if buy {
+        let diff = advantage(row, p);
+        risk.buy += mass;
+        risk.extra += mass * diff;
+        if diff < 0. {
+            risk.harmful += mass;
+        }
+    }
+}
+
+fn support_counts(signal: [f64; 2], n: usize) -> Vec<Vec<f64>> {
+    (0..=100)
+        .map(|i| count_law(n, mix(signal, i as f64 / 100.)))
+        .collect()
+}
+
+fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
+    assert!(signal[0] > signal[1]);
+    println!("SUPPORT signal={signal:?}");
+    for n in [0, 8, 32, 128, 512] {
+        let counts = support_counts(signal, n);
+        let mut stats = [Risk::default(); 3];
+        let mut total = 0.;
+        for k in 0..=n {
+            let norm = counts.iter().map(|x| x[k]).sum::<f64>();
+            if norm == 0. {
+                continue;
+            }
+            total += norm / 101.;
+            let post = counts
+                .iter()
+                .enumerate()
+                .map(|(i, x)| x[k] * i as f64 / 100.)
+                .sum::<f64>()
+                / norm;
+            let index = if n == 0 {
+                50
+            } else {
+                ((k as f64 / n as f64 - signal[1]) / (signal[0] - signal[1]) * 100.)
+                    .round()
+                    .clamp(0., 100.) as usize
+            };
+            let plug = rows[index];
+            let learned = select_policy(rows, post);
+            let decisions = [
+                (plug, advantage(plug, index as f64 / 100.) > 0.),
+                (
+                    plug,
+                    [index.saturating_sub(5), (index + 5).min(100)]
+                        .iter()
+                        .all(|&i| advantage(plug, i as f64 / 100.) > 0.),
+                ),
+                (learned, advantage(learned, post) > 0.),
+            ];
+            for (i, x) in counts.iter().enumerate() {
+                let p = i as f64 / 100.;
+                let oracle = rows[i].map(|a| mix(a, p)).into_iter().fold(0., f64::max);
+                for (s, (row, buy)) in stats.iter_mut().zip(decisions) {
+                    observe(s, row, buy, p, x[k] / 101., oracle);
+                }
+            }
+        }
+        assert!((total - 1.).abs() < 1e-9);
+        for s in &stats[..2] {
+            assert!(stats[2].regret <= s.regret + 1e-7);
+        }
+        println!("LEARN17 n={n} risk={stats:.5?}");
     }
 }
