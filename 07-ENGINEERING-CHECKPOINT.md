@@ -2892,3 +2892,8 @@ B39e.9b 冻结：同世界同actor同根双任务持久化前置实验。两臂�
 ### 2026-12-14 — B39f.7r 顺序反证（基线 433a518）
 - 预期第四轮仍多花 94 A，第五轮首次持续回本。在 b39_measure_dependency_repair_matrix 的 Runtime/Resident 场景列表将 interior 从第 4 位移到末尾，其他顺序不变。沿用 7r 参数，执行 cargo test -p ocee-world-kernel --lib s29_b39_depth_handoff_native_resident_masked_repair -- --nocapture 后恢复原列表。
 - 原生 8 世界 × 6 轮通过，累计差 +1416/+1508/+1034/+94/−845/−2718 A。按规则、策略、场景对齐的 48 条运行费、总费和调用次数均与原顺序一致。两种顺序实测支持账本预测，剩余 718 种未运行。下一问题是跨轮更换发布规则后，是否仍能避免使用失效依赖。
+
+### 2026-12-14 — B39f.7s 跨轮换规则（基线 84ab8a9）
+- 见 [规则切换协议](experiments/E001/DEV-B39-RULE-SWITCH.md)。Windows 本地 RUST_MIN_STACK=16777216，cargo test -p ocee-world-kernel --lib cross_round_rules -- --nocapture。两臂各一次安装、八轮规则发布，seed 129，每世界 30000 A/256 tick，每轮上界 32 tick。
+- 16/16 轮各 24 项输出、规则版本、实际调用参数及次数、账本和重放通过。同一根每轮重读规则。按上一轮依赖推算会漏算 3 次、多算 3 次（反事实，未执行旧掩码臂）。实测字节臂 24 Exec、21734 A、90 tick，掩码臂 20 Exec、19833 A、86 tick。净省 1901 A，限于特选变化序列。
+- 每轮只使用一次读取的规则，尚未检验首批后发生更新时是否满足新规则。下一轮区分规则快照正确性与规则新鲜度。G0 GO，G1/G2 NO-GO。
