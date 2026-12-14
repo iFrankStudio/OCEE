@@ -92,10 +92,13 @@ struct Trial {
 
 impl Trial {
     fn install(root: Program, tool: Program, refresh: bool) -> Self {
+        Self::with_budget(root, tool, refresh, 30000)
+    }
+    fn with_budget(root: Program, tool: Program, refresh: bool, budget: u64) -> Self {
         let w = World::new(Config {
             seed: 129,
             epoch_length: 256,
-            a_gas_per_epoch: 30000,
+            a_gas_per_epoch: budget,
             ..Config::default()
         });
         let replay = World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -155,7 +158,7 @@ impl Trial {
         assert!(self.w.state.step < 256);
         assert_eq!(
             self.w.state.nodes[&NodeId::A].gas_available,
-            30000 - self.fees
+            self.w.state.config.a_gas_per_epoch - self.fees
         );
         assert_eq!(self.w.snapshot_json(), self.replay.snapshot_json());
         assert_eq!(self.w.audit, self.replay.audit);

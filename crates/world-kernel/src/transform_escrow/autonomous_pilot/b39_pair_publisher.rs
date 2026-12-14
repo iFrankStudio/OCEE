@@ -536,3 +536,6 @@ fn measure_publisher(mode: Mode, cases: &[(u64, Race)]) {
 
 #[path = "b39_publication_loop.rs"]
 mod cycles;
+
+#[path = "b39_budget.rs"]
+mod budget;
