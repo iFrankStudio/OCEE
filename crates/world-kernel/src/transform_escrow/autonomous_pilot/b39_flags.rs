@@ -191,3 +191,137 @@ fn loop_flags(table: &[u8], start: u8) -> Program {
 fn cohort_policy_loop26() {
     verify_flags26(loop_flags, flag_trace, 24);
 }
+
+struct Reader26 {
+    name: &'static str,
+    build: Build26,
+    encode: Trace26,
+    marginal: u64,
+    upstream: u64,
+}
+
+impl Reader26 {
+    fn evaluate(&self, budget: &Budget25, n: usize) -> f64 {
+        let prior = [0.25; 4];
+        let plan = budget.plan(prior, 3);
+        if plan.batches == 0. {
+            println!("NET26 n={n} mode={} skip", self.name);
+            return 0.;
+        }
+        let mut leaves = vec![];
+        let mut table = vec![];
+        let start = budget.compile(prior, &mut vec![], &mut table, &mut leaves);
+        let root = (self.build)(&table, start);
+        let mut selected = [[false; 3]; 4];
+        let mut fixed = None;
+        let mut setup = None;
+        let (mut mass, mut gross, mut batches) = (0., 0., 0.);
+        for leaf in &leaves {
+            let mut offset = start;
+            let mut patterns = vec![];
+            for &count in &leaf.counts {
+                assert!(offset < 248);
+                offset = table[(offset + count) as usize];
+                let x = (0..=255).find(|&x| flips(x) == count).unwrap();
+                patterns.push(if patterns.len() % 2 == 0 { x } else { !x });
+            }
+            assert_eq!(offset, 248 + leaf.action);
+            let depth = patterns.len();
+            let cell = &mut selected[depth][leaf.action as usize];
+            if !*cell {
+                *cell = true;
+                let trace = (self.encode)(&patterns);
+                let (install, run) = run_delayed(root.clone(), false, &trace, offset);
+                let overhead = run + 3 * trace.len() as u64 - self.marginal * depth as u64;
+                assert_eq!(*fixed.get_or_insert(overhead), overhead);
+                assert_eq!(*setup.get_or_insert(install), install);
+            }
+            let p = leaf.weights.iter().sum::<f64>();
+            mass += p;
+            batches += p * depth as f64;
+            for j in 0..4 {
+                gross += leaf.weights[j] * budget.returns[j][leaf.action as usize];
+            }
+        }
+        assert!((mass - 1.).abs() < 1e-8 && (batches - plan.batches).abs() < 1e-8);
+        let before = gross - batches * (self.marginal + self.upstream) as f64;
+        assert!((before - plan.net).abs() < 1e-7);
+        let fixed = fixed.unwrap();
+        let setup = setup.unwrap();
+        let net = before - (fixed + setup) as f64;
+        let native = selected.iter().flatten().filter(|&&v| v).count();
+        println!("NET26 n={n} mode={} paths={} native={native} batches={batches:.6} gross={gross:.6} before={before:.6} setup={setup} fixed={fixed} net={net:.6}",self.name,leaves.len());
+        net
+    }
+}
+
+fn budget26(n: usize, cost: f64) -> Budget25 {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let drift = [0., 0.001, 0.01, 0.05];
+    let read = price25().1;
+    Budget25 {
+        cost,
+        likelihood: drift.map(|d| changes25(&study, entry, d, 8)),
+        returns: drift.map(|d| {
+            let mut total = [0.; 3];
+            for s in 0..=8 {
+                let gains = available25(&study, entry, d, read, s);
+                let weight = if s == 8 {
+                    n.saturating_sub(8)
+                } else {
+                    usize::from(s < n)
+                };
+                for j in 0..3 {
+                    total[j] += gains[j] * weight as f64;
+                }
+            }
+            total
+        }),
+    }
+}
+
+#[test]
+fn cohort_policy_reprice26() {
+    let readers = [
+        Reader26 {
+            name: "stream",
+            build: flag_stream,
+            encode: flag_trace,
+            marginal: 82,
+            upstream: 0,
+        },
+        Reader26 {
+            name: "loop",
+            build: loop_flags,
+            encode: flag_trace,
+            marginal: 119,
+            upstream: 0,
+        },
+        Reader26 {
+            name: "packed",
+            build: packed_flags,
+            encode: packed_trace,
+            marginal: 14,
+            upstream: 0,
+        },
+        Reader26 {
+            name: "copy",
+            build: packed_flags,
+            encode: packed_trace,
+            marginal: 14,
+            upstream: 40,
+        },
+    ];
+    for n in [256, 384, 512, 1024] {
+        let mut best = (0., "skip");
+        for reader in &readers {
+            let budget = budget26(n, (reader.marginal + reader.upstream) as f64);
+            let net = reader.evaluate(&budget, n);
+            if net > best.0 {
+                best = (net, reader.name);
+            }
+        }
+        println!("BEST26 n={n} best={best:.6?}");
+    }
+}
