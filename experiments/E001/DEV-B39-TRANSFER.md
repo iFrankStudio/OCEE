@@ -319,3 +319,29 @@ foreach($n in 6,7,8,12,16){
     Write-Host $n $min
 }
 ```
+
+## 13v 从校准直达放弃或启用监测
+
+用 13t 全体收益差替换原 13m 局部目标。固定每对最高报价 244 A 和 16 对预算。N=1000 应直接输出不采样、不监测，N=10000 验证两种极端历史各自实际停止点。逐对用 13k 计量，实付不得超过报价。终态 1 进入 13t 监测树，0 进入免监测 V R V R V R R R R R。两臂原生串跑相同全低部署。计入校准增量，不把单条收益当作万次实证。
+
+分组复核。13f 的六项加 13v 的十一项覆盖本系列实验。重新生成时先设置 RUST_MIN_STACK=16777216，用 13f 的命令把筛选词替换为 transfer::sampling:: 并写入 B39-13v.log。13f 原始版本的六项可在 ab5d545 复现。现版本单次运行 duration::transfer:: 包含全部十七项，单文件核账时把下列 $log 改成对应日志路径。
+
+```powershell
+$log=@('experiments/E001/local/B39-13f.log','experiments/E001/local/B39-13v.log')
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 370 -or ($summary | Measure-Object n -Sum).Sum -ne 8880){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-13-all.csv -NoTypeInformation -Encoding utf8
+```

@@ -9,12 +9,16 @@ struct Plan {
 }
 
 fn plan(cost: f64, compact: bool) -> Plan {
+    optimize(cost, compact, [-194300. / 3., 327500. / 3.])
+}
+
+fn optimize(cost: f64, compact: bool, reward: [f64; 2]) -> Plan {
     let mut values = [[0.0; 17]; 17];
     let mut actions = [[0; 17]; 17];
     for n in (0..=16).rev() {
         for j in 0..=n {
             let reset = 1.0 / (1.0 + 2f64.powi(j as i32) * (2.0f64 / 3.0).powi(n as i32));
-            let pair = 1000.0 / 3.0 * (327.5 * reset - 194.3 * (1.0 - reset));
+            let pair = reward[1] * reset + reward[0] * (1.0 - reset);
             actions[n][j] = u8::from(pair > 0.0);
             values[n][j] = pair.max(0.0);
             if n < 16 {
@@ -88,7 +92,7 @@ fn plan(cost: f64, compact: bool) -> Plan {
     Plan {
         actions,
         edges,
-        gain: values[0][0] - 22200.0,
+        gain: values[0][0] - ((reward[0] + reward[1]) / 2.).max(0.),
     }
 }
 
@@ -715,4 +719,57 @@ fn sampling_tree() {
     assert!((totals[0][0] - 3. * 679. - value).abs() < 1e-8);
     assert!((totals[0][1] - count).abs() < 1e-8);
     println!("TREE_TOTAL distinct={} results={totals:?}", cache.len());
+}
+#[test]
+fn sampling_opt_in() {
+    let schedule = |n: f64| optimize(244., true, [11.75 * n, -7712. / 90. * n]);
+    assert_eq!(schedule(1000.).actions[0][0], 0);
+    let p = schedule(10000.);
+    assert!((p.gain - 3103.761409).abs() < 1e-5);
+    let roots = [compact_sampler(None), compact_sampler(Some(&p.edges))];
+    let ps = roots
+        .each_ref()
+        .map(|root| [8, 120].map(|fee| isolated(root.clone(), fee)));
+    for tape in ["CCCH", "CHCH"] {
+        let mut state = p.actions[0][0];
+        let mut paid = 0;
+        let mut n = 0;
+        while state >= 2 {
+            assert!(n < 16);
+            let mut cost = 0;
+            for (i, s) in tape.bytes().enumerate() {
+                let x = usize::from(s == b'H');
+                let slot = usize::from(i == 3);
+                let (r, out) = execute_batch(
+                    Policy::Calibrate,
+                    64,
+                    [8, 120][x],
+                    &orders(4),
+                    120,
+                    roots[slot].clone(),
+                    Some(&[state]),
+                );
+                assert_eq!(out, [transition(&ps[slot], state, x)]);
+                state = out[0];
+                cost += r.total() as i64 - [2431, 4080][x];
+            }
+            n += 1;
+            assert_eq!(state, p.actions[n][if tape == "CCCH" { 0 } else { n }]);
+            assert!(cost <= 244);
+            paid += cost;
+        }
+        assert_eq!(state, u8::from(tape == "CHCH"));
+        let (net, path) = if state == 1 {
+            execute_tree(0, paid_action)
+        } else {
+            let path = "VRVRVRRRRR";
+            (
+                path.bytes()
+                    .map(|action| paid_action(action, 0).0)
+                    .sum::<i64>(),
+                path.into(),
+            )
+        };
+        println!("OPT_IN tape={tape} pairs={n} paid={paid} state={state} path={path} net={net} incremental={}",net-5180-paid);
+    }
 }
