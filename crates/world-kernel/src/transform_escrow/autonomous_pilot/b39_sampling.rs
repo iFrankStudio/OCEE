@@ -511,3 +511,45 @@ fn sampling_information() {
         }
     }
 }
+
+fn export_price() -> Program {
+    let mut root = trader(Policy::Calibrate, 24);
+    for b in &mut root.functions[0].blocks {
+        if let Terminator::RepeatBounded { done_args, .. } = &mut b.terminator {
+            done_args.push(81);
+        }
+        if b.id == "done" {
+            b.params.push(Param {
+                id: 81,
+                ty: Type::U32,
+            });
+            b.instructions.push(Instruction {
+                id: 11,
+                op: Op::PackByte(81),
+            });
+            b.instructions.push(Instruction {
+                id: 12,
+                op: Op::Concat(10, 11),
+            });
+            b.terminator = Terminator::Return { value: 12 };
+        }
+    }
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn sampling_export() {
+    let policy = Policy::Calibrate;
+    for fee in [8, 120] {
+        let raw = paid_batch(policy, 64, fee, &orders(4), 120);
+        let (r, receipt) =
+            execute_batch(policy, 64, fee, &orders(4), 120, export_price(), Some(&[]));
+        assert_eq!(r.path, raw.path);
+        assert_eq!(receipt, [fee as u8]);
+        println!(
+            "EXPORT_ONLY fee={fee} cost={}",
+            r.total() as i64 - raw.total() as i64
+        );
+    }
+}
