@@ -1,0 +1,407 @@
+use super::*;
+
+const IN: &str = "/self/in";
+const OUT: &str = "/self/out";
+const OFFER: &str = "/public/E001/transform";
+const TABLE: &str = "/public/E001/compose";
+const PROOF: &str = "/sys/table-commitment";
+const PREFIX: &str = "/self/artifact-result/";
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Strategy {
+    Search,
+    Inspect,
+}
+
+fn market_root(strategy: Strategy) -> Program {
+    let i = |id, op| Instruction { id, op };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let u = |id| Param { id, ty: Type::U32 };
+    let block = |name: &str, params, instructions, terminator| Block {
+        id: name.into(),
+        params,
+        instructions,
+        terminator,
+    };
+    let read = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![10],
+        next: next.into(),
+        next_args,
+    };
+    let jump = |target: &str, args| Terminator::Jump {
+        target: target.into(),
+        args,
+    };
+    let branch = |condition, t: &str, true_args, f: &str, false_args| Terminator::Branch {
+        condition,
+        if_true: t.into(),
+        true_args,
+        if_false: f.into(),
+        false_args,
+    };
+    // 80 = sample count, 81 = transitions, 82 = previous value,
+    // 83 = current nonce, 84 = current tag, 85 = verified value.
+    let ctx = || vec![u(80), u(81), b(82), b(83), u(84)];
+    let carry = || vec![80, 81, 82, 83, 84];
+    let mut blocks = vec![
+        block(
+            "start",
+            vec![b(0)],
+            vec![i(10, literal(IN.as_bytes()))],
+            read("load", vec![]),
+        ),
+        block(
+            "load",
+            vec![b(2)],
+            vec![
+                i(10, Op::Len(2)),
+                i(11, Op::ConstU32(1)),
+                i(12, Op::EqU32(10, 11)),
+            ],
+            branch(12, "cold", vec![], "restore", vec![2]),
+        ),
+        block(
+            "cold",
+            vec![],
+            vec![i(10, Op::ConstU32(0)), i(11, literal(b""))],
+            jump("offer", vec![10, 10, 11]),
+        ),
+        block(
+            "restore",
+            vec![b(2)],
+            vec![
+                i(10, Op::ConstU32(1)),
+                i(11, Op::ConstU32(2)),
+                i(12, Op::ConstU32(3)),
+                i(13, Op::ConstU32(29)),
+                i(80, Op::ByteAt(2, 10)),
+                i(81, Op::ByteAt(2, 11)),
+                i(82, Op::Slice(2, 12, 13)),
+            ],
+            jump("offer", vec![80, 81, 82]),
+        ),
+        block(
+            "offer",
+            vec![u(80), u(81), b(82)],
+            vec![i(10, literal(OFFER.as_bytes()))],
+            read("choose", vec![80, 81, 82]),
+        ),
+        block(
+            "choose",
+            vec![u(80), u(81), b(82), b(2)],
+            vec![
+                i(10, Op::ConstU32(1)),
+                i(11, Op::ConstU32(16)),
+                i(12, Op::ConstU32(17)),
+                i(83, Op::Slice(2, 10, 11)),
+                i(84, Op::ByteAt(2, 12)),
+                i(13, Op::ConstU32(0)),
+                i(14, Op::EqU32(80, 13)),
+            ],
+            branch(14, "source", carry(), "decide", carry()),
+        ),
+        block(
+            "decide",
+            ctx(),
+            vec![
+                i(10, Op::ConstU32(u32::from(strategy == Strategy::Inspect))),
+                i(11, Op::ConstU32(1)),
+                i(12, Op::EqU32(10, 11)),
+            ],
+            branch(12, "inspect", carry(), "source", carry()),
+        ),
+        block(
+            "inspect",
+            ctx(),
+            vec![i(10, literal(PROOF.as_bytes()))],
+            read("verify", carry()),
+        ),
+        block(
+            "source",
+            ctx(),
+            vec![i(10, literal(TABLE.as_bytes()))],
+            read("lookup", carry()),
+        ),
+    ];
+    let mut feedback = ctx();
+    feedback.push(b(2));
+    blocks.push(block(
+        "verify",
+        feedback.clone(),
+        vec![
+            i(10, Op::Concat(83, 82)),
+            i(11, Op::Sha256(10)),
+            i(12, Op::ConstU32(33)),
+            i(13, Op::ConstU32(32)),
+            i(14, Op::Slice(2, 12, 13)),
+            i(15, Op::EqBytes(11, 14)),
+        ],
+        branch(15, "emit", vec![80, 81, 83, 82], "source", carry()),
+    ));
+    blocks.push(block(
+        "lookup",
+        feedback,
+        vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::ConstU32(32)),
+            i(12, Op::Len(2)),
+            i(13, Op::Div(12, 11)),
+            i(14, Op::FindByteStrided(2, 10, 11, 13, 84)),
+            i(15, Op::ConstU32(3)),
+            i(16, Op::Add(14, 15)),
+            i(17, Op::ConstU32(29)),
+            i(85, Op::Slice(2, 16, 17)),
+            i(19, Op::ConstU32(0)),
+            i(20, Op::EqU32(80, 19)),
+        ],
+        branch(
+            20,
+            "emit",
+            vec![80, 81, 83, 85],
+            "compare",
+            vec![80, 81, 82, 83, 85],
+        ),
+    ));
+    blocks.push(block(
+        "compare",
+        vec![u(80), u(81), b(82), b(83), b(85)],
+        vec![
+            i(10, Op::EqBytes(82, 85)),
+            i(11, Op::ConstU32(1)),
+            i(12, Op::Add(81, 11)),
+        ],
+        branch(
+            10,
+            "emit",
+            vec![80, 81, 83, 85],
+            "emit",
+            vec![80, 12, 83, 85],
+        ),
+    ));
+    let write = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::Write,
+        args: vec![12, 13, 14],
+        next: next.into(),
+        next_args,
+    };
+    blocks.push(block(
+        "emit",
+        vec![u(80), u(81), b(83), b(85)],
+        vec![
+            i(10, literal(PREFIX.as_bytes())),
+            i(11, Op::HexEncode(83)),
+            i(12, Op::Concat(10, 11)),
+            i(13, Op::Concat(83, 85)),
+            i(14, Op::ConstU32(u32::MAX)),
+        ],
+        write("remember", vec![80, 81, 85]),
+    ));
+    blocks.push(block(
+        "remember",
+        vec![u(80), u(81), b(85), b(2)],
+        vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::Add(80, 10)),
+            i(12, literal(OUT.as_bytes())),
+            i(15, Op::PackByte(11)),
+            i(16, Op::PackByte(81)),
+            i(17, Op::Concat(15, 16)),
+            i(13, Op::Concat(17, 85)),
+            i(14, Op::ConstU32(u32::MAX)),
+        ],
+        write("done", vec![]),
+    ));
+    blocks.push(block(
+        "done",
+        vec![b(2)],
+        vec![i(10, literal(b"code")), i(11, Op::JsonFieldString(2, 10))],
+        Terminator::Return { value: 11 },
+    ));
+    let root = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::Bytes,
+            blocks,
+        }],
+    };
+    root.validate().unwrap();
+    root
+}
+
+struct Record {
+    inspect: bool,
+    lookup: bool,
+    cost: u64,
+    memory: Vec<u8>,
+}
+
+fn visit(root: &Program, index: u8, value: u8, previous: &[u8], fee: u64) -> Record {
+    let version = u64::from(index) + 7;
+    let nonce = [index + 1; 16];
+    let order = TableDemand {
+        nonce,
+        tag: 3,
+        version,
+        price: 600,
+    };
+    let rows = (0..64u8)
+        .flat_map(|k| {
+            let tag = (k * 3 + index) % 64;
+            let mut row = vec![tag, 0, 29];
+            row.extend([if tag == 3 { value } else { tag + index }; 29]);
+            row
+        })
+        .collect();
+    let source = TableSource {
+        version,
+        bytes: rows,
+    };
+    let cfg = Config {
+        seed: 129,
+        epoch_length: 128,
+        a_gas_per_epoch: 3000,
+        ..Config::default()
+    };
+    let mut w =
+        World::with_committed_table_escrow(cfg, vec![source], vec![order], 600, fee).unwrap();
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let hash = root.content_hash().unwrap();
+    let mut cost = 0;
+    for (key, bytes) in [
+        (IN.to_string(), previous.to_vec()),
+        (format!("/self/versions/{hash}"), root.canonical_bytes()),
+        ("/self/active".into(), hash.into_bytes()),
+    ] {
+        let a = Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        };
+        let t = w.tick(Some(a.clone()));
+        assert_eq!(t, replay.tick(Some(a)));
+        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.a_credited, 0);
+        cost += t.gas_charged + t.vm_gas_charged;
+    }
+    let (mut inspect, mut lookup, mut paid, mut saved) = (false, false, false, false);
+    let mut reads = 0;
+    while w.state.step < 31 {
+        let t = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(t.code, Code::Ok);
+        cost += t.gas_charged + t.vm_gas_charged;
+        match &w.audit.last().unwrap().action {
+            Some(Action::Read { key, .. }) => {
+                assert!(!paid);
+                match key.as_str() {
+                    IN => {
+                        assert_eq!(reads, 0);
+                        assert_eq!(t.payload, previous);
+                    }
+                    OFFER => assert_eq!(reads, 1),
+                    PROOF => {
+                        assert_eq!(reads, 2);
+                        assert_eq!(t.gas_charged, fee);
+                        inspect = true;
+                    }
+                    TABLE => {
+                        assert_eq!(reads, 2 + usize::from(inspect));
+                        assert!(!lookup);
+                        lookup = true;
+                    }
+                    _ => panic!("unexpected read"),
+                }
+                reads += 1;
+            }
+            Some(Action::Write {
+                key,
+                bytes,
+                expected_version,
+                ..
+            }) => {
+                assert_eq!(*expected_version, None);
+                if key == OUT {
+                    assert!(paid && !saved);
+                    saved = true;
+                } else {
+                    assert!(!paid);
+                    assert_eq!(
+                        key,
+                        &format!("{PREFIX}{}", format!("{:02x}", index + 1).repeat(16))
+                    );
+                    assert_eq!(bytes, &[nonce.to_vec(), vec![value; 29]].concat());
+                    assert_eq!(t.a_credited, 600);
+                    paid = true;
+                }
+            }
+            None => {}
+            _ => panic!("unexpected market action"),
+        }
+        assert_eq!(
+            w.state.nodes[&NodeId::A].gas_available + cost,
+            3000 + 600 * u64::from(paid)
+        );
+        if w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    assert!(paid && saved);
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::Bytes(b"Ok".to_vec()))
+    );
+    assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a, 0);
+    let export = Action::Read {
+        actor: ORGANISM_ID,
+        key: OUT.into(),
+    };
+    let t = w.tick(Some(export.clone()));
+    assert_eq!(t, replay.tick(Some(export)));
+    assert_eq!(t.code, Code::Ok);
+    cost += t.gas_charged + t.vm_gas_charged;
+    assert_eq!(w.state.nodes[&NodeId::A].gas_available + cost, 3600);
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(w.audit, replay.audit);
+    let memory = t.payload;
+    let changed = !previous.is_empty() && previous[2] != value;
+    assert_eq!(lookup, !inspect || changed);
+    let n = previous.first().copied().unwrap_or(0) + 1;
+    let c = previous.get(1).copied().unwrap_or(0) + u8::from(changed);
+    assert_eq!(memory, [vec![n, c], vec![value; 29]].concat());
+    Record {
+        inspect,
+        lookup,
+        cost,
+        memory,
+    }
+}
+
+#[test]
+fn market_memory() {
+    for strategy in [Strategy::Search, Strategy::Inspect] {
+        let root = market_root(strategy);
+        let mut memory = vec![];
+        for (index, value) in [17, 17, 39, 39, 17, 17].into_iter().enumerate() {
+            let r = visit(&root, index as u8, value, &memory, 8);
+            assert_eq!(r.inspect, index > 0 && strategy == Strategy::Inspect);
+            println!("MARKET strategy={strategy:?} index={index} inspect={} lookup={} cost={} n={} changes={}",r.inspect,r.lookup,r.cost,r.memory[0],r.memory[1]);
+            memory = r.memory;
+        }
+        assert_eq!(&memory[..2], &[6, 2]);
+        let reset = visit(&root, 6, 17, &[], 8);
+        assert!(!reset.inspect && reset.lookup);
+        assert_eq!(&reset.memory[..2], &[1, 0]);
+    }
+}
