@@ -109,3 +109,38 @@ foreach($block in 1,4,8,16,32){
     }
 }
 ```
+
+## 15m 时间匹配与反向检验
+
+用 15l 的两种反向路径及相同参数。将条件切换概率替换为各自对两类风险的平均值，保留初始状态和使用时间趋势，作为无信息对照。另取无信息链的平稳起点，消除固定初始程序偏置。分别输出两种块方向的净差以及方向均值。再控制相同轮次、两方向间随机打乱当前程序，比较去除信息后的差异。
+
+```powershell
+$ErrorActionPreference='Stop'
+$delta=@((2579.0668916927534-2758.9372852154065),(-183.77647526605904+360.763492532923))
+$fromA=@(0.032511599184276166,0.033668361427524905)
+$fromB=@(0.9384780153055037,0.9409659357862514)
+$a0=($fromA[0]+$fromA[1])/2
+$b0=($fromB[0]+$fromB[1])/2
+foreach($init in 0,($a0/(1-$b0+$a0))){
+    foreach($block in 1,4,8,16,32){
+        $x=@($init,$init)
+        $blind=$init
+        $diff=@(0.0,0.0)
+        $shuffle=$actual=0.0
+        foreach($t in 0..63){
+            $m=($x[0]+$x[1])/2
+            foreach($start in 0,1){
+                $k=[int](($start+[math]::Floor($t/$block))%2)
+                $diff[$start]+=($x[$start]-$blind)*$delta[$k]
+                $shuffle+=($x[$start]-$m)*$delta[$k]/2
+                $actual+=$x[$start]*$delta[$k]/2
+                $x[$start]=(1-$x[$start])*$fromA[$k]+$x[$start]*$fromB[$k]
+            }
+            $blind=(1-$blind)*$a0+$blind*$b0
+        }
+        Write-Host $init $block $diff[0] $diff[1] (($diff[0]+$diff[1])/2) $shuffle $actual
+    }
+}
+```
+
+输出为起始使用概率、块长、两方向各自相对无信息链的差、平均差、同轮打乱差、相对固定 42 节点的方向平均差。
