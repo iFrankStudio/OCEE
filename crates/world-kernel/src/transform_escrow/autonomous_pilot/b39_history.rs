@@ -132,6 +132,12 @@ const PREFIX_FEES: [(usize, f64); 8] = [
 ];
 
 pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
+    for (n, cut) in GATES {
+        for k in 0..=n {
+            let [a, b] = signal.map(|s| s.powi(k as i32) * (1. - s).powi((n - k) as i32));
+            assert_eq!(k <= cut, a * payoff[0] + b * payoff[1] > 0.);
+        }
+    }
     let mut last = [0.; 2];
     for tasks in 1usize..=256 {
         let t = tasks as f64;
@@ -157,5 +163,65 @@ pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
             );
         }
         last = gains;
+    }
+}
+
+const GATES: [(usize, usize); 2] = [(64, 5), (128, 10)];
+
+fn choose(n: usize, cut: usize) -> Program {
+    let mut root = reader(n as u32);
+    let summary = root.functions[0].blocks.last_mut().unwrap();
+    let table: Vec<u8> = (0..=n).map(|i| u8::from(i <= cut)).collect();
+    let ins = |id, op| Instruction { id, op };
+    summary.instructions = vec![
+        ins(28, literal(&table)),
+        ins(29, Op::ByteAt(28, 14)),
+        ins(30, Op::PackByte(29)),
+        ins(31, Op::Concat(3, 30)),
+    ];
+    root.validate().unwrap();
+    root
+}
+
+fn attached() -> Program {
+    let mut root = batch_program(&[0, 1], 1, false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    plan.instructions.pop();
+    plan.instructions.extend([
+        ins(20, Op::ConstU32(2)),
+        ins(21, Op::ByteAt(2, 20)),
+        ins(22, Op::PackByte(21)),
+        ins(23, Op::Concat(18, 22)),
+        ins(19, Op::Concat(3, 23)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_cache() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let base = batch_program(&[0, 1], 1, false);
+    for (n, cut) in GATES {
+        for k in [cut, cut + 1] {
+            let tape: Vec<u8> = (0..n)
+                .flat_map(|i| [0, if i < k { 8 } else { 7 }])
+                .collect();
+            let (bit, first) = native(&raw, choose(n, cut), 120, &tape);
+            assert_eq!(bit, [u8::from(k <= cut)]);
+            let (single, alone) = native(&raw, base.clone(), 120, &bit);
+            assert_eq!(single, bit);
+            let daily = 1 - bit[0];
+            let (old, regular) = native(&raw, base.clone(), 120, &[daily]);
+            let (both, combined) = native(&raw, attached(), 120, &[daily, bit[0]]);
+            assert_eq!(old, [daily]);
+            assert_eq!(both, [old[0], bit[0]]);
+            println!("CACHE19 n={n} k={k} bit={bit:?} first={first} alone={alone} regular={regular} attached={}",combined-regular);
+        }
     }
 }
