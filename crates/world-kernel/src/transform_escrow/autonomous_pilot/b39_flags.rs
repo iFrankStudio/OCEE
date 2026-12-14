@@ -127,3 +127,67 @@ fn packed_trace(patterns: &[u8]) -> Vec<(u8, u8, Option<u8>)> {
 fn cohort_policy_packed26() {
     verify_flags26(packed_flags, packed_trace, 3);
 }
+
+// Register 3 is the zero-based position; 4 is the final position.
+// The original controller's head counts reads here, not batches.
+fn loop_flags(table: &[u8], start: u8) -> Program {
+    let mut root = controller25(table, start);
+    let blocks = &mut root.functions[0].blocks;
+    let mut route = blocks.iter().find(|b| b.id == "check").unwrap().clone();
+    let ins = |id, op| Instruction { id, op };
+    for block in blocks.iter_mut() {
+        match (&*block.id, &mut block.terminator) {
+            ("entry", Terminator::Jump { args, .. }) => {
+                args[2] = 1;
+                block.instructions[3].op = Op::ConstU32(7);
+            }
+            ("head", Terminator::RepeatBounded { limit, .. }) => *limit = 24,
+            ("check", term) => {
+                block.instructions = vec![ins(12, Op::ByteAt(11, 2)), ins(13, Op::EqU32(3, 1))];
+                *term = Terminator::Branch {
+                    condition: 13,
+                    if_true: "head".into(),
+                    true_args: vec![1, 2, 2, 4, 5, 6, 7, 8, 9, 12],
+                    if_false: "count".into(),
+                    false_args: vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12],
+                };
+            }
+            ("read" | "off" | "end", _) => (),
+            _ => unreachable!(),
+        }
+    }
+    route.id = "route".into();
+    route.params.pop();
+    let mut params = route.params.clone();
+    params.push(Param {
+        id: 11,
+        ty: Type::U32,
+    });
+    blocks.push(Block {
+        id: "count".into(),
+        params,
+        instructions: vec![
+            ins(12, Op::Xor(10, 11)),
+            ins(13, Op::Add(9, 12)),
+            ins(14, Op::Add(3, 2)),
+            ins(15, Op::EqU32(3, 4)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 15,
+            if_true: "route".into(),
+            true_args: vec![1, 2, 1, 4, 5, 6, 7, 8, 13, 11],
+            if_false: "head".into(),
+            false_args: vec![1, 2, 14, 4, 5, 6, 7, 8, 13, 11],
+        },
+    });
+    route.instructions.drain(0..2);
+    route.instructions[0].op = Op::ByteAt(8, 9);
+    blocks.push(route);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_loop26() {
+    verify_flags26(loop_flags, flag_trace, 24);
+}
