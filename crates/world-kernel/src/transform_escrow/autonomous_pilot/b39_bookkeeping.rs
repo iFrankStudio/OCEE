@@ -3935,3 +3935,199 @@ fn cohort_policy_stream_deadline() {
         }
     }
 }
+
+// The source writes [first, last, group index]. Only a contiguous prefix
+// is admissible; a dropped publication must not count twice.
+fn checked_stream() -> Program {
+    let mut root = stream_program(60, StreamMode::Standalone);
+    let blocks = &mut root.functions[0].blocks;
+    let u = |id| Param { id, ty: Type::U32 };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let ins = |id, op| Instruction { id, op };
+    for block in blocks.iter_mut() {
+        match block.id.as_str() {
+            "entry" => {
+                let Terminator::Jump { args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                args.push(5);
+            }
+            "head" => {
+                block.params.push(u(82));
+                let Terminator::RepeatBounded {
+                    body_args,
+                    done,
+                    done_args,
+                    ..
+                } = &mut block.terminator
+                else {
+                    unreachable!()
+                };
+                body_args.push(82);
+                *done = "off".into();
+                done_args.clear();
+            }
+            "read" => {
+                block.params.push(u(82));
+                let Terminator::Yield {
+                    next, next_args, ..
+                } = &mut block.terminator
+                else {
+                    unreachable!()
+                };
+                *next = "check".into();
+                next_args.push(82);
+            }
+            "first" => {
+                block.params.push(u(82));
+                let Terminator::Branch {
+                    true_args,
+                    false_args,
+                    ..
+                } = &mut block.terminator
+                else {
+                    unreachable!()
+                };
+                true_args.push(82);
+                false_args.push(82);
+            }
+            "last" => {
+                block.params.push(u(82));
+                let Terminator::Branch { true_args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                true_args.push(82);
+            }
+            "end" => (),
+            _ => unreachable!(),
+        }
+    }
+    blocks.push(Block {
+        id: "check".into(),
+        params: vec![u(81), u(82), b(2)],
+        instructions: vec![
+            ins(10, Op::ConstU32(3)),
+            ins(11, Op::ByteAt(2, 10)),
+            ins(12, Op::EqU32(11, 82)),
+            ins(13, Op::ConstU32(1)),
+            ins(14, Op::Add(82, 13)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 12,
+            if_true: "first".into(),
+            true_args: vec![81, 2, 14],
+            if_false: "off".into(),
+            false_args: vec![],
+        },
+    });
+    blocks.push(Block {
+        id: "off".into(),
+        params: vec![],
+        instructions: vec![ins(1, literal(&[KEEP]))],
+        terminator: Terminator::Return { value: 1 },
+    });
+    root.validate().unwrap();
+    root
+}
+
+fn delayed_stream(checked: bool, trace: &[(u8, u8, Option<u8>)], expected: u8) -> (u64, u64) {
+    let root = if checked {
+        checked_stream()
+    } else {
+        stream_program(60, StreamMode::Standalone)
+    };
+    let mut w = routing_world(false);
+    let hash = root.content_hash().unwrap();
+    let mut setup = 0;
+    for (key, bytes) in [
+        (format!("/self/versions/{hash}"), root.canonical_bytes()),
+        ("/self/active".into(), hash.into_bytes()),
+    ] {
+        let t = w.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        }));
+        assert_eq!(t.code, Code::Ok);
+        setup += t.gas_charged;
+    }
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut run = 0;
+    let mut version = None;
+    let mut writes = 0;
+    for &(first, last, index) in trace {
+        if let Some(seq) = index {
+            let mut bytes = vec![first, last];
+            if checked {
+                bytes.push(seq);
+            }
+            let a = Action::Write {
+                actor: ORGANISM_ID,
+                key: "/self/in".into(),
+                bytes,
+                expected_version: version,
+            };
+            let t = w.tick(Some(a.clone()));
+            assert_eq!(t, replay.tick(Some(a)));
+            assert_eq!(t.code, Code::Ok);
+            assert_eq!(t.gas_charged, 3);
+            writes += 3;
+            version = Some(version.map_or(0, |v| v + 1));
+        }
+        let t = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.payload[..2], [first, last]);
+        run += t.gas_charged + t.vm_gas_charged;
+    }
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let t = w.tick_autonomous(ORGANISM_ID);
+    assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+    assert_eq!(t.code, Code::Ok);
+    run += t.gas_charged + t.vm_gas_charged;
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::Bytes(vec![expected]))
+    );
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(
+        w.state.nodes[&NodeId::A].gas_available,
+        3000 - setup - writes - run
+    );
+    (setup, run)
+}
+
+#[test]
+fn cohort_policy_fresh() {
+    let first = (1, 1, Some(0));
+    let stale = (1, 1, None);
+    let old = delayed_stream(false, &[first, stale, stale, stale], SWITCH_RULE);
+    let guarded = delayed_stream(true, &[first, stale], KEEP);
+    delayed_stream(true, &[first, (1, 1, Some(2))], KEEP);
+    delayed_stream(true, &[first, (1, 1, Some(0))], KEEP);
+    println!("STALE24 old={old:?} guarded={guarded:?}");
+    for (skip, hit, miss) in [
+        (0, 4, 0),
+        (1, 4, 0),
+        (0, 0, 8),
+        (49, 3, 8),
+        (60, 0, 0),
+        (50, 3, 7),
+    ] {
+        let trace = (0..skip + hit + miss)
+            .map(|i| {
+                (
+                    if i < skip { 10 } else { 1 },
+                    if i < skip + hit { 1 } else { 10 },
+                    Some(i),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (setup, run) = delayed_stream(true, &trace, if hit == 4 { SWITCH_RULE } else { KEEP });
+        println!("FRESH24 skip={skip} hit={hit} miss={miss} setup={setup} run={run}");
+    }
+}
