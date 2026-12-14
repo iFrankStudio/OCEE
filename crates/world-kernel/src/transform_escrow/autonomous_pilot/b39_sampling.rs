@@ -445,3 +445,69 @@ fn sampling_reprice() {
         println!("REPRICED fee={fee} vs_raw={gains:?}");
     }
 }
+
+// Returns probability-weighted profit and expected number of observations.
+// All paths in the slice have identical paid histories at this decision.
+fn information(paths: &[(u8, f64)], bit: u8, fee: f64) -> (f64, f64) {
+    if bit == 7 {
+        return (0., 0.);
+    }
+    let (cheap, high): (Vec<_>, Vec<_>) = paths
+        .iter()
+        .copied()
+        .partition(|(x, _)| x & (1 << bit) == 0);
+    let c = cheap.iter().map(|x| x.1).sum::<f64>();
+    let h = high.iter().map(|x| x.1).sum::<f64>();
+    let raw = 449. * c - 1200. * h;
+    let immediate = raw.max(-777. * (c + h)).max(679. * c - 1897. * h);
+    let (future, visits) = information(paths, bit + 1, fee);
+    let skip = immediate + future;
+    if bit == 6 {
+        return (skip, visits);
+    }
+    let (low_v, low_n) = information(&cheap, bit + 1, fee);
+    let (high_v, high_n) = information(&high, bit + 1, fee);
+    let take = raw - fee * (c + h) + low_v + high_v;
+    if take > skip + 1e-10 {
+        (take, c + h + low_n + high_n)
+    } else {
+        (skip, visits)
+    }
+}
+
+#[test]
+fn sampling_information() {
+    for reset in [0., 0.5, 1.] {
+        let paths: Vec<_> = (0..128u8)
+            .map(|bits| {
+                // Bits 0 and 1 each follow a known C. Bits 2..6 form one market.
+                let k = (bits & 3).count_ones() as usize;
+                let t = bits >> 2;
+                let h = (t ^ (t << 1) & 31).count_ones() as usize;
+                let w = (1. - reset) * weight(k + h, 7) + reset * weight(k, 2) * weight(h, 5);
+                (bits, w)
+            })
+            .collect();
+        assert!((paths.iter().map(|x| x.1).sum::<f64>() - 1.).abs() < 1e-9);
+        let base = information(&paths, 0, f64::INFINITY).0;
+        let mut lo = -1;
+        let mut hi = 5000;
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if information(&paths, 0, f64::from(mid)).0 > base + 1e-8 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        for fee in [0, 47, 137, 266] {
+            let (v, n) = information(&paths, 0, f64::from(fee));
+            assert!(v >= base - 1e-8 && n <= 6.0 + 1e-8);
+            println!(
+                "INFO reset={reset} fee={fee} base={} gain={} n={n} ceiling={lo}",
+                base + 3. * 679.,
+                v - base
+            );
+        }
+    }
+}
