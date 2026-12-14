@@ -1088,3 +1088,82 @@ fn contract_policy_prior_balance() {
         }
     }
 }
+
+// Compile only reachable (records already bought, score) pairs.
+fn timed_table(u: i16, penalty: i16, cut: i16, cap: usize) -> (Vec<u8>, Vec<(usize, i16)>) {
+    let mut states = vec![(0, 0)];
+    let mut table = vec![];
+    let mut i = 0;
+    while i < states.len() {
+        let (d, s) = states[i];
+        for score in [s - penalty, s + 1] {
+            let id = if score < 0 {
+                KEEP
+            } else if score >= u {
+                SWITCH_RULE
+            } else if d + 1 == cap {
+                if score >= cut {
+                    SWITCH_RULE
+                } else {
+                    KEEP
+                }
+            } else {
+                let key = (d + 1, score);
+                let j = states.iter().position(|x| *x == key).unwrap_or_else(|| {
+                    states.push(key);
+                    states.len() - 1
+                });
+                assert!(j < 127);
+                (2 * j) as u8
+            };
+            table.push(id);
+        }
+        i += 1;
+    }
+    (table, states)
+}
+
+#[test]
+fn contract_policy_internal() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for (j, u, penalty, cut, base, expected) in
+        [(0, 11, 5, 2, 27, 15.823), (1, 15, 4, 6, 28, 83.2612)]
+    {
+        let (table, states) = timed_table(u, penalty, cut, 25);
+        let root = decision_vm(&table);
+        let vm = isolated(root.clone(), 120);
+        let mut fee = None;
+        for (i, &(d, s)) in states.iter().enumerate() {
+            for x in [0, 1, 2, 4, 6, 8, 10] {
+                let input = [x, (2 * i) as u8];
+                let out = isolated_bytes(&vm, &input);
+                let score = s + if x == 10 { 1 } else { -penalty };
+                assert_eq!(out[0], u8::from(x == 10));
+                if d == 24 || !(0..u).contains(&score) {
+                    let boundary = if d == 24 { cut } else { u };
+                    assert_eq!(out[1], if score >= boundary { SWITCH_RULE } else { KEEP });
+                } else {
+                    assert!(out[1] < KEEP && out[1] % 2 == 0);
+                    assert_eq!(states[out[1] as usize / 2], (d + 1, score));
+                }
+                if (i == 0 || i == states.len() - 1) && (x == 1 || x == 10) {
+                    let (actual, cost) = native(&raw, root.clone(), 120, &input);
+                    assert_eq!(actual, out);
+                    assert_eq!(*fee.get_or_insert(cost - 44), cost - 44);
+                }
+            }
+        }
+        let price = fee.unwrap();
+        let outcomes = [0.0005, 0.0025].map(|h| stopped(&table, 0, h)[j]);
+        let mean = |cost| (outcomes[0].net(cost) + outcomes[1].net(cost)) / 2.;
+        assert!((mean(base) - expected).abs() < 0.001);
+        println!(
+            "INTERNAL21 t={} bytes={} fee={price} reserve={} mean={:.4} net={:.4}",
+            128 * (j + 1),
+            table.len(),
+            25 * price,
+            (outcomes[0].records + outcomes[1].records) / 2.,
+            mean(price)
+        );
+    }
+}
