@@ -255,3 +255,53 @@ foreach($n in 6,15){
         if($n -eq 15){Write-Host k $k $w ($w*($conditional-$flat.value))}
     Write-Host n $n ($fresh-$fee*$n) ($full-$fee*$n) ($perfect-$fee*$n)
 ```
+
+## 14m 变化前后分配同一预算
+
+延续 14l。16 对总上限，比较固定变化前买 n 对（0–16）和每次按新证据决定继续还是保留，变化后允许购买最多 4 对且总额不能超限。旧记录免费。每对 204 A。先按风险均值 5% 计算，再比较用 j 的后验及完美已知风险。前后两段都可以不买。切换时点外生，提前停止不改变切换概率或部署次数。检查旧记录与完美信息单调性、动态相对固定的收益差和预购数量。
+
+在 14g 与 14k 的函数定义后执行。
+
+```powershell
+function Get-Allocation([double]$e,[double]$fee,[int]$budget){
+    $v=@{};$spent=@{};$best=-1.0;$at=0
+    for($n=$budget;$n -ge 0;$n--){
+        $fixed=-$n*$fee
+        foreach($k in 0..$n){
+            $idx=32*$n+$k
+            $a=Get-BinomialMass $n $k (2/3)
+            $b=Get-BinomialMass $n $k 0.5
+            $p=$b/($a+$b)
+            $after=$p+(1-2*$p)*$e
+            $out=Get-Renewal $after ([math]::Min(4,$budget-$n)) $fee
+            $v[$idx]=$out.value
+            $spent[$idx]=0.0
+            $fixed+=($a+$b)/2*$out.value
+            if($n -eq $budget){continue}
+            $m=2/3-$p/6
+            $more=$m*$v[($idx+33)]+(1-$m)*$v[($idx+32)]-$fee
+            if($more -gt $v[$idx]){
+                $v[$idx]=$more
+                $spent[$idx]=1+$m*$spent[($idx+33)]+(1-$m)*$spent[($idx+32)]
+            }
+        }
+        if($fixed -gt $best){$best=$fixed;$at=$n}
+    }
+    if($v[0]+1e-8 -lt $best -or $spent[0] -gt $budget){throw 'Allocation mismatch'}
+    [pscustomobject]@{opt=$v[0];pairs=$spent[0];fixed=$best;at=$at}
+}
+$prior=Get-Allocation 0.05 204 16
+$prior
+$known=((Get-Allocation 0 204 16).opt+(Get-Allocation 0.1 204 16).opt)/2
+$value=$bought=$fixed=0.0
+foreach($j in 0..16){
+    $x=Get-BinomialMass 16 $j 0.42305796593485423
+    $y=Get-BinomialMass 16 $j 0.4373515944480599
+    $r=Get-Allocation (0.1*$y/($x+$y)) 204 16
+    $value+=($x+$y)/2*$r.opt
+    $bought+=($x+$y)/2*$r.pairs
+    $fixed+=($x+$y)/2*$r.fixed
+}
+if($value+1e-8 -lt $prior.opt -or $value -gt $known+1e-8){throw 'Information mismatch'}
+Write-Host $value $bought $fixed $known
+```
