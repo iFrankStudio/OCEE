@@ -1229,11 +1229,10 @@ fn retention_receipt_optional() {
         let lo = count_law(n, q - delta);
         let hi = count_law(n, q + delta);
         let iid = count_law(n, q);
-        let mut last = 1.;
-        for fee in [0., 3., 47.] {
+        let optional = |a: f64, b: f64, fee: f64| {
             let mut sent = 0.;
             let mut net = 0.;
-            for k in 0..=n {
+            for k in 0..iid.len() {
                 let stable = 0.25 * (lo[k] + hi[k]);
                 let redraw = 0.5 * iid[k];
                 let mass = stable + redraw;
@@ -1243,6 +1242,12 @@ fn retention_receipt_optional() {
                     net += saving;
                 }
             }
+
+            (sent, net)
+        };
+        let mut last = 1.;
+        for fee in [0., 3., 47.] {
+            let (sent, net) = optional(a, b, fee);
             assert!(sent <= last + 1e-9 && net + 1e-9 >= free - fee && net <= free + 1e-9);
             if fee == 0. {
                 assert!((free - net).abs() < 1e-9);
@@ -1255,6 +1260,29 @@ fn retention_receipt_optional() {
                 "OPTIONAL pairs={pairs} fee={fee} sent={sent:.6} net={net:.6} always={:.6}",
                 free - fee
             );
+        }
+        for redraw in [0., 0.1, 0.5] {
+            let mut weight = 1.;
+            let mut total = 0.;
+            let mut best = (0, 0., 0.);
+            let mut first = None;
+            for m in 1..=32 {
+                total += weight;
+                weight *= 1. - redraw;
+                let mean = (m as f64 - total) * (a + b) / 2.;
+                let x = total * a + mean;
+                let y = total * b + mean;
+                assert_eq!(optional(x, y, 47. * m as f64).0, 0.);
+                let (sent, net) = optional(x, y, 47.);
+                if redraw == 0. {
+                    assert!((net - m as f64 * optional(a, b, 47. / m as f64).1).abs() < 1e-8);
+                }
+                if net > 1e-9 && net > best.2 {
+                    first.get_or_insert(m);
+                    best = (m, sent, net);
+                }
+            }
+            println!("REUSE pairs={pairs} redraw={redraw} first={first:?} best={best:?}");
         }
     }
 }
