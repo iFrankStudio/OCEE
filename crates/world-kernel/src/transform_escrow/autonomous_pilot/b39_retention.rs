@@ -177,3 +177,85 @@ fn retention_identification() {
         }
     }
 }
+const HAZARDS: [f64; 4] = [0., 0.02, 0.1, 0.5];
+
+fn counts(hit: [f64; 2], h: f64, n: usize) -> Law {
+    let mut v = vec![[0.5; 2]];
+    for _ in 0..n {
+        let mut w = vec![[0.; 2]; v.len() + 1];
+        for (j, m) in v.iter().enumerate() {
+            for k in 0..2 {
+                for b in 0..2 {
+                    let p = m[k] * if b == 0 { 1. - hit[k] } else { hit[k] };
+                    w[j + b][k] += p * (1. - h);
+                    w[j + b][1 - k] += p * h;
+                }
+            }
+        }
+        v = w;
+    }
+    for k in 0..2 {
+        assert!((v.iter().map(|p| p[k]).sum::<f64>() - 0.5).abs() < 1e-10);
+    }
+    v
+}
+
+fn readout(dist: &Law) -> Law {
+    dist.iter()
+        .map(|p| {
+            payoff(if p[0] + p[1] > 0. {
+                p[1] / (p[0] + p[1])
+            } else {
+                0.5
+            })
+        })
+        .collect()
+}
+
+fn benefit(dist: &Law, actions: &Law, cold: [f64; 2]) -> f64 {
+    dist.iter()
+        .zip(actions)
+        .map(|(m, r)| m[0] * (r[0] - cold[0]) + m[1] * (r[1] - cold[1]))
+        .sum()
+}
+
+fn average(laws: &[Law; 4]) -> Law {
+    (0..laws[0].len())
+        .map(|i| [0, 1].map(|k| laws.iter().map(|l| l[i][k]).sum::<f64>() / 4.))
+        .collect()
+}
+
+#[test]
+fn retention_unknown() {
+    let law = symbol_law();
+    let cold = payoff(0.5);
+    let mut order: Vec<_> = (0..law.len()).collect();
+    let ratio = |i: usize| law[i][1] / law[i][0];
+    order.sort_by(|&a, &b| ratio(b).total_cmp(&ratio(a)));
+    let mut hit = [0.; 2];
+    let mut best = 0.;
+    for cut in 1..order.len() {
+        for k in 0..2 {
+            hit[k] += law[order[cut - 1]][k];
+        }
+        if (ratio(order[cut - 1]) - ratio(order[cut])).abs() < 1e-12 {
+            continue;
+        }
+        let laws = HAZARDS.map(|h| counts(hit, h, 64));
+        let mix = average(&laws);
+        let pooled = readout(&mix);
+        let static_rule = readout(&laws[0]);
+        let score = benefit(&mix, &pooled, cold);
+        let aware = laws.each_ref().map(|d| benefit(d, &readout(d), cold));
+        let gains = laws.each_ref().map(|d| benefit(d, &pooled, cold));
+        let frozen = laws.each_ref().map(|d| benefit(d, &static_rule, cold));
+        assert!(score >= -1e-7 && score + 1e-7 >= benefit(&mix, &static_rule, cold));
+        for i in 0..4 {
+            assert!(aware[i] + 1e-7 >= gains[i].max(frozen[i]));
+        }
+        if score > best {
+            best = score;
+            println!("COUNT_BEST ids={:?} hit={hit:?} score={score} mixed={gains:?} static={frozen:?} known={aware:?}",&order[..cut]);
+        }
+    }
+}
