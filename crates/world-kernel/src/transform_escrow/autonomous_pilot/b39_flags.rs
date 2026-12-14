@@ -1053,3 +1053,86 @@ fn cohort_policy_information26() {
         println!("INFO26 n={n} count={count:.9?} all={all:.9?} oracle={oracle:.6}");
     }
 }
+
+// Sum each unordered pair once, crediting both possible first
+// observations. The third draw remains conditional on that pair.
+fn optional26(rows: &[[f64; 4]], values: &[[f64; 4]], fee: f64) -> (f64, f64, f64) {
+    let mass = |w: [f64; 4]| w[0] + w[1] + w[2] + w[3];
+    let terminal = |w: [f64; 4]| {
+        let mut v: f64 = 0.;
+        for u in values {
+            v = v.max(w[0] * u[0] + w[1] * u[1] + w[2] * u[2] + w[3] * u[3]);
+        }
+        v
+    };
+    let mut second = vec![(0., 0.); rows.len()];
+    let mut free = 0.;
+    for (i, x) in rows.iter().enumerate() {
+        for (j, y) in rows[..=i].iter().enumerate() {
+            let w = [0, 1, 2, 3].map(|a| 0.25 * x[a] * y[a]);
+            let mut third = 0.;
+            for z in rows {
+                third += terminal([w[0] * z[0], w[1] * z[1], w[2] * z[2], w[3] * z[3]]);
+            }
+            free += third * if i == j { 1. } else { 2. };
+            let now = terminal(w);
+            let later = third - fee * mass(w);
+            let mut add = |index: usize| {
+                second[index].0 += now.max(later);
+                if later > now {
+                    second[index].1 += mass(w);
+                }
+            };
+            add(i);
+            if i != j {
+                add(j);
+            }
+        }
+    }
+    let mut forced = -fee;
+    let mut batches = 1.;
+    for (x, (v, extra)) in rows.iter().zip(second) {
+        let w = x.map(|q| q / 4.);
+        let later = v - fee * mass(w);
+        let now = terminal(w);
+        forced += now.max(later);
+        if later > now {
+            batches += mass(w) + extra;
+        }
+    }
+    assert!(batches <= 3. + 1e-8 && forced + fee <= free + 1e-7);
+    (forced, batches, free)
+}
+
+#[test]
+fn cohort_policy_optional26() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let (a, b) = report_cost26(true);
+    let fee = 119. + 8. * (a + b);
+    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    let raw = sequences26(&study, entry);
+    let mut grouped = [[0.; 4]; 8];
+    for (bits, w) in raw.iter().enumerate() {
+        for j in 0..4 {
+            grouped[flips(bits as u8) as usize][j] += w[j];
+        }
+    }
+    for n in [4096, 16384, 65536] {
+        let values = arms
+            .each_ref()
+            .map(|arm| [0., 0.001, 0.01, 0.05].map(|d| arm.value(&study, entry, d, n).0));
+        let direct = values
+            .iter()
+            .map(|v| v.iter().sum::<f64>() / 4.)
+            .fold(0., f64::max);
+        let mut lower = f64::NEG_INFINITY;
+        for rows in [&grouped[..], &raw[..]] {
+            let (forced, batches, free) = optional26(rows, &values, fee);
+            assert!(forced >= lower - 1e-7);
+            lower = forced;
+            assert!((free - free26(rows, &values).0).abs() < 1e-5);
+            println!("OPT26 n={n} alphabet={} direct={direct:.6} first_value={:.6} forced={forced:.6} batches={batches:.6} best={:.6}",rows.len(),forced+fee,forced.max(direct));
+        }
+    }
+}
