@@ -35,3 +35,29 @@
 ## 15h 留存、清除和切换的成本边界
 
 沿用 15g 两个程序，分别按终态似然比枚举所有单阈值切换规则（含永不或始终启用）。固定首轮 42 节点。按真实 64 轮状态传播，基准仅保留当前程序编号。四种 h 等权。比较主动忘记、保留当前选择与 15g 贪心规则，另对每次实际切换加 0.25、1 A，最后一轮之后不收。估计何时最优改为不切换，检查最差市场风险。
+
+## 15i 原生复核及分布偏移
+
+冻结 15h 选择的阈值，不重新调参。把对应后继选择编入两套原生程序，检查四种方向的费用和返回码。逐轮推演，计算 8、16、64、256 轮获益及 64 轮 h 从 0 到 0.5 的首次变号区间。另检验对未知 h 最坏情形的选择是否应为不切换。对照 15g，仅改变切换规则。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --offline --locked -p ocee-world-kernel --lib retention:: -- --nocapture --test-threads=3 *> experiments/E001/local/B39-15-all.log
+$log='experiments/E001/local/B39-15-all.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 39 -or ($summary | Measure-Object n -Sum).Sum -ne 936){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-15-all.csv -NoTypeInformation -Encoding utf8
+```

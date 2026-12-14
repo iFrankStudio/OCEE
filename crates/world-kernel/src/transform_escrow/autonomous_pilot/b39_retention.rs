@@ -442,7 +442,7 @@ fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, 
     (gain, used, changes)
 }
 
-fn signal_program(p: f64, v: [[f64; 2]; 2]) -> (Schedule, u8, Vec<u8>, [f64; 2]) {
+fn signal_program(p: f64, v: [[f64; 2]; 2], retain: bool) -> (Schedule, u8, Vec<u8>, [f64; 2]) {
     let (schedule, start, mut tags, actions) = terminal_table_for(p * 0.1);
     let edges: Vec<_> = (2..tags.len())
         .step_by(5)
@@ -454,7 +454,13 @@ fn signal_program(p: f64, v: [[f64; 2]; 2]) -> (Schedule, u8, Vec<u8>, [f64; 2])
         .iter()
         .map(|&g| [mixture(g, 0.), mixture(g, 0.1)])
         .collect();
-    let (ids, _) = selection(&latest(&law), v);
+    let ids = if !retain {
+        selection(&latest(&law), v).0
+    } else if p == 0.5 {
+        vec![3]
+    } else {
+        vec![3, 4, 2, 1, 12, 5, 6, 7, 8, 10, 11, 13, 15]
+    };
     let switch = [0, 1].map(|k| ids.iter().map(|&i| law[i][k]).sum());
     let size = tags.len();
     assert!(size <= 240);
@@ -468,10 +474,9 @@ fn signal_program(p: f64, v: [[f64; 2]; 2]) -> (Schedule, u8, Vec<u8>, [f64; 2])
     (schedule, start, tags, switch)
 }
 
-#[test]
-fn retention_feedback() {
+fn check_handoff(retain: bool) -> [[f64; 2]; 2] {
     let v = alternatives();
-    let programs = [0.5, alternative_belief()].map(|p| signal_program(p, v));
+    let programs = [0.5, alternative_belief()].map(|p| signal_program(p, v, retain));
     let switch = programs.each_ref().map(|p| p.3);
     for (a, (s, _, tags, _)) in programs.iter().enumerate() {
         let root = compact_sampler(Some(tags));
@@ -506,6 +511,13 @@ fn retention_feedback() {
         }
         assert_eq!(seen, [true, true]);
     }
+    switch
+}
+
+#[test]
+fn retention_feedback() {
+    let v = alternatives();
+    let switch = check_handoff(false);
     for h in HAZARDS {
         let (gain, used, changes) = feedback(h, v, switch, 64);
         let fixed = 32. * (v[1][0] + v[1][1] - v[0][0] - v[0][1]);
@@ -562,5 +574,34 @@ fn retention_switching() {
             score(best),
             frontier[best]
         );
+    }
+}
+#[test]
+fn retention_shift() {
+    let v = alternatives();
+    let switch = check_handoff(true);
+    for n in [8, 16, 64, 256] {
+        let pay = HAZARDS.map(|h| feedback(h, v, switch, n).0);
+        println!(
+            "SHIFT n={n} pay={pay:?} mean={}",
+            pay.iter().sum::<f64>() / 4.
+        );
+        if n == 64 {
+            assert!((pay.iter().sum::<f64>() / 4. - 12.67862087781).abs() < 1e-6);
+        }
+    }
+    let mut prev = feedback(0., v, switch, 64).0;
+    for i in 1..=5000 {
+        let h = i as f64 / 10000.;
+        let current = feedback(h, v, switch, 64).0;
+        if prev * current <= 0. {
+            println!("CROSS h={h} prior={prev} now={current}");
+        }
+        prev = current;
+    }
+    for (_, x) in thresholds(&symbol_law()) {
+        for (_, y) in thresholds(&law_for(alternative_belief())) {
+            assert!(feedback(0.5, v, [x, y], 64).0 <= 1e-8);
+        }
     }
 }
