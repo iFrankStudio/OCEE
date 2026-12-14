@@ -128,3 +128,36 @@ foreach($k in 1,2){
 |2|两行|−290.47|217.26|57.34%|57.21%|
 
 以 1/2 为先验时，四种条件下证据规则恰好选中两种候选程序中期望较高的一种。此处比较完整程序，不代表每一步的单独价值。
+
+## 13h 从更早的成对市场学习是否应迁移
+
+固定 13g 对称两模型，整个生命期属于共享型或重抽型，各半。每对历史市场独立抽潜在 q，共享型两市共用 q，重抽型独立。每市冷启动购买两次，只保留两次价格是否相同。两市翻转指示一致概率分别为 ∫(q²+(1−q)²)dq=2/3 和 1/2。对 n=0、1、2、4、8、16、32、64 对，按一致次数的二项分布更新模型概率。下一任务是独立的 13g 三市问题，按可见记录似然再次更新。与无历史的 1/2 先验比较条件期望提升及完美类型信息上界。额外获取一对记录相对无记忆试价要付 4×266 A。若复用既有数据，先忽略计算费给出收益上界。离线积分，无原生程序改动。
+
+```powershell
+foreach($k in 1,2){
+    if($k -eq 1){$ls=1/3;$lr=1/3;$ds=-194.3;$dr=327.5}
+    else{$ls=6/35;$lr=7/45;$ds=-422-17/27;$dr=94.85}
+    $base=[math]::Max(0.0,($ls*$ds+$lr*$dr)/($ls+$lr))
+    $limit=$lr*$dr/($ls+$lr)-$base
+    foreach($n in 0,1,2,4,8,16,32,64){
+        $choose=1.0
+        $gain=$mass=0.0
+        $buys=@()
+        foreach($j in 0..$n){
+            $s=$ls*$choose*[math]::Pow(2.0,$j)/[math]::Pow(3.0,$n)
+            $r=$lr*$choose/[math]::Pow(2.0,$n)
+            $mass+=$s+$r
+            $v=$s*$ds+$r*$dr
+            if($v -gt 0){$buys+=$j;$gain+=$v}
+            $choose*=($n-$j)/($j+1)
+        }
+        if([math]::Abs($mass-$ls-$lr) -gt 1e-9){throw 'Mass mismatch'}
+        $extra=$gain/$mass-$base
+        if($extra -lt -1e-8 -or $extra -gt $limit+1e-8){throw 'Value bound'}
+        $uses=if($extra -gt 1e-8){[math]::Ceiling(1064*$n/$extra)}else{'-'}
+        Write-Host $k $n $buys.Count $extra $limit $uses
+    }
+}
+```
+
+输出为历史类型 k、市场对数、买入的一致计数取值个数（从零开始连续）、条件增益、完美类型信息上界、按条件平均值折算的次数。次数是静态比值，不是同一个体必然回本的期限，实际观察到该条件的频率还受市场类型影响。
