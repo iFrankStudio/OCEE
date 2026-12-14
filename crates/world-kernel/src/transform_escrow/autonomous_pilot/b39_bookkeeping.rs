@@ -179,6 +179,7 @@ fn replay21(plan: &Plan, graph: &[Node], h: f64, fee: f64, t: usize) -> Ledger {
 
 #[test]
 fn contract_policy() {
+    ablations();
     for h in SPEEDS {
         let graph = nodes(h, GRID);
         for fee in [16., 36., 80.] {
@@ -192,6 +193,70 @@ fn contract_policy() {
                     assert_eq!(s.records, 0.);
                 }
                 println!("BOOK21 h={h} fee={fee} t={t} upper={upper:.5} net={:.5} records={:.4} flips={:.4} resume={:.4} stops={:.4} cautious={:.4}",s.net,s.records,s.flips,s.resumes,s.stops,s.cautious);
+            }
+        }
+    }
+}
+
+// Columns are: paid retry only, either paid rule, either rule after stopping.
+fn irrevocable(graph: &[Node], h: f64, fee: f64) -> Vec<[f64; 3]> {
+    let size = graph.len() - 1;
+    let mut prev = vec![vec![0.; size + 1]; 4];
+    let mut next = prev.clone();
+    let mut bounds = vec![];
+    let mut frozen = [0.; 2];
+    for _ in 1..=256 {
+        frozen = change(frozen, h);
+        for j in 0..2 {
+            frozen[j] += advantage(1, j);
+        }
+        for (i, node) in graph.iter().enumerate() {
+            let q = i as f64 / size as f64;
+            let locked = ((1. - q) * frozen[0] + q * frozen[1]).max(0.);
+            let idle = node.gains[1].max(0.) + node.idle.value(&prev[3]);
+            next[3][i] = idle;
+            for j in 0..3 {
+                let mut best = if j == 2 { idle } else { locked };
+                for r in 0..=usize::from(j > 0) {
+                    let [(a, x), (b, y)] = node.observed[r];
+                    best = best
+                        .max(node.gains[r] - fee + a * x.value(&prev[j]) + b * y.value(&prev[j]));
+                }
+                next[j][i] = best;
+            }
+        }
+        bounds.push([0, 1, 2].map(|j| next[j][size / 2]));
+        std::mem::swap(&mut prev, &mut next);
+    }
+    bounds
+}
+
+fn ablations() {
+    for size in [GRID, 8192] {
+        for (h, fee) in [(0.001, 16.), (0.001, 36.), (0.0025, 16.)] {
+            let graph = nodes(h, size);
+            let plan = plan21(&graph, fee, 256);
+            let bounds = irrevocable(&graph, h, fee);
+            for t in [128, 256] {
+                let [a, b, c] = bounds[t - 1];
+                let d = plan.bounds[t - 1];
+                let s = replay21(&plan, &graph, h, fee, t);
+                assert!(a <= b + 1e-7 && b <= c + 1e-7 && c <= d + 1e-7);
+                println!("ABL21 grid={size} h={h} fee={fee} t={t} bounds={:.4?} net={:.4} restart_value={:.4} resumes={:.4}",[a,b,c,d],s.net,(s.net-c).max(0.),s.resumes);
+            }
+            if size == GRID {
+                for remaining in [256, 128, 64, 16, 1] {
+                    let mut last = None;
+                    let mut edges = vec![];
+                    for (i, pick) in plan.rows[remaining - 1].iter().enumerate() {
+                        let code = 2 * pick.rule + usize::from(pick.record);
+                        if last != Some(code) {
+                            edges.push((i, code));
+                            last = Some(code);
+                        }
+                    }
+                    println!("EDGE21 h={h} fee={fee} left={remaining} starts={edges:?}");
+                }
             }
         }
     }

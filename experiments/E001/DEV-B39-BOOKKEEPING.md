@@ -12,3 +12,7 @@
 $env:RUST_MIN_STACK='16777216'
 cargo test --offline --locked -p ocee-world-kernel --lib contract_policy -- --nocapture *> experiments/E001/local/B39-21a.log
 ~~~
+
+## 21b 停记、换表和重启的贡献
+
+基线 dd8233d。h=0.1% 的 16/36 A 与 0.25% 的 16 A，128/256 份，2048 和 8192 等分。四组依次放开权限。甲记账期必须重学，自选停止后永久固定一表。乙记账期也可切换。丙停止后按时间预测并可切表，不能恢复记账。丁为 21a。甲乙用对称转移矩阵推算剩余期总收益，丙用插值上界，丁与前向核算比较。报告保守的重启价值下限，输出不同剩余期限的行动边界。运行 contract_policy。
