@@ -950,6 +950,7 @@ fn terminal_learning(rewards: [[f64; 2]; 2]) {
         println!("EXIT20 retry={retry} net={:.5?} exit={:.6?}", c.net, c.exit);
         c
     });
+    changing_speed(menus);
     for cost in [0., 1., 5., 36., 80.] {
         transfer(menus, cost);
     }
@@ -1312,10 +1313,81 @@ fn history_recheck_counter() {
             assert_eq!(out, [u8::from(state == 10); 2]);
         }
         let end = final_price.unwrap();
+        assert_eq!((base, step, end), (44, 60, 66));
         for shared in [false, true] {
             let debit = step * (n as i64 - 1) + end - if shared { base * n as i64 } else { 0 };
             let first = n + (debit as f64 / gain).floor() as usize + 1;
             println!("COUNT20 n={n} shared={shared} step={step} end={end} debit={debit} first={first} net128={:.4} net256={:.4}",(128-n) as f64*gain-debit as f64,(256-n) as f64*gain-debit as f64);
+        }
+    }
+}
+
+// Entry i is the joint probability of i exits and the NEXT contract's speed.
+// The decision observes only the count.
+fn exit_counts(n: usize, switch: f64) -> Vec<[f64; 2]> {
+    let mut dist = vec![[0.5, 0.5]];
+    for _ in 0..n {
+        let mut next = vec![[0.; 2]; dist.len() + 1];
+        for (k, pair) in dist.iter().enumerate() {
+            for (j, &p) in EXIT_PROBS[0].iter().enumerate() {
+                next[k][j] += pair[j] * (1. - p);
+                next[k + 1][j] += pair[j] * p;
+            }
+        }
+        dist = next.into_iter().map(|m| change(m, switch)).collect();
+    }
+    for j in 0..2 {
+        assert!((dist.iter().map(|m| m[j]).sum::<f64>() - 0.5).abs() < 1e-8);
+    }
+    dist
+}
+
+fn changing_speed(menus: [Contract; 2]) {
+    let values = [[291.07406, -6.59937], [213.56798, 24.83731]];
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((menus[i].exit[j] - EXIT_PROBS[i][j]).abs() < 0.000001);
+            assert!((menus[i].net[j] - values[i][j]).abs() < 0.00001);
+        }
+    }
+    for horizon in [128, 256] {
+        for switch in [0., 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.02, 0.05, 0.5] {
+            let mut old = (f64::NEG_INFINITY, 0);
+            let mut best = (f64::NEG_INFINITY, 0, 0);
+            for n in [8, 16, 24, 32, 48, 64] {
+                let (cut, gain) = bulk_rule(n);
+                let cost = (n * 16 + 6) as f64;
+                let dist = exit_counts(n, switch);
+                let mut payoff = [0.; 2];
+                let mut delta = [0, 1].map(|j| values[1][j] - values[0][j]);
+                for _ in n..horizon {
+                    for j in 0..2 {
+                        payoff[j] += delta[j];
+                    }
+                    // The symmetric transition matrix also propagates values.
+                    delta = change(delta, switch);
+                }
+                let mut total = -cost;
+                for k in (n / 2 + 1..=n).rev() {
+                    total += dist[k][0] * payoff[0] + dist[k][1] * payoff[1];
+                    if total > best.0 {
+                        best = (total, n, k);
+                    }
+                    if k == cut {
+                        if switch == 0. {
+                            assert!((total - ((horizon - n) as f64 * gain - cost)).abs() < 1e-6);
+                        }
+                        if total > old.0 {
+                            old = (total, n);
+                        }
+                    }
+                }
+            }
+            assert!(best.0 + 1e-7 >= old.0);
+            if switch == 0.5 {
+                assert!(best.0 < 0.);
+            }
+            println!("SPEED20 horizon={horizon} switch={switch} old={old:.5?} best={best:.5?} chosen={:.5}",best.0.max(0.));
         }
     }
 }
