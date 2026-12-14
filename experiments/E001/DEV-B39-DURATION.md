@@ -45,3 +45,58 @@ VM 保留 LL、LE、EL、EE 四个相邻转移次数。按 Beta(1,1) 平滑的�
 ## 12j 让续费判据匹配试价后的损益
 
 按 12i 价格，下一批低价概率 p 超过 689/1649 才续费（间隔后的配对规则不变）。加入相同图固定只暂停一批的对照。实跑 HHHHCCCC 和 CHHCCCHH，两条各八批，用 12i 计费检查逐批路径与记忆。对所有 256 条八批价格组合做隔离 VM 复算；与固定暂停、每批直接查表、每批验证、每批无计时试价比较，报告均值和最差代价。检验获益来自持续期判断还是批内提前止损。
+
+## 12k 变化频率能否解释续费收益
+
+冻结 12j 的两套策略和三个基线，复用 256 条八批隔离 VM 投影，不再拟合阈值。首批 C/H 各半，各相邻批独立以 q 翻转，按切换次数 k 计算各层平均净差，再用二项权重混合。检验低 q 时自适应是否超过固定暂停，以及是否能超过无记忆试价。若同一层内符号不一致，另查低价数量也相同的反例。同步复跑整个 duration 模块，核对原生账本。
+
+复算命令如下。每条序列权重为 0.5 q^k (1−q)^(7−k)。
+
+```powershell
+$rows=foreach($line in Get-Content experiments/E001/local/B39-12j.log){
+    if($line -notmatch '^EXPOSURE tape=([CH]{8}) path=([CH-]{8}) nets=\[(.+)\]'){continue}
+    $t=$Matches[1]
+    $a=[int[]]$Matches[3].Split(',')
+    $k=@(1..7 | Where-Object {$t[$_] -ne $t[$_-1]}).Count
+    [pscustomobject]@{tape=$t;k=$k;delta=$a[0]-$a[1];probe=$a[0]-$a[4];net=$a[0];lean=$a[2];raw=$a[4];verify=$a[3]}
+}
+if(($rows.tape | Sort-Object -Unique).Count -ne 256){throw 'Missing paths'}
+$coeff=foreach($k in 0..7){
+    $g=@($rows | Where-Object k -eq $k)
+    Write-Host $k $g.Count ($g | Measure-Object probe -Average).Average
+    ($g | Measure-Object delta -Sum).Sum
+}
+$prev=1
+foreach($i in 0..10000){
+    $q=$i/10000.0
+    $v=0
+    foreach($k in 0..7){$v+=0.5*$coeff[$k]*[math]::Pow($q,$k)*[math]::Pow((1-$q),(7-$k))}
+    if($prev*$v -lt 0 -or $i%1000 -eq 0){Write-Host $q $v}
+    $prev=$v
+}
+```
+
+按 k 从 0 到 7，自适应减固定暂停的组内总差为 [1378,294,−349,−23412,−3794,9228,−1231,0]。网格上变号点落在 (0.2826,0.2827)、(0.6883,0.6884)、(0.8682,0.8683)，q=1 持平。令 x=q/(1−q)，多项式系数仅三次变号，按笛卡尔符号法则，三个区间已覆盖全部正根。自适应减无记忆试价的分层均值分别约 −750、−1555、−1961、−2592、−2763、−2341、−1771、−1095 A，所以任何此类对称混合都不能回本。
+
+原生账本审计用以下命令，12a–j 对应提交 75e2dbb，先设置 `$env:RUST_MIN_STACK='16777216'`。后续若增加原生样本须按新协议调整批次数。
+
+```powershell
+cargo test --offline --locked -p ocee-world-kernel --lib b39_ledger::timing::duration -- --nocapture --test-threads=3 *> experiments/E001/local/B39-12-all.log
+$log='experiments/E001/local/B39-12-all.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 249 -or ($summary | Measure-Object n -Sum).Sum -ne 5976){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-12-all.csv -NoTypeInformation -Encoding utf8
+```
