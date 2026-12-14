@@ -980,6 +980,7 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
     for n in [0, 8, 32, 128, 512] {
         let counts = support_counts(signal, n);
         let mut stats = [Risk::default(); 6];
+        let mut candidates = vec![];
         let mut total = 0.;
         for k in 0..=n {
             let norm = counts.iter().map(|x| x[k]).sum::<f64>();
@@ -1010,6 +1011,15 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
                 .sum::<f64>()
                 / norm;
             let worth = advantage(learned, post) > 0.;
+            if worth {
+                candidates.push(Candidate {
+                    k,
+                    probability: norm / 101.,
+                    harm: risk,
+                    gain: advantage(learned, post),
+                    policy: learned,
+                });
+            }
             let decisions = [
                 (plug, advantage(plug, index as f64 / 100.) > 0.),
                 (
@@ -1038,6 +1048,7 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             }
         }
         assert!((total - 1.).abs() < 1e-9);
+        pooled_gate(&counts, candidates, stats[4]);
         for (s, limit) in stats[4..].iter().zip([0.1, 0.05]) {
             assert!(s.harmful <= s.buy * limit + 1e-9);
         }
@@ -1057,6 +1068,75 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             &stats.map(|s| s.buy)[2..],
             &rates[2..],
             &stats.map(|s| s.regret)[2..]
+        );
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Candidate {
+    k: usize,
+    probability: f64,
+    harm: f64,
+    gain: f64,
+    policy: PolicyPair,
+}
+
+fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
+    choices.sort_by(|a, b| {
+        let efficiency = |x: &Candidate| {
+            if x.harm <= 0.1 {
+                f64::INFINITY
+            } else {
+                x.gain / (x.harm - 0.1)
+            }
+        };
+        efficiency(b).total_cmp(&efficiency(a))
+    });
+    let mut spare = 0.;
+    let mut result = [[Risk::default(); 3]; 2];
+    for c in choices {
+        let need = c.probability * (c.harm - 0.1);
+        let fraction = if need <= spare { 1. } else { spare / need };
+        for (j, accept) in [fraction.floor(), fraction].into_iter().enumerate() {
+            for (i, row) in counts.iter().enumerate() {
+                let p = i as f64 / 100.;
+                let delta = advantage(c.policy, p);
+                for (s, w) in result[j].iter_mut().zip([1., 2. * (1. - p), 2. * p]) {
+                    let mass = w * accept * row[c.k] / 101.;
+                    s.buy += mass;
+                    s.extra += mass * delta;
+                    if delta < 0. {
+                        s.harmful += mass;
+                    }
+                }
+            }
+        }
+        spare -= fraction * need;
+        if fraction < 1. {
+            break;
+        }
+    }
+    assert!(
+        result[0][0].extra + 1e-8 >= strict.extra
+            && result[1][0].extra + 1e-8 >= result[0][0].extra
+    );
+    for (j, tests) in result.into_iter().enumerate() {
+        assert!(tests[0].harmful <= 0.1 * tests[0].buy + 1e-9);
+        let metrics = tests.map(|x| {
+            (
+                x.buy,
+                x.extra,
+                if x.buy > 0. {
+                    Some(x.harmful / x.buy)
+                } else {
+                    None
+                },
+            )
+        });
+        println!(
+            "POOL n={} fractional={j} strict={:.4} metrics={metrics:.5?}",
+            counts[0].len() - 1,
+            strict.extra
         );
     }
 }
