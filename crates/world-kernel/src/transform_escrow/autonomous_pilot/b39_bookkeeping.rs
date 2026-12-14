@@ -2917,3 +2917,119 @@ fn cohort_policy_route() {
         }
     }
 }
+
+fn routing_world(local_wait: bool) -> World {
+    let cfg = Config {
+        epoch_length: 128,
+        a_gas_per_epoch: 3000,
+        ..Config::default()
+    };
+    let source = TableSource {
+        version: 7,
+        bytes: (0..16u8)
+            .flat_map(|tag| {
+                let mut row = vec![tag, 0, 29];
+                row.extend(0..29u8);
+                row
+            })
+            .collect(),
+    };
+    let order = TableDemand {
+        nonce: [1; 16],
+        version: 7,
+        tag: 3,
+        price: 100,
+    };
+    if local_wait {
+        World::with_local_wait_table_escrow(cfg, vec![source], vec![order], 100, vec![300]).unwrap()
+    } else {
+        World::with_committed_table_escrow(cfg, vec![source], vec![order], 100, 120).unwrap()
+    }
+}
+
+#[test]
+fn cohort_policy_store() {
+    let envs = [0., 0.0005].map(Pause::new);
+    let table = recovery_table();
+    for (delay, funded) in [(255, false), (0, true), (64, true), (255, true)] {
+        let mut costs = vec![];
+        for (name, data) in [
+            ("/self/in", vec![10]),
+            ("/self/in", vec![10, 62]),
+            ("/self/route", vec![62]),
+        ] {
+            let mut world = routing_world(false);
+            if funded {
+                let mut bytes = vec![1; 16];
+                bytes.extend(0..29u8);
+                let delivery = Action::Write {
+                    actor: ORGANISM_ID,
+                    key: format!("/self/artifact-result/{}", "01".repeat(16)),
+                    bytes,
+                    expected_version: None,
+                };
+                let mut replay = World::from_snapshot(&world.snapshot_json()).unwrap();
+                let t = world.tick(Some(delivery.clone()));
+                assert_eq!(t, replay.tick(Some(delivery)));
+                assert_eq!(t.code, Code::Ok);
+                assert_eq!(t.a_credited, 100);
+                println!("FUND24 credit={} gas={}", t.a_credited, t.gas_charged);
+            }
+            let write = world.tick(Some(Action::Write {
+                actor: ORGANISM_ID,
+                key: name.into(),
+                bytes: data.clone(),
+                expected_version: None,
+            }));
+            assert_eq!(write.code, Code::Ok);
+            let mut replay = World::from_snapshot(&world.snapshot_json()).unwrap();
+            let mut idle = 0;
+            for d in 0..delay {
+                if d == delay / 2 {
+                    replay = World::from_snapshot(&world.snapshot_json()).unwrap();
+                }
+                let tick = world.tick(None);
+                assert_eq!(tick, replay.tick(None));
+                assert_eq!(tick.code, Code::Ok);
+                idle += tick.gas_charged + tick.vm_gas_charged;
+            }
+            let read = Action::Read {
+                actor: ORGANISM_ID,
+                key: name.into(),
+            };
+            let out = world.tick(Some(read.clone()));
+            assert_eq!(out, replay.tick(Some(read)));
+            if !funded {
+                assert_eq!(out.code, Code::Gas);
+                assert_eq!(world.state.nodes[&NodeId::A].gas_available, 0);
+                assert_eq!(world.state.objects[name].bytes, data);
+                assert_eq!(world.snapshot_json(), replay.snapshot_json());
+                continue;
+            }
+            assert_eq!(out.code, Code::Ok);
+            assert_eq!(out.payload, data);
+            assert_eq!(world.snapshot_json(), replay.snapshot_json());
+            let total = write.gas_charged + idle + out.gas_charged;
+            costs.push(total);
+            println!(
+                "STORE24 key={name} bytes={} delay={delay} write={} idle={idle} read={}",
+                data.len(),
+                write.gas_charged,
+                out.gas_charged
+            );
+        }
+        if !funded {
+            continue;
+        }
+        let extra = costs[2] as f64;
+        let separate = envs
+            .iter()
+            .map(|e| recovery_value(e, &table, 15. + extra, 35.))
+            .sum::<f64>()
+            / 2.;
+        println!(
+            "STORE24 delay={delay} bundled_delta={} separate={separate:.6}",
+            costs[1] as i64 - costs[0] as i64
+        );
+    }
+}
