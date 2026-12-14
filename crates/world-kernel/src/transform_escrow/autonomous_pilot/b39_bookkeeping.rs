@@ -924,3 +924,58 @@ fn contract_policy_prior() {
         }
     }
 }
+
+// Return total probability under each hypothesis and sum of winning likelihoods.
+fn evidence(m: [[f64; 2]; 2], rates: [f64; 2], left: u8, table: &[u8], id: u8) -> [f64; 3] {
+    if left == 0 || id >= KEEP {
+        let a = m[0][0] + m[0][1];
+        let b = m[1][0] + m[1][1];
+        return [a, b, a.max(b)];
+    }
+    let mut sum = [0.; 3];
+    for flag in 0..2 {
+        let mut next = m;
+        for k in 0..2 {
+            for j in 0..2 {
+                let p = EXIT_PROBS[0][j];
+                next[k][j] *= if flag == 1 { p } else { 1. - p };
+            }
+            next[k] = change(next[k], rates[k]);
+        }
+        let part = evidence(next, rates, left - 1, table, table[id as usize + flag]);
+        for k in 0..3 {
+            sum[k] += part[k];
+        }
+    }
+    sum
+}
+
+#[test]
+fn contract_policy_identify() {
+    for gap in [1, 5, 11] {
+        let rates = [0.0005_f64, 0.0025].map(|h| (1. - (1. - 2. * h).powi(gap)) / 2.);
+        let mut counts = [[0.; 2]; 24];
+        counts[0] = [1.; 2];
+        for d in 1..24 {
+            for n in (0..=d).rev() {
+                for k in 0..2 {
+                    counts[n][k] *= 1. - rates[k];
+                    if n > 0 {
+                        counts[n][k] += counts[n - 1][k] * rates[k];
+                    }
+                }
+            }
+        }
+        let oracle = counts.iter().map(|w| w[0].max(w[1])).sum::<f64>() / 2.;
+        let accuracy = |table: &[u8], id| {
+            let [a, b, best] = evidence([[0.5; 2]; 2], rates, 24, table, id);
+            assert!((a - 1.).abs() < 1e-9 && (b - 1.).abs() < 1e-9);
+            best / 2.
+        };
+        let full = accuracy(&[0, 0], 0);
+        assert!(full <= oracle + 1e-9);
+        let prefix = [(1, 11), (2, 14)].map(|(l, u)| accuracy(&weighted(l, u, 5), code(0, l, u)));
+        assert!(prefix.iter().all(|&p| p >= 0.5 - 1e-9 && p <= full + 1e-9));
+        println!("IDENT21 gap={gap} prefix={prefix:.7?} full={full:.7} oracle={oracle:.7}");
+    }
+}
