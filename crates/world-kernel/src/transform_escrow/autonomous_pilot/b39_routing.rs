@@ -2235,3 +2235,92 @@ fn cohort_policy_memory25() {
         }
     }
 }
+
+fn entry25() -> f64 {
+    [0., 0.0005]
+        .map(Pause::new)
+        .iter()
+        .map(|env| env.stop[1..].iter().flatten().sum::<f64>() / 2.)
+        .sum()
+}
+
+// States 0..k count consecutive clean windows, k+1 is a frozen
+// rejection. All actions share the same probability of reaching an
+// opportunity and of observing a first miss before ending a window.
+fn online25(
+    study: &DelayStudy,
+    entry: f64,
+    k: usize,
+    drift: f64,
+    freeze: bool,
+    reject: usize,
+    segments: usize,
+) -> f64 {
+    let mut live = vec![[0.; 2]; k + 2];
+    live[0] = [0.5; 2];
+    let mut total = 0.;
+    for _ in 0..segments {
+        let mut next = vec![[0.; 2]; k + 2];
+        for (s, w) in live.iter().enumerate() {
+            let action = if s == k {
+                1
+            } else if s > k {
+                reject
+            } else {
+                2
+            };
+            for j in 0..2 {
+                total += w[j] * study.payoff[j][action];
+                if freeze && s >= k {
+                    next[s][j] += w[j];
+                } else {
+                    let late = study.signal[0][j];
+                    assert!(late <= entry);
+                    next[s][j] += w[j] * (1. - entry);
+                    next[(s + 1).min(k)][j] += w[j] * (entry - late);
+                    next[if freeze { k + 1 } else { 0 }][j] += w[j] * late;
+                }
+            }
+        }
+        for w in &mut next {
+            *w = change(*w, drift);
+        }
+        assert!((next.iter().flatten().sum::<f64>() - 1.).abs() < 1e-9);
+        live = next;
+    }
+    total / segments as f64
+}
+
+#[test]
+fn cohort_policy_online25() {
+    let entry = entry25();
+    let n = 2048;
+    for (p, reject) in [(0.05, 2), (0.1, 0)] {
+        let study = DelayStudy::new(p);
+        let base = decision25(study.payoff, [0.5; 2]).0;
+        let oracle = study.split([0., 1.]).0;
+        let pending = (1. - (1. - entry).powi(n as i32)) / (entry * n as f64);
+        let check = (0..2)
+            .map(|j| {
+                let late = study.signal[0][j] / entry;
+                let [_, stop, retry] = study.payoff[j];
+                (pending * retry
+                    + (1. - pending) * ((1. - late) * stop + late * study.payoff[j][reject]))
+                    / 2.
+            })
+            .sum::<f64>();
+        assert!((online25(&study, entry, 1, 0., true, reject, n) - check).abs() < 1e-8);
+        for drift in [0., 0.001, 0.01, 0.05] {
+            for freeze in [true, false] {
+                let gains = [1, 2, 3, 4, 8].map(|k| {
+                    let value = online25(&study, entry, k, drift, freeze, reject, n);
+                    assert!(value <= oracle + 1e-9);
+                    (value - base) / entry
+                });
+                println!(
+                    "ONLINE25 p={p} drift={drift} frozen={freeze} entry={entry:.6} fee={gains:.4?}"
+                );
+            }
+        }
+    }
+}
