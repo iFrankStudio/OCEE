@@ -667,3 +667,96 @@ fn archive_stages_native() {
     );
     println!("STAGED18 costs={costs:?}");
 }
+
+const RECALIBRATED: [&[usize]; 3] = [&[15, 16, 18, 19, 20], &[31, 32, 35], &[]];
+
+fn packed_group(t: &Tagged, gate: Option<&[u8]>, emit: bool) -> Program {
+    let mut p = match gate {
+        Some(map) => decision(t, map),
+        None => group_program(t, 32, false),
+    };
+    let table: Vec<_> = (0..256)
+        .map(|i| {
+            let s = walk(&t.table, &votes(i));
+            if emit {
+                s
+            } else {
+                u8::from(s >= t.cut)
+            }
+        })
+        .collect();
+    let ins = |id, op| Instruction { id, op };
+    let blocks = &mut p.functions[0].blocks;
+    let plan = blocks.iter_mut().find(|b| b.id == "plan").unwrap();
+    plan.instructions
+        .iter_mut()
+        .find(|i| i.id == 10)
+        .unwrap()
+        .op = literal(&table);
+    let record = blocks.iter_mut().find(|b| b.id == "record").unwrap();
+    let mut ops = vec![
+        ins(100, Op::ByteAt(2, 11)),
+        ins(130, Op::ByteAt(10, 100)),
+        ins(131, Op::Add(11, 12)),
+    ];
+    if emit {
+        ops.extend([ins(20, Op::PackByte(130)), ins(21, Op::Concat(3, 20))]);
+    } else if let Terminator::Jump { args, .. } = &mut record.terminator {
+        args[1] = 3;
+    }
+    if gate.is_some() {
+        if emit {
+            ops.push(ins(22, Op::Div(130, 13)));
+        }
+        ops.push(ins(23, Op::Add(14, if emit { 22 } else { 130 })));
+    }
+    record.instructions = ops;
+    p.validate().unwrap();
+    p
+}
+
+fn packed_sample(t: &Tagged, k: usize) -> Vec<u8> {
+    sample(t, k)
+        .chunks_exact(8)
+        .map(|v| v.iter().enumerate().fold(0, |n, (i, b)| n | (b << i)))
+        .collect()
+}
+
+#[test]
+fn archive_packed() {
+    let t = tagged();
+    let gate = stage_gate(0, RECALIBRATED[0]);
+    let programs = [
+        packed_group(&t, None, true),
+        packed_group(&t, Some(&gate), true),
+        packed_group(&t, Some(&first_gate(false)), false),
+    ];
+    let vm = programs.each_ref().map(|p| isolated(p.clone(), 8));
+    let raw = [8, 120].map(|f| paid_batch(Policy::Calibrate, 64, f, &orders(4), 120));
+    for bytes in (0..=32)
+        .map(|k| packed_sample(&t, k))
+        .chain((0..8).map(|i| (0..32).map(|j| (32 * i + j) as u8).collect()))
+    {
+        let mut expected: Vec<u8> = bytes
+            .iter()
+            .map(|b| walk(&t.table, &votes(*b as usize)))
+            .collect();
+        let k = expected.iter().filter(|&&s| s >= t.cut).count();
+        assert_eq!(isolated_bytes(&vm[0], &bytes), expected);
+        expected.extend([k as u8, gate[k]]);
+        assert_eq!(isolated_bytes(&vm[1], &bytes), expected);
+        assert_eq!(isolated_bytes(&vm[2], &bytes), [k as u8, u8::from(k == 17)]);
+    }
+    for (i, k) in [16, 17, 20].into_iter().enumerate() {
+        let input = packed_sample(&t, k);
+        let [base, shared, alone] = [0, 1, 2].map(|j| {
+            let (out, cost) = native(&raw[i % 2], programs[j].clone(), [8, 120][i % 2], &input);
+            assert_eq!(out, isolated_bytes(&vm[j], &input));
+            cost
+        });
+        println!(
+            "PACK18 k={k} base={base} shared={shared} alone={alone} extra={}",
+            shared - base
+        );
+    }
+}
