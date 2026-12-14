@@ -398,3 +398,7 @@ cargo test --offline --locked -p ocee-world-kernel --lib -- bookkeeping::routing
 ## 26o 扩大前缀长度并校准迁移风险
 
 基线 eeb6ed8。旧候选加 40/44/50/52/54/56/58/60/62。62 为当前相邻 tick 夹具在 128 tick 内完成两次安装、124 次写读和一次返回的上限。65536 次后续入场，漂移参数沿用概率 0/0.5/0.65/0.75/0.9/1，按各自重求决策。与跳过训练直接选前缀和 26n 固定策略线性外推比较，扣实测固定费用，记录是否仍触顶。过滤 cohort_policy_deploy26 cohort_policy_extend26。
+
+## 26p 观察上限与触发概率
+
+基线 783f7d4。目标市场直接观察，独立重测 53..62 的全部整数上限。65536 次、四档等权，报告净值、每档结果、平均读取、全干净触发率及静态权重盈亏点（其余三档平分）。观察未达门槛时始终执行重试且已支付费用，这部分概率为相对基线亏损的下界。用独立对称两态核几何求和核对逐入场传播，计算固定上限在不同部署期限下回本的首个整数。合跑 cohort_policy_deploy26 cohort_policy_extend26 cohort_policy_tail26 cohort_policy_optional26。

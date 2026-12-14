@@ -1281,7 +1281,11 @@ fn screen26(lengths: &[usize], cases: &[(usize, f64)]) {
             .position(|v| v.iter().sum::<f64>() / 4. == direct)
             .unwrap();
         let cap = if best_k == 0 { 0 } else { lengths[best_k - 1] };
-        let frozen = retain * 419.669738 - (1. - retain) * 818.68982;
+        let frozen = if n == 65536 {
+            retain * 419.669738 - (1. - retain) * 818.68982
+        } else {
+            0.
+        };
         let tree = gate_tree26(&rows, &values, [0.25; 4], 3, fee);
         let forced = optional26(&rows, &values, fee).0;
         assert!((forced.max(direct) - tree.value).abs() < 1e-7);
@@ -1345,4 +1349,71 @@ fn screen26(lengths: &[usize], cases: &[(usize, f64)]) {
         let native = seen.iter().flatten().filter(|&&v| v).count();
         println!("DEPLOY26 n={n} retain={retain} cap={cap} old={frozen:.6} direct={direct:.6} paths={} native={native} lengths={lengths:?} fixed={fixed} net={net:.6} by_train={:.5?} reset={reset:.5}",gate.leaves.len(),shared.map(|v|v-fixed));
     }
+}
+
+#[test]
+fn cohort_policy_tail26() {
+    let n = 65536;
+    let entry = entry25();
+    let study = DelayStudy::new(0.05);
+    let (a, b) = report_cost26(true);
+    let delta = study.payoff.map(|row| (row[1] - row[2]) / entry);
+    let mut best = (0., 0);
+    for k in 53..=62 {
+        let arm = Prefix26::measure(k, a + b);
+        let (mut avg_reads, mut accepted, mut costs) = (0., 0., 0.);
+        let by_drift = [0., 0.001, 0.01, 0.05].map(|d| {
+            let (net, reads, p) = arm.value(&study, entry, d, n);
+            let cost = arm.install + arm.start + arm.step * reads + arm.finish * p;
+            let first = arm.value(&study, entry, d, k + 1).0 + cost;
+            let stationary = p * (delta[0] + delta[1]) / 2.;
+            let z = gap25(entry, d);
+            let tail = (n - k) as f64;
+            let series = if d == 0. {
+                tail
+            } else {
+                (1. - z.powi((n - k) as i32)) / (1. - z)
+            };
+            let check = stationary * tail + (first - stationary) * series - cost;
+            assert!((net - check).abs() < 1e-5);
+            avg_reads += reads / 4.;
+            accepted += p / 4.;
+            costs += cost / 4.;
+            net
+        });
+        let avg = by_drift.iter().sum::<f64>() / 4.;
+        if avg > best.0 {
+            best = (avg, k);
+        }
+        let moving = by_drift[1..].iter().sum::<f64>() / 3.;
+        let weight = -moving / (by_drift[0] - moving);
+        println!("TAIL26 k={k} net={avg:.6} reads={avg_reads:.6} accept={accepted:.9} cost={costs:.6} static_weight={weight:.7} by_drift={by_drift:.4?}");
+    }
+    // Search all horizons for the selected cap, without assuming monotonicity.
+    let k = best.1;
+    let arm = Prefix26::measure(k, a + b);
+    let mut state = [0., 0.001, 0.01, 0.05].map(|d| {
+        let (initial, _, p) = arm.value(&study, entry, d, k);
+        let steady = p * (delta[0] + delta[1]) / 2.;
+        let transient = arm.value(&study, entry, d, k + 1).0 - initial - steady;
+        (initial, steady, transient, gap25(entry, d))
+    });
+    let mut crossings = vec![];
+    let mut positive = false;
+    for horizon in k + 1..=n {
+        let mut net = 0.;
+        for (sum, steady, transient, z) in &mut state {
+            *sum += *steady + *transient;
+            *transient *= *z;
+            net += *sum / 4.;
+        }
+        if (net > 0.) != positive {
+            crossings.push(horizon);
+            positive = net > 0.;
+        }
+        if horizon == n {
+            assert!((best.0 - net).abs() < 1e-5);
+        }
+    }
+    println!("TAILBEST26 best={best:.6?} crossings={crossings:?}");
 }
