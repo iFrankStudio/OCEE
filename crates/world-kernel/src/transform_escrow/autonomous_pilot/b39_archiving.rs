@@ -436,6 +436,8 @@ fn archive_carry() {
 }
 
 pub(super) struct Stage {
+    expiry: f64,
+    reset_error: Vec<f64>,
     rule: Vec<PolicyPair>,
     actions: Vec<u8>,
     likelihood: Vec<Vec<f64>>,
@@ -451,6 +453,8 @@ impl Stage {
             .map(|k| u8::from(gate.is_some_and(|(l, h)| l <= k && k <= h)))
             .collect();
         Self {
+            expiry: 0.,
+            reset_error: vec![0.; rule.len()],
             rule,
             actions,
             likelihood,
@@ -477,7 +481,9 @@ impl Return {
     }
 }
 
-pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
+pub(super) fn stopping(stages: &[Stage], rows: &[PolicyPair]) {
+    let base = rows[50][1];
+    evaluate_expiry(stages, rows);
     for (mode, fees) in [
         ("short", [114., 96., 96., 137.]),
         ("frozen", [114., 96., 96., 137.]),
@@ -578,6 +584,9 @@ fn solve_pair(
                         end.wrong = 1.;
                     }
                 }
+                end.net = (1. - stage.expiry) * end.net + stage.expiry * end.expired;
+                end.wrong =
+                    (1. - stage.expiry) * end.wrong + stage.expiry * stage.reset_error[k] * end.buy;
                 stop.push(end);
                 if !future.is_empty() {
                     let mut next = Return {
@@ -629,7 +638,11 @@ fn solve_pair(
         println!(
             "STOP18 mode={mode} net={net:.5} depth={depth:.5} ends={:.5?} harm={:.5?}",
             ends.map(|s| s.net),
-            ends.map(|s| s.wrong / s.buy)
+            ends.map(|s| if s.buy > 0. {
+                Some(s.wrong / s.buy)
+            } else {
+                None
+            })
         );
     }
     (net, (ends[0].expired + ends[1].expired) / 2.)
@@ -852,4 +865,74 @@ fn archive_packed_chain() {
         }
     }
     println!("CHAIN18 prices={:?}", prices.map(Option::unwrap));
+}
+
+fn adjusted(stage: &Stage, rows: &[PolicyPair], z: f64) -> Stage {
+    let mut model = stage.likelihood.clone();
+    let mut choices = vec![];
+    let mut rules = vec![];
+    let mut errors = vec![];
+    for k in 0..stage.rule.len() {
+        let mass = stage.likelihood.iter().map(|x| x[k]).sum::<f64>() / 101.;
+        let mut mean = 0.;
+        for (i, row) in model.iter_mut().enumerate() {
+            row[k] = (1. - z) * row[k] + z * mass;
+            mean += row[k] * i as f64 / 100.;
+        }
+        let post = mean / (101. * mass);
+        let policy = select_policy(rows, post);
+        let gain = advantage(policy, post);
+        let mut loss = 0.;
+        let mut bad = 0.;
+        for (i, row) in model.iter().enumerate() {
+            if advantage(policy, i as f64 / 100.) < 0. {
+                loss += row[k];
+                bad += 1.;
+            }
+        }
+        rules.push(policy);
+        errors.push(bad / 101.);
+        if gain > 0. {
+            choices.push(Candidate {
+                k,
+                probability: mass,
+                harm: loss / (101. * mass),
+                gain,
+                policy,
+            });
+        }
+    }
+    let gate = interval_gate(&model, &choices, f64::INFINITY);
+    let mut updated = Stage::new(rules, gate, stage.likelihood.clone());
+    updated.expiry = z;
+    updated.reset_error = errors;
+    updated
+}
+
+fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
+    for z in [0., 0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.50, 1.] {
+        let changed: Vec<_> = stages
+            .iter()
+            .map(|stage| adjusted(stage, rows, z))
+            .collect();
+        for (name, scale, prices) in [
+            ("shared", 1., [113., 123., 129., 135.]),
+            ("dedicated", 2., [366., 376., 382., 388.]),
+        ] {
+            let fees = prices.map(|x| x / scale);
+            let (good, bad) = solve_pair(stages, rows[50][1], name, fees, false);
+            let frozen = scale * ((1. - z) * good + z * bad);
+            let net = scale * solve(&changed, rows[50][1], "updated", fees, true);
+            if z == 0. {
+                assert!((net - frozen).abs() < 1e-7);
+            }
+            if z == 1. {
+                assert!(net < 0.);
+            }
+            println!(
+                "ADJUST18 z={z} mode={name} frozen={frozen:.5} net={net:.5} chosen={:.5}",
+                net.max(0.)
+            );
+        }
+    }
 }

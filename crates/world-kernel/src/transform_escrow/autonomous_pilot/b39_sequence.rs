@@ -1076,7 +1076,7 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
                 counts.clone(),
             ));
             if n == 128 {
-                archiving::stopping(&stages, rows[50][1]);
+                archiving::stopping(&stages, rows);
             }
         }
         if n == 32 {
