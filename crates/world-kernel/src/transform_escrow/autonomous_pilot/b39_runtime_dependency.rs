@@ -298,6 +298,14 @@
     fn s29_b39_depth_handoff_native_runtime_masked_repair(){
         for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(28,[0,0,1,2,0,1]),
             (0,[0,0,0,0,0,0]),(53,[1,3,0,1,1,2])]{
-            b39_measure_dependency_repair_matrix(vec![4,5],ordinal,edits,true);
+            b39_measure_dependency_repair_matrix(vec![4,5],ordinal,edits,RepairCases::Runtime);
+        }
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_resident_masked_repair(){
+        for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(28,[0,0,1,2,0,1]),
+            (0,[0,0,0,0,0,0]),(53,[1,3,0,1,1,2])]{
+            b39_measure_dependency_repair_matrix(vec![4,5],ordinal,edits,RepairCases::Resident);
         }
     }

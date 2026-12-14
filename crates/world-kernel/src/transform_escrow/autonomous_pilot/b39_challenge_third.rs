@@ -1914,7 +1914,7 @@
     #[test]
     fn s29_b39_depth_handoff_native_descriptor_specialized_repair(){
         for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(10,[1,1,0,3,1,0]),(28,[0,0,1,2,0,1])]{
-            b39_measure_dependency_repair_matrix(vec![2,3],ordinal,edits,true);
+            b39_measure_dependency_repair_matrix(vec![2,3],ordinal,edits,RepairCases::Specialized);
         }
     }
 
@@ -1929,10 +1929,13 @@
     }
 
     fn b39_measure_dependency_repair(semantic:bool){
-        b39_measure_dependency_repair_matrix(if semantic{vec![2]}else{vec![0,1]},1,[0u8,3,0,3,0,3],false);
+        b39_measure_dependency_repair_matrix(if semantic{vec![2]}else{vec![0,1]},1,[0u8,3,0,3,0,3],RepairCases::Basic);
     }
 
-    fn b39_measure_dependency_repair_matrix(policies:Vec<u8>,ordinal:usize,edits:[u8;6],specialized:bool){
+    enum RepairCases{Basic,Specialized,Runtime,Resident}
+
+    fn b39_measure_dependency_repair_matrix(policies:Vec<u8>,ordinal:usize,edits:[u8;6],suite:RepairCases){
+        let resident=matches!(suite,RepairCases::Resident);
         let tool=b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
         let th=tool.content_hash().unwrap();let prior=b39_ordinal_rule(ordinal);
         let mut descriptor=prior.to_vec();descriptor.extend(edits);
@@ -1948,14 +1951,15 @@
         let mut boundary=original.clone();boundary[6]^=1;boundary[7]^=1; // XOR preserved, last differs
         let mut first=original.clone();first.swap(0,1); // XOR and last preserved
         // Policies 4 and 5 compare runtime byte and masked repair on identical updates.
-        let cases=if policies.contains(&5){
+        let cases=if matches!(suite,RepairCases::Runtime|RepairCases::Resident){
             vec![("stable",None),("suffix",Some(suffix)),("full",Some(changed)),
                  ("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]
-        }else if specialized{vec![("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]}
+        }else if matches!(suite,RepairCases::Specialized){vec![("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]}
             else{vec![("stable",None),("version_only",Some(original.clone())),("suffix",Some(suffix)),("full",Some(changed)),("interior",Some(interior))]};
-        for (kind,update) in cases{
-            let final_raw=update.as_ref().unwrap_or(&original);
-            for &policy in &policies{
+        for &policy in &policies{
+            let mut saved_world=None;
+            for (round,(kind,update)) in cases.iter().enumerate(){
+                let final_raw=update.as_ref().unwrap_or(&original);
                 let reuse=policy!=0;
                 let runtime=policy>=4;let mut rule_reads=0;
                 let root=match policy{
@@ -1966,16 +1970,33 @@
                     _=>unreachable!(),
                 };
                 let rh=root.content_hash().unwrap();
-                let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
-                let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
-                let rule=runtime.then(||(B39_EXPANDED_RULE.into(),descriptor.clone()));
-                for (key,bytes) in rule.into_iter().chain([(format!("/self/versions/{th}"),tool.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
-                    (B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()),("/self/active".into(),rh.as_bytes().to_vec())]){
-                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
+                let (mut w,mut replay,mut fees)=saved_world.take().unwrap_or_else(||{
+                    let w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
+                    let replay=World::from_snapshot(&w.snapshot_json()).unwrap();
+                    (w,replay,0u64)
+                });
+                let start=w.state.step;
+                let prior_fees=fees;
+                let mut objects=vec![];
+                if !resident||round==0{
+                    if runtime{objects.push((B39_EXPANDED_RULE.to_string(),descriptor.clone()));}
+                    objects.push((format!("/self/versions/{th}"),tool.canonical_bytes()));
+                    objects.push((format!("/self/versions/{rh}"),root.canonical_bytes()));
+                }else{
+                    assert_eq!(w.state.organisms[&ORGANISM_ID].active_program_hash.as_ref(),Some(&rh));
+                }
+                // Paid input reset and activation, even when the bytes are unchanged.
+                objects.push((B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()));
+                objects.push(("/self/active".into(),rh.as_bytes().to_vec()));
+                for (key,bytes) in objects{
+                    let expected_version=w.state.objects.get(&key).map(|o|o.version);
+                    let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 }
-                let setup=fees;let mut cas=0u64;let mut reads=0usize;let mut calls=0usize;let mut offsets=vec![];
-                while w.state.step<32{
+                let input_version=w.state.objects[B39_RUNTIME_PRODUCTION_INPUT].version;
+                assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,None);
+                let setup=fees-prior_fees;let mut cas=0u64;let mut reads=0usize;let mut calls=0usize;let mut offsets=vec![];
+                while w.state.step<start+32{
                     let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);
                     fees+=t.gas_charged+t.vm_gas_charged;
                     match w.audit.last().unwrap().action.clone(){
@@ -1996,8 +2017,8 @@
                             let expected=(1..=12).flat_map(|k|u16::try_from(predict(&raw[..offset+8*k])).unwrap().to_le_bytes()).collect::<Vec<_>>();
                             assert_eq!(serde_json::from_slice::<Value>(&t.payload).unwrap(),Value::Bytes(expected));
                             offsets.push(offset);calls+=1;
-                            if calls==1{if let Some(raw)=&update{
-                                let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:raw.clone(),expected_version:Some(0)};
+                            if calls==1{if let Some(raw)=update{
+                                let a=Action::Write{actor:ORGANISM_ID,key:B39_RUNTIME_PRODUCTION_INPUT.into(),bytes:raw.clone(),expected_version:Some(input_version)};
                                 let r=w.tick(Some(a.clone()));assert_eq!(r,replay.tick(Some(a)));assert_eq!(r.code,Code::Ok);assert_eq!(r.a_credited,0);cas=r.gas_charged+r.vm_gas_charged;fees+=cas;
                             }}
                         },
@@ -2018,6 +2039,12 @@
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected)));
                 assert_eq!(w.state.nodes[&NodeId::A].gas_available,30000-fees);
                 assert_eq!(w.snapshot_json(),replay.snapshot_json());assert_eq!(w.audit,replay.audit);
+                if resident{
+                    assert!(w.state.step<256);
+                    println!("B39_RESIDENT_REPAIR ordinal={ordinal} kind={kind} policy={policy} round={round} calls={calls} setup_A={setup} cas_A={cas} autonomous_A={} total_A={} cumulative_A={fees} step={} outputs=24 replay=true",fees-prior_fees-setup-cas,fees-prior_fees,w.state.step);
+                    saved_world=Some((w,replay,fees));
+                    continue;
+                }
                 println!("B39_DEPENDENCY_REPAIR ordinal={ordinal} used={used:?} kind={kind} policy={policy} reuse={reuse} calls={calls} offsets={offsets:?} setup_A={setup} cas_A={cas} autonomous_A={} total_A={fees} outputs=24 replay=true",fees-setup-cas);
             }
         }
