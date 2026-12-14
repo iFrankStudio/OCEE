@@ -134,3 +134,65 @@ fn transfer_receipts() {
         }
     }
 }
+
+fn score(tape: &str, c: Counts) -> f64 {
+    let row = 2 * usize::from(tape.starts_with('H'));
+    let p = f64::from(c[row] + 1) / f64::from(c[row] + c[row + 1] + 2);
+    (p - f64::from(u8::from(tape.as_bytes()[1] == b'C'))).powi(2)
+}
+
+fn flips(t: &str) -> usize {
+    t.as_bytes().windows(2).filter(|w| w[0] != w[1]).count()
+}
+
+#[test]
+fn transfer_space() {
+    let ps = probes();
+    let mut sums = [[[0.0; 11]; 3]; 3];
+    for mask in 0..128 {
+        let tape: String = (0..7)
+            .map(|i| if mask & (1 << i) == 0 { 'C' } else { 'H' })
+            .collect();
+        let (a, b, t) = (&tape[..2], &tape[2..4], &tape[4..]);
+        let first = market(a, [0; 4], false, &ps);
+        let second = market(b, prior(&first), false, &ps);
+        let fresh = market(b, [0; 4], false, &ps);
+        let row = &mut sums[flips(a) + flips(b)][flips(t)];
+        row[0] += 1.0;
+        for (j, (c, train)) in [
+            (prior(&second), second.net),
+            ([0; 4], fresh.net),
+            (prior(&fresh), fresh.net),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let deploy = market(t, c, false, &ps);
+            row[1 + j] += score(t, c);
+            row[4 + j] += deploy.net as f64;
+            row[7 + j] += (first.net + train + deploy.net) as f64;
+            println!(
+                "HOLD tape={tape} arm={j} counts={c:?} path={} net={} full={}",
+                deploy.path,
+                deploy.net,
+                first.net + train + deploy.net
+            );
+        }
+        row[10] += (7 * 449 - 1649 * tape.matches('H').count() as i64) as f64;
+    }
+    for q in [0.0f64, 0.1, 0.5, 0.9, 1.0] {
+        for r in [q, 1.0 - q] {
+            let mut v = [0.0; 11];
+            for (i, group) in sums.iter().enumerate() {
+                for (j, row) in group.iter().enumerate() {
+                    let w = |p: f64, k: usize| p.powi(k as i32) * (1.0 - p).powi(2 - k as i32);
+                    for (x, y) in v.iter_mut().zip(row) {
+                        *x += w(q, i) * w(r, j) * y / 8.0;
+                    }
+                }
+            }
+            assert!((v[0] - 1.0).abs() < 1e-9);
+            println!("WEIGHT q={q:.1} r={r:.1} values={v:.4?}");
+        }
+    }
+}
