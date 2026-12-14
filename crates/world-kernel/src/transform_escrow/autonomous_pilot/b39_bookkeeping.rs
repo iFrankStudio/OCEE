@@ -3406,14 +3406,23 @@ fn cohort_policy_lookup() {
 
 // One input version per group. The state and tally are forwarded solely
 // through the VM continuation. Both arms compute the same mandatory tally.
-fn stream_program(limit: u32, active: bool) -> Program {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamMode {
+    Tally,
+    Shared,
+    Standalone,
+}
+fn stream_program(limit: u32, mode: StreamMode) -> Program {
+    let active = mode != StreamMode::Tally;
+    let solo = mode == StreamMode::Standalone;
+    let state = |sum, id| if solo { vec![id] } else { vec![sum, id] };
     let u = |id| Param { id, ty: Type::U32 };
     let bytes = |id| Param {
         id,
         ty: Type::Bytes,
     };
     let ins = |id, op| Instruction { id, op };
-    let args = if active { vec![80, 81] } else { vec![80] };
+    let args = if active { state(80, 81) } else { vec![80] };
     let ctx = || args.iter().copied().map(u).collect::<Vec<_>>();
     let jump = |target: &str, args| Terminator::Jump {
         target: target.into(),
@@ -3432,6 +3441,11 @@ fn stream_program(limit: u32, active: bool) -> Program {
     if active {
         body.push(ins(16, Op::EqU32(13, 10)));
         output.extend([ins(17, Op::PackByte(81)), ins(18, Op::Concat(15, 17))]);
+    }
+    if solo {
+        body.truncate(3);
+        body.push(ins(16, Op::EqU32(11, 12)));
+        output = vec![ins(17, Op::PackByte(81))];
     }
     let mut blocks = vec![
         Block {
@@ -3471,9 +3485,9 @@ fn stream_program(limit: u32, active: bool) -> Program {
                 Terminator::Branch {
                     condition: 16,
                     if_true: "head".into(),
-                    true_args: vec![14, 81],
+                    true_args: state(14, 81),
                     if_false: "last".into(),
-                    false_args: vec![14, 81, 2],
+                    false_args: if solo { vec![81, 2] } else { vec![14, 81, 2] },
                 }
             } else {
                 jump("head", vec![14])
@@ -3484,14 +3498,24 @@ fn stream_program(limit: u32, active: bool) -> Program {
             params: ctx(),
             instructions: output,
             terminator: Terminator::Return {
-                value: if active { 18 } else { 15 },
+                value: if solo {
+                    17
+                } else if active {
+                    18
+                } else {
+                    15
+                },
             },
         },
     ];
     if active {
         blocks.push(Block {
             id: "last".into(),
-            params: vec![u(80), u(81), bytes(2)],
+            params: if solo {
+                vec![u(81), bytes(2)]
+            } else {
+                vec![u(80), u(81), bytes(2)]
+            },
             instructions: vec![
                 ins(20, Op::ConstU32(2)),
                 ins(21, Op::ByteAt(2, 20)),
@@ -3508,9 +3532,9 @@ fn stream_program(limit: u32, active: bool) -> Program {
             terminator: Terminator::Branch {
                 condition: 30,
                 if_true: "head".into(),
-                true_args: vec![80, 26],
+                true_args: state(80, 26),
                 if_false: "end".into(),
-                false_args: vec![80, 26],
+                false_args: state(80, 26),
             },
         });
     }
@@ -3528,9 +3552,9 @@ fn stream_program(limit: u32, active: bool) -> Program {
     program
 }
 
-fn stream_bill(trace: &[[u8; 2]], active: bool, limit: u32) -> (i64, i64) {
+fn stream_bill(trace: &[[u8; 2]], mode: StreamMode, limit: u32) -> (i64, i64) {
     let mut w = routing_world(false);
-    let root = stream_program(limit, active);
+    let root = stream_program(limit, mode);
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
     for (key, bytes) in [
@@ -3580,7 +3604,13 @@ fn stream_bill(trace: &[[u8; 2]], active: bool, limit: u32) -> (i64, i64) {
     assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
     assert_eq!(t.code, Code::Ok);
     runtime += t.gas_charged + t.vm_gas_charged;
-    let expected = if active { vec![exits, id] } else { vec![exits] };
+    let expected = if mode == StreamMode::Standalone {
+        vec![id]
+    } else if mode == StreamMode::Shared {
+        vec![exits, id]
+    } else {
+        vec![exits]
+    };
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
         Some(Value::Bytes(expected))
@@ -3610,8 +3640,8 @@ fn cohort_policy_stream() {
         trace.extend(vec![[1, 10]; miss]);
         let n = trace.len() as u32;
         let terminal = hit == 4 || miss == 8;
-        let (base, normal) = stream_bill(&trace, false, n);
-        let (install, run) = stream_bill(&trace, true, if terminal { 60 } else { n });
+        let (base, normal) = stream_bill(&trace, StreamMode::Tally, n);
+        let (install, run) = stream_bill(&trace, StreamMode::Shared, if terminal { 60 } else { n });
         assert_eq!(install - base, 60);
         assert_eq!(normal, 5 + 12 * n as i64);
         assert_eq!(
@@ -3706,8 +3736,8 @@ fn cohort_policy_stream_value() {
     for d in [3, 18, 27] {
         trace[d] = [1, 1];
     }
-    let (_, normal) = stream_bill(&trace, false, 60);
-    let (_, run) = stream_bill(&trace, true, 60);
+    let (_, normal) = stream_bill(&trace, StreamMode::Tally, 60);
+    let (_, run) = stream_bill(&trace, StreamMode::Shared, 60);
     assert_eq!(run - normal, 223);
     let stable = Pause::new(0.);
     let s = stream_flow(&stable);
@@ -3720,5 +3750,66 @@ fn cohort_policy_stream_value() {
             let entry = s[best].entered + m[best].entered;
             println!("FLOW24 flip={flip} shared={shared} cap={} gain={:.6} total={:.6} at60={:.6} groups={:.5} unresolved={:.5} resume={:.5}",best+1,net(best),net(best)+(stable.net+moving.net)/2.,net(59),(s[best].groups+m[best].groups)/entry,1.-(s[best].finished+m[best].finished)/entry,(s[best].resumed+m[best].resumed)/entry);
         }
+    }
+}
+
+#[test]
+fn cohort_policy_stream_solo() {
+    let check = |trace: &[[u8; 2]], limit| stream_bill(trace, StreamMode::Standalone, limit);
+    let (small, single) = check(&[[10, 1]], 1);
+    let step = check(&[[10, 1]; 2], 2).1 - single;
+    let valid = check(&[[1, 1]], 1).1 - single;
+    let startup = single - step;
+    let (install, four) = check(&[[1, 1]; 4], 60);
+    let rebate = startup + 4 * (step + valid) - four;
+    for limit in [2, 9, 10] {
+        let (setup, runtime) = check(&vec![[10, 1]; limit], limit as u32);
+        assert_eq!(setup, if limit < 10 { small } else { install });
+        assert_eq!(runtime, startup + step * limit as i64);
+    }
+    assert_eq!((small, install), (119, 120));
+    for (skip, hit, miss) in [(0, 0, 8), (49, 3, 8), (60, 0, 0), (50, 3, 7), (44, 4, 6)] {
+        let mut trace = vec![[10, 1]; skip];
+        trace.extend(vec![[1, 10]; miss.min(7)]);
+        trace.extend(vec![[1, 1]; hit]);
+        if miss == 8 {
+            trace.push([1, 10]);
+        }
+        let (setup, run) = check(&trace, 60);
+        assert_eq!(setup, install);
+        let terminal = hit == 4 || miss == 8;
+        assert_eq!(
+            run,
+            startup + step * trace.len() as i64 + valid * (hit + miss) as i64
+                - rebate * i64::from(terminal)
+        );
+    }
+    println!(
+        "SOLO24 install={install} startup={startup} step={step} valid={valid} rebate={rebate}"
+    );
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let net = |f: Flow24, i: usize| {
+        let install = if i < 9 { small } else { install };
+        f.gross
+            - f.entered * (install + startup) as f64
+            - f.groups * ((step + 3) as f64 + first * valid as f64)
+            + f.finished * rebate as f64
+    };
+    let stable = Pause::new(0.);
+    let s = stream_flow(&stable);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let m = stream_flow(&moving);
+        let gain = |i: usize| (net(s[i], i) + net(m[i], i)) / 2.;
+        let best = (0..60)
+            .max_by(|&a, &b| gain(a).total_cmp(&gain(b)))
+            .unwrap();
+        println!(
+            "SOLO24 flip={flip} cap={} net={:.6} total={:.6} slack={:.6}",
+            best + 1,
+            gain(best),
+            gain(best) + (stable.net + moving.net) / 2.,
+            2. * gain(best) / (s[best].groups + m[best].groups)
+        );
     }
 }
