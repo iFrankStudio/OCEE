@@ -1693,6 +1693,15 @@ fn sampling_plan(
 }
 
 fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64) {
+    group_stops(table, g, fee, flip, |_, _| {})
+}
+fn group_stops(
+    table: &[u8],
+    g: usize,
+    fee: f64,
+    flip: f64,
+    mut stop: impl FnMut(usize, [f64; 2]),
+) -> (f64, f64, f64) {
     let (pay, sw, last) = cohort_inputs();
     let n = table.len() / 2;
     let mut mass = vec![[0.; 2]; n + 2];
@@ -1701,7 +1710,7 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64)
     let mut idle = 0.;
     let mut records = 0.;
     let mut gross = 0.;
-    for _ in 0..g {
+    for remaining in (0..g).rev() {
         next.fill([0.; 2]);
         for j in 0..2 {
             gross -= pay[j] * mass[n + 1][j];
@@ -1724,6 +1733,10 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64)
                 }
             }
         }
+        stop(
+            remaining,
+            change([0, 1].map(|j| next[n + 1][j] - mass[n + 1][j]), flip),
+        );
         for w in &mut next {
             *w = change(*w, flip);
         }
@@ -2157,5 +2170,82 @@ fn cohort_policy_evidence() {
         let bit = terminal.iter().map(|w| w[0].max(w[1]) / 2.).sum::<f64>();
         assert!(correct >= bit - 1e-10);
         println!("EVID23 flip={flip} leaves={leaves} full={correct:.9} bit={bit:.9} posterior={range:.7?} skip={:.7?} censor={bound:.3e}",terminal[1]);
+    }
+}
+
+struct Pause {
+    flip: f64,
+    stop: Vec<[f64; 2]>,
+    future: Vec<[f64; 2]>,
+    net: f64,
+}
+impl Pause {
+    fn new(flip: f64) -> Self {
+        let (pay, _, _) = cohort_inputs();
+        let mut stop = vec![[0.; 2]; 2048];
+        let (net, records, idle) =
+            group_stops(&transferred_screen(), 2048, 31., flip, |r, w| stop[r] = w);
+        let mut future = vec![[0.; 2]; 2049];
+        for r in 1..=2048 {
+            let later = change(future[r - 1], flip);
+            future[r] = [0, 1].map(|j| pay[j] + later[j]);
+        }
+        let restored = stop
+            .iter()
+            .zip(&future)
+            .map(|(w, v)| w[0] * v[0] + w[1] * v[1])
+            .sum::<f64>();
+        assert!((net + restored + 31. * records).abs() < 1e-7);
+        Self {
+            flip,
+            stop,
+            future,
+            net: net - 13. * idle,
+        }
+    }
+    fn after(&self, w: [f64; 2], delay: usize) -> [f64; 2] {
+        change(w, (1. - (1. - 2. * self.flip).powi(delay as i32)) / 2.)
+    }
+}
+
+#[test]
+fn cohort_policy_probe() {
+    let (pay, sw, last) = cohort_inputs();
+    let stable = Pause::new(0.);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        println!(
+            "BASE23 flip={flip} net={:.5}",
+            (stable.net + moving.net) / 2.
+        );
+        for delay in [0, 8, 32, 128, 255, 512, 1024, 1536] {
+            let mut trial = 0.;
+            let mut waiting = 0.;
+            let mut fee = 0.;
+            let mut branch = [0.; 3];
+            for env in [&stable, &moving] {
+                for (r, &start) in env.stop.iter().enumerate() {
+                    waiting += (start[0] + start[1]) * r.min(delay) as f64 / 2.;
+                    if r <= delay {
+                        continue;
+                    }
+                    let at = env.after(start, delay);
+                    let later = change(env.future[r - delay - 1], env.flip);
+                    for j in 0..2 {
+                        let p = at[j] / 2.;
+                        trial += p * pay[j];
+                        fee += 31. * p * sw[j];
+                        branch[0] += p * (1. - sw[j]) * later[j];
+                        branch[1] += p * sw[j] * (1. - last[j]) * later[j];
+                        branch[2] += p * sw[j] * last[j] * later[j];
+                    }
+                }
+            }
+            let direct = trial + branch.iter().sum::<f64>();
+            let bit = trial + branch[0].max(0.) + (branch[1] + branch[2]).max(0.);
+            let audit = trial - fee + branch.iter().map(|x| x.max(0.)).sum::<f64>();
+            assert!(bit >= direct - 1e-8 && audit + fee >= bit - 1e-8);
+            println!("PROBE23 flip={flip} d={delay} direct={direct:.4} bit={bit:.4} paid={audit:.4} edge={:.4} clock={:.4} branch={branch:.3?}",audit-bit.max(0.),audit-16.*waiting);
+        }
     }
 }
