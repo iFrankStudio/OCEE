@@ -42,16 +42,30 @@ fn retention_io() {
 type Law = Vec<[f64; 2]>;
 
 fn symbol_law() -> Law {
-    let (schedule, start, tagged, actions) = terminal_table();
+    law_for(0.5)
+}
+fn law_for(p: f64) -> Law {
+    let (schedule, start, tagged, actions) = terminal_table_for(0.1 * p);
     let mut groups = vec![[0.; 4]; actions.len()];
     let edges: Vec<_> = (2..tagged.len())
         .step_by(5)
         .map(|i| [tagged[i + 1], tagged[i]])
         .collect();
-    assert_eq!(
-        tagged_paths(&edges, start, [1.; 4], &schedule, &mut groups),
-        1639
-    );
+    let (_, report) = forecast(p);
+    let paths = tagged_paths(&edges, start, [1.; 4], &schedule, &mut groups);
+    assert_eq!(paths, report.paths);
+    if p == 0.5 {
+        assert_eq!(paths, 1639);
+    }
+    for i in 0..4 {
+        let on: f64 = groups
+            .iter()
+            .zip(&actions)
+            .filter(|(_, a)| **a == 1)
+            .map(|(g, _)| g[i])
+            .sum();
+        assert!((on - report.enable[i]).abs() < 1e-9);
+    }
     let law: Law = groups
         .into_iter()
         .map(|g| [mixture(g, 0.), mixture(g, 0.1)])
@@ -392,11 +406,12 @@ fn retention_window() {
 }
 // Joint law of risk state and installed sampler. An edge selects the
 // next sampler before the environment transitions to its next state.
-fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, f64) {
+fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, f64, f64) {
     let mut mass = [[0.5; 2], [0.; 2]];
     let mut gain = 0.;
     let mut used = 0.;
-    for _ in 0..n {
+    let mut changes = 0.;
+    for round in 0..n {
         let mut next = [[0.; 2]; 2];
         for a in 0..2 {
             for k in 0..2 {
@@ -411,6 +426,9 @@ fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, 
                         } else {
                             1. - switch[a][k]
                         };
+                    if a != b && round + 1 < n {
+                        changes += w;
+                    }
                     next[b][k] += w * (1. - h);
                     next[b][1 - k] += w * h;
                 }
@@ -421,7 +439,7 @@ fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, 
             assert!((mass[0][k] + mass[1][k] - 0.5).abs() < 1e-9);
         }
     }
-    (gain, used)
+    (gain, used, changes)
 }
 
 fn signal_program(p: f64, v: [[f64; 2]; 2]) -> (Schedule, u8, Vec<u8>, [f64; 2]) {
@@ -489,8 +507,60 @@ fn retention_feedback() {
         assert_eq!(seen, [true, true]);
     }
     for h in HAZARDS {
-        let (gain, used) = feedback(h, v, switch, 64);
+        let (gain, used, changes) = feedback(h, v, switch, 64);
         let fixed = 32. * (v[1][0] + v[1][1] - v[0][0] - v[0][1]);
-        println!("FEEDBACK h={h} gain={gain} used={used} fixed={fixed}");
+        println!("FEEDBACK h={h} gain={gain} used={used} changes={changes} fixed={fixed}");
+    }
+}
+fn thresholds(law: &Law) -> Vec<(Vec<usize>, [f64; 2])> {
+    let mut order: Vec<_> = (0..law.len()).collect();
+    let ratio = |i: usize| law[i][1] / law[i][0];
+    order.sort_by(|&a, &b| ratio(b).total_cmp(&ratio(a)));
+    let mut result = vec![(vec![], [0.; 2])];
+    let mut hit = [0.; 2];
+    for (i, &id) in order.iter().enumerate() {
+        for k in 0..2 {
+            hit[k] += law[id][k];
+        }
+        if i + 1 == order.len() {
+            hit = [1.; 2];
+        } else if (ratio(id) - ratio(order[i + 1])).abs() < 1e-12 {
+            continue;
+        }
+        result.push((order[..=i].to_vec(), hit));
+    }
+    result
+}
+
+#[test]
+fn retention_switching() {
+    let v = alternatives();
+    let a = thresholds(&symbol_law());
+    let b = thresholds(&law_for(alternative_belief()));
+    let mut frontier = Vec::new();
+    let mut cap = 0f64;
+    for (ids, x) in &a {
+        for (keep, y) in &b {
+            let r = HAZARDS.map(|h| feedback(h, v, [*x, *y], 64));
+            let gains = r.map(|p| p.0);
+            let mean = gains.iter().sum::<f64>() / 4.;
+            let switches = r.iter().map(|p| p.2).sum::<f64>() / 4.;
+            if switches > 0. {
+                cap = cap.max(mean / switches);
+            }
+            frontier.push((ids, keep, mean, switches, gains));
+        }
+    }
+    println!("FRONTIER policies={} cap={cap}", frontier.len());
+    for fee in [0., 0.25, 1.] {
+        let score = |i: usize| frontier[i].2 - fee * frontier[i].3;
+        let best = (0..frontier.len())
+            .max_by(|&i, &j| score(i).total_cmp(&score(j)))
+            .unwrap();
+        println!(
+            "SWITCH fee={fee} net={} rule={:?}",
+            score(best),
+            frontier[best]
+        );
     }
 }
