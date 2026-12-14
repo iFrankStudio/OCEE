@@ -12,6 +12,7 @@ enum Policy {
     Experience,
     Early,
     TwoLoss,
+    Mean,
 }
 
 // Register 80 is the previous paid balance, 81 the learned retry bit.
@@ -72,7 +73,7 @@ fn participant(policy: Policy) -> Program {
     learn.push(i(
         16,
         match policy {
-            Policy::Experience | Policy::Early | Policy::TwoLoss => Op::Div(15, 80),
+            Policy::Experience | Policy::Early | Policy::TwoLoss | Policy::Mean => Op::Div(15, 80),
             Policy::Always => Op::ConstU32(1),
             Policy::Never => Op::ConstU32(0),
         },
@@ -246,7 +247,7 @@ fn participant(policy: Policy) -> Program {
             ],
         }],
     };
-    if matches!(policy, Policy::Early | Policy::TwoLoss) {
+    if matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean) {
         let blocks = &mut p.functions[0].blocks;
         for q in blocks.iter_mut() {
             match q.id.as_str() {
@@ -268,7 +269,7 @@ fn participant(policy: Policy) -> Program {
                 "learn" => {
                     q.params.insert(0, u(81));
                     q.instructions.push(i(17, Op::ConstU32(0)));
-                    let loss = if policy == Policy::TwoLoss {
+                    let loss = if matches!(policy, Policy::TwoLoss | Policy::Mean) {
                         q.instructions.push(i(18, Op::Add(81, 16)));
                         18
                     } else {
@@ -280,7 +281,13 @@ fn participant(policy: Policy) -> Program {
                         if_true: "exit".into(),
                         true_args: vec![],
                         if_false: "round".into(),
-                        false_args: vec![15, 16],
+                        // For Mean, 80 remains the initial balance. The exploration
+                        // bit 81 is cleared after the first paid observation.
+                        false_args: if policy == Policy::Mean {
+                            vec![80, 17]
+                        } else {
+                            vec![15, 16]
+                        },
                     };
                 }
                 _ => {}
@@ -411,7 +418,7 @@ fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
             break;
         }
     }
-    let early = matches!(policy, Policy::Early | Policy::TwoLoss);
+    let early = matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean);
     assert_eq!(conflicts, if early { paid } else { (paid + 1).min(6) });
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
@@ -456,5 +463,17 @@ fn paid_retry_reversals() {
         if prices[0..2] == [5, 5] && prices[2] == 600 {
             assert!(c.1 > b.1);
         }
+    }
+}
+
+#[test]
+fn paid_retry_magnitude() {
+    use Policy::*;
+    for (first, tail, expected) in [(180, 600, 2), (180, 5, 2), (600, 600, 6), (600, 5, 4)] {
+        let prices = [first, 5, tail, tail, tail, tail];
+        let mean = market(Mean, prices);
+        let streak = market(TwoLoss, prices);
+        assert_eq!(mean.0, expected);
+        assert_eq!(streak.0, if tail == 600 { 6 } else { 3 });
     }
 }
