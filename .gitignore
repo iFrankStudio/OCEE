@@ -1,0 +1,6 @@
+# Rust workspace build output and locally generated lockfile
+/target/
+/Cargo.lock
+
+# Local experiment logs and data exports
+/experiments/*/local/
