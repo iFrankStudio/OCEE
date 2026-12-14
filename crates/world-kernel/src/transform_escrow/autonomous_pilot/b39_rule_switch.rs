@@ -75,6 +75,7 @@ impl Change {
 }
 
 struct Trial {
+    refresh: bool,
     w: World,
     replay: World,
     fees: u64,
@@ -83,7 +84,7 @@ struct Trial {
 }
 
 impl Trial {
-    fn install(root: Program, tool: Program) -> Self {
+    fn install(root: Program, tool: Program, refresh: bool) -> Self {
         let w = World::new(Config {
             seed: 129,
             epoch_length: 256,
@@ -92,6 +93,7 @@ impl Trial {
         });
         let replay = World::from_snapshot(&w.snapshot_json()).unwrap();
         let mut t = Self {
+            refresh,
             w,
             replay,
             fees: 0,
@@ -140,6 +142,9 @@ impl Trial {
 
     fn round(&mut self, rule: Rule, change: Change, repair: bool, publish: Option<Rule>) -> usize {
         let start = self.w.state.step;
+        let latest = publish.unwrap_or(rule);
+        let effective = if self.refresh { latest } else { rule };
+        let expected_reads = if self.refresh { 2 } else { 1 };
         let original = original_input();
         let update = change.apply(&original);
         self.write(B39_EXPANDED_RULE, rule.descriptor());
@@ -156,8 +161,14 @@ impl Trial {
             self.fees += t.gas_charged + t.vm_gas_charged;
             match self.w.audit.last().unwrap().action.clone() {
                 Some(Action::Read { key, .. }) if key == B39_EXPANDED_RULE => {
-                    assert_eq!((rules, reads), (0, 0));
-                    assert_eq!(t.payload, rule.descriptor());
+                    if rules == 0 {
+                        assert_eq!(reads, 0);
+                        assert_eq!(t.payload, rule.descriptor());
+                    } else {
+                        assert!(self.refresh);
+                        assert_eq!((rules, reads, offsets.len()), (1, 2, 1));
+                        assert_eq!(t.payload, latest.descriptor());
+                    }
                     rules += 1;
                 }
                 Some(Action::Read { key, .. }) => {
@@ -179,13 +190,15 @@ impl Trial {
                     let data = if first { &original } else { &update };
                     let offset = usize::from(input[10]);
                     assert!(matches!(offset, 0 | 96));
-                    let mut expected = rule.descriptor();
+                    assert_eq!(rules, if first { 1 } else { expected_reads });
+                    let active = if first { rule } else { effective };
+                    let mut expected = active.descriptor();
                     expected.push(offset as u8);
                     expected.extend(&data[..offset + 96]);
                     assert_eq!(input, expected);
                     assert_eq!(
                         serde_json::from_slice::<Value>(&t.payload).unwrap(),
-                        Value::Bytes(rule.outputs(data, offset, 12))
+                        Value::Bytes(active.outputs(data, offset, 12))
                     );
                     offsets.push(offset);
                     if first {
@@ -206,10 +219,9 @@ impl Trial {
                 break;
             }
         }
-        assert_eq!((rules, reads), (1, 2));
+        assert_eq!((rules, reads), (expected_reads, 2));
         assert_eq!(offsets, if repair { vec![0, 0, 96] } else { vec![0, 96] });
-        self.check(rule.outputs(&update, 0, 24));
-        let latest = publish.unwrap_or(rule);
+        self.check(effective.outputs(&update, 0, 24));
         assert_eq!(
             self.w.state.objects[B39_EXPANDED_RULE].bytes,
             latest.descriptor()
@@ -225,10 +237,11 @@ impl Trial {
     }
 }
 
-fn trial(masked: bool) -> Trial {
+fn trial(masked: bool, refresh: bool) -> Trial {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let root = b39_runtime_repair_root(&tool.content_hash().unwrap(), masked);
-    Trial::install(root, tool)
+    let root = if refresh { refresh_root(root) } else { root };
+    Trial::install(root, tool, refresh)
 }
 
 #[test]
@@ -247,7 +260,7 @@ fn s29_b39_depth_handoff_native_cross_round_rules() {
     ];
     let original = original_input();
     for masked in [false, true] {
-        let mut t = trial(masked);
+        let mut t = trial(masked, false);
         let mut missed = 0;
         let mut extra = 0;
         for (round, (rule, change)) in schedule.into_iter().enumerate() {
@@ -283,7 +296,7 @@ const MID_ROUND: [(Rule, Rule, Change); 4] = [
 #[test]
 fn s29_b39_depth_handoff_native_mid_round_frozen_rules() {
     for masked in [false, true] {
-        let mut t = trial(masked);
+        let mut t = trial(masked, false);
         for (rule, next, change) in MID_ROUND {
             let repair = matches!(change, Change::FirstSwap) && (!masked || rule == Rule::First);
             let stale = t.round(rule, change, repair, Some(next));
@@ -296,6 +309,107 @@ fn s29_b39_depth_handoff_native_mid_round_frozen_rules() {
             };
             assert_eq!(stale, expected);
             println!("B39_FROZEN masked={masked} rule={rule:?} published={next:?} stale={stale} cumulative_A={} step={}",t.fees,t.w.state.step);
+        }
+    }
+}
+
+// B39f.7u. Recheck the descriptor after sampling the second data buffer.
+// The new descriptor is never used for Exec until it passes the original grammar.
+fn refresh_root(mut root: Program) -> Program {
+    let blocks = &mut root.functions[0].blocks;
+    let q = blocks
+        .iter_mut()
+        .find(|q| q.id == "prod_second_length")
+        .unwrap();
+    let Terminator::Branch {
+        if_true, true_args, ..
+    } = &mut q.terminator
+    else {
+        unreachable!()
+    };
+    assert_eq!(if_true, "prod_decide");
+    let args = true_args.clone();
+    *if_true = "refresh".into();
+    let params = q.params.clone();
+    assert_eq!(args, params.iter().map(|p| p.id).collect::<Vec<_>>());
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let i = |id, op| Instruction { id, op };
+    blocks.push(Block {
+        id: "refresh".into(),
+        params: params.clone(),
+        instructions: vec![i(10, literal(B39_EXPANDED_RULE.as_bytes()))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![10],
+            next: "compare_rule".into(),
+            next_args: args.clone(),
+        },
+    });
+    let mut compare = params;
+    compare.push(bytes(92));
+    blocks.push(Block {
+        id: "compare_rule".into(),
+        params: compare,
+        instructions: vec![
+            i(10, literal(&[0])),
+            i(11, Op::Concat(10, 98)),
+            i(12, Op::EqBytes(11, 92)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 12,
+            if_true: "prod_decide".into(),
+            true_args: args.clone(),
+            if_false: "new_status".into(),
+            false_args: vec![2, 92],
+        },
+    });
+
+    // Keep only the new data and rule feedback on the changed path.
+    // No previous output or mask participates in the two unconditional calls.
+    for name in ["status", "length", "validate_fields"] {
+        let mut q = blocks.iter().find(|q| q.id == name).unwrap().clone();
+        q.id = format!("new_{name}");
+        q.params.insert(0, bytes(92));
+        let Terminator::Branch {
+            if_true, true_args, ..
+        } = &mut q.terminator
+        else {
+            unreachable!()
+        };
+        if name == "validate_fields" {
+            q.instructions.extend([
+                i(300, Op::ConstU32(1)),
+                i(301, Op::ConstU32(10)),
+                i(302, Op::Slice(2, 300, 301)),
+            ]);
+            *if_true = "prod_repair_exec".into();
+            *true_args = vec![302, 92];
+            // The masked ABI still has an unused leading U32 after the decision.
+            if args.contains(&99) {
+                q.instructions.push(i(303, Op::ConstU32(0)));
+                true_args.insert(0, 303);
+            }
+        } else {
+            *if_true = format!("new_{if_true}");
+            true_args.insert(0, 92);
+        }
+        blocks.push(q);
+    }
+    root.validate().expect("B39 rule refresh graph");
+    root
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_mid_round_refresh() {
+    for masked in [false, true] {
+        let mut t = trial(masked, true);
+        for (rule, next, change) in MID_ROUND {
+            let stale = t.round(rule, change, rule != next, Some(next));
+            assert_eq!(stale, 0);
+            println!("B39_REFRESH masked={masked} rule={rule:?} published={next:?} stale={stale} cumulative_A={} step={}",t.fees,t.w.state.step);
         }
     }
 }
