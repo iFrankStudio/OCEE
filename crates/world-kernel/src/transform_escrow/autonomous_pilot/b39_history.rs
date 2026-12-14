@@ -758,6 +758,8 @@ fn learn_quality(options: &[OptionPay], blind: f64, update: f64) {
     }
     let mut first = None;
     let mut previous = 0.;
+    let mut first_optional = None;
+    let ceiling = oracle_without_updates(options, blind, rates);
     for horizon in 1usize..=64 {
         let mut next = vec![(0., 0.); horizon + 1];
         for row in beliefs[..horizon].iter().rev() {
@@ -769,6 +771,17 @@ fn learn_quality(options: &[OptionPay], blind: f64, update: f64) {
             }
         }
         let (net, reads) = next[0];
+        let (opt, buys, updates) = optional(&beliefs[..horizon], update);
+        assert!(opt + 1e-8 >= net && opt <= ceiling * horizon as f64 + 1e-8);
+        if update == 0. {
+            assert!((opt - net).abs() < 1e-8);
+        }
+        if opt > 0. {
+            first_optional.get_or_insert(horizon);
+        }
+        if horizon.is_power_of_two() || first_optional == Some(horizon) {
+            println!("OPT19 update={update} horizon={horizon} opt={opt:.5} buys={buys:.5} updates={updates:.5}");
+        }
         let upper = oracle * horizon as f64;
         assert!(net >= previous - 1e-8 && net <= upper + 1e-8 && reads <= horizon as f64 + 1e-8);
         if horizon == 1 {
@@ -782,6 +795,7 @@ fn learn_quality(options: &[OptionPay], blind: f64, update: f64) {
             println!("TRIAL19 update={update} horizon={horizon} immediate={immediate:.5} net={net:.5} reads={reads:.5} oracle={upper:.5}");
         }
     }
+    println!("OPTIONAL19 update={update} first={first_optional:?}");
     println!("FIRST19 update={update} trial={first:?}");
 }
 
@@ -855,4 +869,74 @@ fn history_feedback() {
         println!("FEEDBACK19 guess={guess} actual={actual} state={memory:?} base={base} paid={paid} extra={}",paid-base);
     }
     assert_eq!(memory, [2, 4]);
+}
+
+fn oracle_without_updates(options: &[OptionPay], blind: f64, rates: [f64; 2]) -> f64 {
+    rates
+        .into_iter()
+        .map(|p| {
+            let [a, b] = after_forecast(options, p);
+            ((a.0 + b.0) / 2. - blind - IMPORT).max(0.) / 2.
+        })
+        .sum()
+}
+
+// Outcomes are expected gain, forecast purchases and paid feedback updates.
+fn optional(beliefs: &[Vec<(f64, f64)>], fee: f64) -> (f64, f64, f64) {
+    let horizon = beliefs.len();
+    let mut next = vec![(0., 0., 0.); horizon + 1];
+    let mut policy = Vec::new();
+    for (n, row) in beliefs.iter().enumerate().rev() {
+        let remaining = (horizon - n) as f64;
+        let mut learn = vec![];
+        for (k, &(p, now)) in row.iter().enumerate() {
+            let (yes, no) = (next[k + 1], next[k]);
+            let gain = now + p * yes.0 + (1. - p) * no.0;
+            let frozen = (now + fee) * remaining;
+            let update = gain > frozen.max(0.);
+            learn.push(update);
+            next[k] = if update {
+                (
+                    gain,
+                    1. + p * yes.1 + (1. - p) * no.1,
+                    1. + p * yes.2 + (1. - p) * no.2,
+                )
+            } else if frozen > 0. {
+                (frozen, remaining, 0.)
+            } else {
+                (0., 0., 0.)
+            };
+        }
+        policy.push(learn);
+    }
+    let (net, buys, updates) = next[0];
+    assert!(updates <= buys + 1e-8 && buys <= horizon as f64 + 1e-8);
+    if horizon == 64 {
+        let mut mass = vec![1.];
+        let (mut value, mut orders, mut records) = (0., 0., 0.);
+        for (n, learn) in policy.iter().rev().enumerate() {
+            let mut future = vec![0.; mass.len() + 1];
+            for (k, &w) in mass.iter().enumerate() {
+                let (p, now) = beliefs[n][k];
+                if learn[k] {
+                    value += w * now;
+                    orders += w;
+                    records += w;
+                    future[k] += w * (1. - p);
+                    future[k + 1] += w * p;
+                } else if now + fee > 0. {
+                    let count = w * (horizon - n) as f64;
+                    orders += count;
+                    value += count * (now + fee);
+                }
+            }
+            mass = future;
+        }
+        assert!(
+            (value - net).abs() < 1e-8
+                && (orders - buys).abs() < 1e-8
+                && (records - updates).abs() < 1e-8
+        );
+    }
+    (net, buys, updates)
 }
