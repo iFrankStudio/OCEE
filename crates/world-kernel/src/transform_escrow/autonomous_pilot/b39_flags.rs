@@ -635,8 +635,8 @@ fn cohort_policy_route26() {
 
 // Latch a mismatch on the existing failed-read branch. The extra
 // register starts at zero and never resets until the program returns.
-fn observed26() -> Program {
-    let mut root = delay_screen(true);
+fn observed26(retry: bool) -> Program {
+    let mut root = delay_screen(retry);
     let flag = || Param {
         id: 18,
         ty: Type::U32,
@@ -717,7 +717,7 @@ fn cohort_policy_source26() {
         window.extend(vec![(first, last, None); old]);
         window.extend((1..len).map(|s| (first, last, Some(s as u8))));
         let (setup, run) = run_delayed(delay_screen(true), true, &window, action);
-        let (install, paid, out) = read_publications(observed26(), true, &window);
+        let (install, paid, out) = read_publications(observed26(true), true, &window);
         assert_eq!(out, [u8::from(old > 0), action]);
         let delta = (install - setup, paid - run);
         assert_eq!(*fee.get_or_insert(delta), delta);
@@ -727,4 +727,106 @@ fn cohort_policy_source26() {
     // 01101001 has five adjacent changes.
     let bill = run_delayed(loop_flags(&table, 0), false, &trace, 253);
     println!("SOURCE26 fee={fee:?} downstream={bill:?}");
+}
+
+fn report_cost26(retry: bool) -> (f64, f64) {
+    let mut result = None;
+    for stale in [false, true] {
+        let mut trace = vec![(1, 1, Some(0))];
+        if stale {
+            trace.push((1, 1, None));
+        }
+        let stopped = stale && !retry;
+        if !stopped {
+            trace.extend((1..4).map(|i| (1, 1, Some(i))));
+        }
+        let action = if stopped { KEEP } else { SWITCH_RULE };
+        let (setup, run) = run_delayed(delay_screen(retry), true, &trace, action);
+        let (install, paid, out) = read_publications(observed26(retry), true, &trace);
+        assert_eq!(out, [stale as u8, action]);
+        let price = ((install - setup) as f64, (paid - run) as f64);
+        assert_eq!(*result.get_or_insert(price), price);
+    }
+    result.unwrap()
+}
+
+// Fraction of opportunities that use stop-on-stale. Only the latest
+// gap is queried. The first three records cannot yet trigger a switch.
+fn stops26(study: &DelayStudy, entry: f64, drift: f64, prior: usize) -> [f64; 3] {
+    let mut stop = [0.; 3];
+    for (s, w) in streak_mass25(study, entry, drift, prior.min(8))
+        .into_iter()
+        .enumerate()
+    {
+        let p = w[0] + w[1];
+        if s >= 3 {
+            stop[1] += p;
+        }
+        if s >= 4 {
+            let gap = match s {
+                4 => 43,
+                5 => 45,
+                _ => 46,
+            };
+            stop[2] += p * (1. - (1. - entry).powi(gap));
+        }
+    }
+    assert!(stop[2] <= stop[1] && stop[1] <= 1.);
+    stop
+}
+
+fn lifetime26(n: usize, retry: f64, stop: f64) -> Budget25 {
+    let mut budget = budget26(n, 119. + 8. * retry);
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    for (j, d) in [0., 0.001, 0.01, 0.05].into_iter().enumerate() {
+        for s in 0..=8 {
+            let shares = stops26(&study, entry, d, s);
+            let count = if s == 8 {
+                n.saturating_sub(9)
+            } else {
+                usize::from(s + 1 < n)
+            };
+            for a in 1..3 {
+                budget.returns[j][a] -=
+                    count as f64 * ((1. - shares[a]) * retry + shares[a] * stop);
+            }
+        }
+    }
+    budget
+}
+
+#[test]
+fn cohort_policy_lifetime26() {
+    let (a, b) = report_cost26(true);
+    let (c, d) = report_cost26(false);
+    println!("REPORT26 retry={a}+{b} stop={c}+{d}");
+    for n in [512, 1024, 4096] {
+        let mut last = f64::INFINITY;
+        for (mode, r, s) in [
+            ("free", 0., 0.),
+            ("resident", b, d),
+            ("full", a + b, c + d),
+            ("optimistic", a + b, 0.),
+        ] {
+            let budget = lifetime26(n, r, s);
+            let upper = budget
+                .returns
+                .iter()
+                .map(|row| row.iter().copied().fold(0., f64::max) / 4.)
+                .sum::<f64>();
+            let plan = budget.plan([0.25; 4], 3);
+            assert!(plan.net <= upper + 1e-8);
+            if mode == "optimistic" {
+                assert!(plan.net + 1e-8 >= last);
+            } else {
+                assert!(plan.net <= last + 1e-8);
+            }
+            last = plan.net;
+            println!(
+                "LIFE26 n={n} mode={mode} upper={upper:.6} net={:.6} batches={:.5}",
+                plan.net, plan.batches
+            );
+        }
+    }
 }
