@@ -1250,15 +1250,23 @@ fn archive_program(n: usize, low: usize, high: usize, packed: bool) -> Program {
     let table: Vec<u8> = (0..=n)
         .map(|k| u8::from((low..=high).contains(&k)))
         .collect();
-    let mut p = compact_sampler(Some(&table));
+    archive_reader(n, packed, false, &table)
+}
+fn archive_reader(n: usize, packed: bool, resume: bool, table: &[u8]) -> Program {
+    let mut p = compact_sampler(Some(table));
     let plan = p.functions[0]
         .blocks
         .iter_mut()
         .find(|x| x.id == "plan")
         .unwrap();
     let ins = |id, op| Instruction { id, op };
-    let mut ops = vec![ins(10, literal(&table)), ins(11, Op::ConstU32(0))];
+    let mut ops = vec![ins(10, literal(table)), ins(11, Op::ConstU32(0))];
     let mut sum = 11;
+    if resume {
+        ops[1].op = Op::ConstU32(1);
+        ops.push(ins(17, Op::ByteAt(2, 11)));
+        sum = 17;
+    }
 
     let len = if packed {
         assert_eq!(n % 8, 0);
@@ -1270,7 +1278,10 @@ fn archive_program(n: usize, low: usize, high: usize, packed: bool) -> Program {
     };
     for i in 0..len as u32 {
         let k = 100 + 4 * i;
-        ops.extend([ins(k, Op::ConstU32(i + 1)), ins(k + 1, Op::ByteAt(2, k))]);
+        ops.extend([
+            ins(k, Op::ConstU32(i + 1 + u32::from(resume))),
+            ins(k + 1, Op::ByteAt(2, k)),
+        ]);
         let count = if packed {
             ops.push(ins(k + 2, Op::ByteAt(16, k + 1)));
             k + 2
@@ -1547,4 +1558,83 @@ fn sequence_adaptive() {
         }
     }
     println!("ADAPTIVE costs={:?}", costs.map(Option::unwrap));
+}
+
+#[test]
+fn sequence_split() {
+    let gate: Vec<u8> = (0..=32)
+        .map(|k| match k {
+            16 | 18 => 2,
+            17 => 1,
+            _ => 0,
+        })
+        .collect();
+    let final_gate: Vec<u8> = (0..=128)
+        .map(|k| u8::from((64..=68).contains(&k)))
+        .collect();
+    let programs = [
+        archive_reader(32, true, false, &gate),
+        archive_reader(96, true, true, &final_gate),
+    ];
+    let vm = programs.each_ref().map(|p| isolated(p.clone(), 8));
+    let mut costs = [None; 2];
+    let mut run = |part: usize, input: &[u8], fee: Option<u64>| {
+        let mut bytes = vec![0];
+        bytes.extend_from_slice(input);
+        let (Value::Bytes(out), _) =
+            ocee_organism_vm::run_isolated(&vm[part], bytes, 100000).unwrap()
+        else {
+            panic!("archive")
+        };
+        let expected = out[4..].to_vec();
+        if let Some(f) = fee {
+            let orders = orders(4);
+            let raw = paid_batch(Policy::Calibrate, 64, f, &orders, 120);
+            let (batch, received) = execute_batch(
+                Policy::Calibrate,
+                64,
+                f,
+                &orders,
+                120,
+                programs[part].clone(),
+                Some(input),
+            );
+            assert_eq!(received, expected);
+            assert_eq!(batch.path, raw.path);
+            assert_eq!(batch.costs, raw.costs);
+            let cost = batch.total() as i64 - raw.total() as i64;
+            assert_eq!(*costs[part].get_or_insert(cost), cost);
+            return received;
+        }
+        expected
+    };
+    for k in 0..=32 {
+        for j in 0..=96 {
+            let mut tape = [0u8; 16];
+            for b in (0..k).chain(32..32 + j) {
+                tape[b / 8] |= 1 << (b % 8);
+            }
+            let fee = [
+                (15, 96),
+                (16, 47),
+                (16, 48),
+                (17, 0),
+                (17, 96),
+                (18, 50),
+                (18, 51),
+                (19, 0),
+            ]
+            .iter()
+            .position(|&pair| pair == (k, j))
+            .map(|i| [8, 120][i % 2]);
+            let first = run(0, &tape[..4], fee);
+            assert_eq!(first, [k as u8, gate[k]]);
+            if first[1] == 2 {
+                let mut tail = vec![first[0]];
+                tail.extend_from_slice(&tape[4..]);
+                assert_eq!(run(1, &tail, fee), [(k + j) as u8, final_gate[k + j]]);
+            }
+        }
+    }
+    println!("SPLIT costs={:?}", costs.map(Option::unwrap));
 }
