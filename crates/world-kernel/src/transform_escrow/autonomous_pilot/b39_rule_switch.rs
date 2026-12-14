@@ -126,6 +126,15 @@ impl Trial {
         self.fees += t.gas_charged + t.vm_gas_charged;
     }
 
+    fn advance(&mut self) -> (Option<Action>, Vec<u8>) {
+        let t = self.w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, self.replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.a_credited, 0);
+        self.fees += t.gas_charged + t.vm_gas_charged;
+        (self.w.audit.last().unwrap().action.clone(), t.payload)
+    }
+
     fn check(&self, expected: Vec<u8>) {
         let host = &self.w.state.organisms[&ORGANISM_ID];
         assert!(host.vm_continuation.as_ref().is_some_and(|c| c.finished));
@@ -154,20 +163,16 @@ impl Trial {
         let mut reads = 0;
         let mut offsets = vec![];
         while self.w.state.step < start + 32 {
-            let t = self.w.tick_autonomous(ORGANISM_ID);
-            assert_eq!(t, self.replay.tick_autonomous(ORGANISM_ID));
-            assert_eq!(t.code, Code::Ok);
-            assert_eq!(t.a_credited, 0);
-            self.fees += t.gas_charged + t.vm_gas_charged;
-            match self.w.audit.last().unwrap().action.clone() {
+            let (action, payload) = self.advance();
+            match action {
                 Some(Action::Read { key, .. }) if key == B39_EXPANDED_RULE => {
                     if rules == 0 {
                         assert_eq!(reads, 0);
-                        assert_eq!(t.payload, rule.descriptor());
+                        assert_eq!(payload, rule.descriptor());
                     } else {
                         assert!(self.refresh);
                         assert_eq!((rules, reads, offsets.len()), (1, 2, 1));
-                        assert_eq!(t.payload, latest.descriptor());
+                        assert_eq!(payload, latest.descriptor());
                     }
                     rules += 1;
                 }
@@ -176,7 +181,7 @@ impl Trial {
                     assert_eq!(rules, 1);
                     assert_eq!(reads, offsets.len());
                     assert!(reads < 2);
-                    assert_eq!(&t.payload, if reads == 0 { &original } else { &update });
+                    assert_eq!(&payload, if reads == 0 { &original } else { &update });
                     reads += 1;
                 }
                 Some(Action::Exec {
@@ -197,7 +202,7 @@ impl Trial {
                     expected.extend(&data[..offset + 96]);
                     assert_eq!(input, expected);
                     assert_eq!(
-                        serde_json::from_slice::<Value>(&t.payload).unwrap(),
+                        serde_json::from_slice::<Value>(&payload).unwrap(),
                         Value::Bytes(active.outputs(data, offset, 12))
                     );
                     offsets.push(offset);
@@ -410,6 +415,115 @@ fn s29_b39_depth_handoff_native_mid_round_refresh() {
             let stale = t.round(rule, change, rule != next, Some(next));
             assert_eq!(stale, 0);
             println!("B39_REFRESH masked={masked} rule={rule:?} published={next:?} stale={stale} cumulative_A={} step={}",t.fees,t.w.state.step);
+        }
+    }
+}
+
+impl Trial {
+    fn reject_update(&mut self, invalid: Vec<u8>) {
+        let original = original_input();
+        let first = Rule::First;
+        let start = self.w.state.step;
+        self.write(B39_EXPANDED_RULE, first.descriptor());
+        self.write(B39_RUNTIME_PRODUCTION_INPUT, original.clone());
+        self.write("/self/active", self.root.as_bytes().to_vec());
+        let mut events = Vec::new();
+        while self.w.state.step < start + 32 {
+            let (action, payload) = self.advance();
+            match action {
+                Some(Action::Read { key, .. }) if key == B39_EXPANDED_RULE => {
+                    assert_eq!(
+                        payload,
+                        if events.is_empty() {
+                            first.descriptor()
+                        } else {
+                            invalid.clone()
+                        }
+                    );
+                    events.push("rule");
+                }
+                Some(Action::Read { key, .. }) => {
+                    assert_eq!(key, B39_RUNTIME_PRODUCTION_INPUT);
+                    assert_eq!(payload, original);
+                    events.push("data");
+                }
+                Some(Action::Exec {
+                    program_hash,
+                    input,
+                    ..
+                }) => {
+                    assert_eq!(events, ["rule", "data"]);
+                    assert_eq!(program_hash, self.tool);
+                    let mut expected = first.descriptor();
+                    expected.push(0);
+                    expected.extend(&original[..96]);
+                    assert_eq!(input, expected);
+                    assert_eq!(
+                        serde_json::from_slice::<Value>(&payload).unwrap(),
+                        Value::Bytes(first.outputs(&original, 0, 12))
+                    );
+                    events.push("exec");
+                    self.write(B39_EXPANDED_RULE, invalid.clone());
+                }
+                None => {}
+                _ => panic!("unexpected invalid update action"),
+            }
+            if self.w.state.organisms[&ORGANISM_ID]
+                .vm_continuation
+                .as_ref()
+                .is_some_and(|c| c.finished)
+            {
+                break;
+            }
+        }
+        assert_eq!(events, ["rule", "data", "exec", "data", "rule"]);
+        self.check(vec![]);
+
+        // A second activation must not fall back to the previously valid descriptor.
+        let start = self.w.state.step;
+        self.write("/self/active", self.root.as_bytes().to_vec());
+        let mut reads = 0;
+        while self.w.state.step < start + 32 {
+            let (action, payload) = self.advance();
+            match action {
+                Some(Action::Read { key, .. }) => {
+                    assert_eq!(key, B39_EXPANDED_RULE);
+                    assert_eq!(payload, invalid);
+                    reads += 1;
+                }
+                None => {}
+                _ => panic!("invalid rule at entry must block execution"),
+            }
+            if self.w.state.organisms[&ORGANISM_ID]
+                .vm_continuation
+                .as_ref()
+                .is_some_and(|c| c.finished)
+            {
+                break;
+            }
+        }
+        assert_eq!(reads, 1);
+        self.check(vec![]);
+    }
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_reject_and_restore_rules() {
+    let mut short = Rule::First.descriptor();
+    short.pop();
+    let mut illegal = Rule::First.descriptor();
+    illegal[9] = 4;
+    for masked in [false, true] {
+        let mut t = trial(masked, true);
+        for invalid in [short.clone(), illegal.clone()] {
+            let len = invalid.len();
+            t.reject_update(invalid);
+            let stale = t.round(Rule::First, Change::InteriorBit, !masked, Some(Rule::First));
+            assert_eq!(stale, 0);
+            println!(
+                "B39_RESTORE masked={masked} invalid_len={len} cumulative_A={} step={}",
+                t.fees, t.w.state.step
+            );
         }
     }
 }
