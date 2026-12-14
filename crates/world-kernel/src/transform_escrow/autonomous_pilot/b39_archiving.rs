@@ -460,6 +460,7 @@ impl Stage {
 
 #[derive(Clone, Copy, Default)]
 struct Return {
+    expired: f64,
     net: f64,
     buy: f64,
     wrong: f64,
@@ -469,6 +470,7 @@ struct Return {
 impl Return {
     fn add(&mut self, w: f64, x: Self) {
         self.net += w * x.net;
+        self.expired += w * x.expired;
         self.buy += w * x.buy;
         self.wrong += w * x.wrong;
         self.rounds += w * x.rounds;
@@ -495,7 +497,15 @@ pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
             let scale = groups as f64;
             let fees = prices.map(|x| x / scale);
             let trace = matches!(groups, 1 | 2 | 4 | 8);
-            let net = scale * solve(stages, base, name, fees, trace);
+            let (fresh, expired) = solve_pair(stages, base, name, fees, trace);
+            let net = scale * fresh;
+            if first.is_none() && net > 0. {
+                assert!(expired <= -fees[0] + 1e-7);
+                let threshold = fresh / (fresh - expired);
+                let outcomes = [0., 0.05, 0.1, 0.25, 0.5, 1.]
+                    .map(|z| scale * ((1. - z) * fresh + z * expired));
+                println!("STALE18 name={name} groups={groups} threshold={threshold:.7} outcomes={outcomes:.5?}");
+            }
             let single = scale * 245.659156 - prices[0];
             assert!(net + 1e-5 >= single && net.max(0.) + 1e-8 >= last);
             if net > 0. {
@@ -534,6 +544,15 @@ pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
 }
 const LOCKED: [&[usize]; 3] = [&[15, 16, 18, 19], &[31, 32, 35], &[]];
 fn solve(stages: &[Stage], base: [f64; 2], mode: &str, fees: [f64; 4], trace: bool) -> f64 {
+    solve_pair(stages, base, mode, fees, trace).0
+}
+fn solve_pair(
+    stages: &[Stage],
+    base: [f64; 2],
+    mode: &str,
+    fees: [f64; 4],
+    trace: bool,
+) -> (f64, f64) {
     let draw = &stages[0].likelihood;
     let mut future: Vec<Vec<Return>> = vec![];
     for (idx, stage) in stages.iter().enumerate().rev() {
@@ -548,9 +567,11 @@ fn solve(stages: &[Stage], base: [f64; 2], mode: &str, fees: [f64; 4], trace: bo
                 let p = i as f64 / 100.;
                 let mut end = Return {
                     net: mix(rule[action as usize], p) - mix(base, p) - fees[idx],
+                    expired: mix(rule[action as usize], 0.5) - mix(base, 0.5) - fees[idx],
                     rounds: 1.,
                     ..Return::default()
                 };
+                assert!(end.expired <= -fees[idx] + 1e-7);
                 if action == 1 {
                     end.buy = 1.;
                     if advantage(rule, p) < 0. {
@@ -561,6 +582,7 @@ fn solve(stages: &[Stage], base: [f64; 2], mode: &str, fees: [f64; 4], trace: bo
                 if !future.is_empty() {
                     let mut next = Return {
                         net: -fees[idx],
+                        expired: -fees[idx],
                         rounds: 1.,
                         ..Return::default()
                     };
@@ -610,7 +632,7 @@ fn solve(stages: &[Stage], base: [f64; 2], mode: &str, fees: [f64; 4], trace: bo
             ends.map(|s| s.wrong / s.buy)
         );
     }
-    net
+    (net, (ends[0].expired + ends[1].expired) / 2.)
 }
 fn stage_gate(stage: usize, extend: &[usize]) -> Vec<u8> {
     let range = [17..=17, 33..=34, 48..=51][stage].clone();
