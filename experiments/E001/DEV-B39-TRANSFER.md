@@ -218,3 +218,53 @@ foreach($k in 1,2){
 ## 13m 按实付价格闭环部署
 
 以每对 244 A 规划，要求与按 234 A 得到的转移表完全相同，且实际费用逐对一致。对 CCCH、CHCH 分别重复至个体停止，预计分别 4、8 对。停止码选择后续恢复配对程序，训练市场固定为 CH、CH，部署在 CCCCCC 和 CHCHCH，各自共享本臂的取样和训练前缀。原生 48 批取样加 8 批训练加 24 批部署，核对同一可见前缀后的实际买入决定。1000 次任务收益只作模型期望，不把单条轨迹外推为盈利。
+
+## 13n 还原全体部署机会
+
+三市各自首批 C，其余 7 位遍历 128 条。两次训练始终按 13a，第三市场开头共用入口、随后采用配对或不配对，与 13m 的程序安装时点一致。隔离 VM 分别加权共享和重抽，核对 13f 条件概率与局部净差，汇总全体任务净差。对 13m 的停止策略正向传播两种市场下的到达概率、配对概率与平均采样费。若收益反转需调整校准目标。
+
+```powershell
+function Get-StopResult([double]$shared,[double]$reset,[double]$fee){
+    $v=@{};$buy=@{}
+    for($n=16;$n -ge 0;$n--){
+        foreach($j in 0..$n){
+            $i=20*$n+$j
+            $p=1/(1+[math]::Pow(2,$j)*[math]::Pow((2/3),$n))
+            $stop=(1-$p)*$shared+$p*$reset
+            $v[$i]=[math]::Max(0.0,$stop)
+            $buy[$i]=[int]($stop -gt 0)
+            if($n -lt 16){
+                $m=(1-$p)*2/3+$p/2
+                $take=$m*$v[($i+21)]+(1-$m)*$v[($i+20)]-$fee
+                if($take -gt $v[$i]){$v[$i]=$take;$buy[$i]=2}
+            }
+        }
+    }
+    foreach($same in (2/3),0.5){
+        $reach=@{0=1.0}
+        $pairs=$paired=$mass=$nodes=0.0
+        foreach($n in 0..16){
+            foreach($j in 0..$n){
+                $i=20*$n+$j
+                $w=$reach[$i]
+                if(!$w){continue}
+                if($buy[$i] -eq 2){
+                    $pairs+=$w
+                    $nodes++
+                    $reach[($i+21)]+=$w*$same
+                    $reach[($i+20)]+=$w*(1-$same)
+                }else{
+                    $mass+=$w
+                    $paired+=$w*$buy[$i]
+                }
+            }
+        }
+        if([math]::Abs($mass-1) -gt 1e-9){throw 'Mass mismatch'}
+        Write-Host $same $nodes $pairs $paired $v[0]
+    }
+}
+Get-StopResult (-194300/3) (327500/3) 244
+Get-StopResult (-70388.09523809526) 96113.88888888891 244
+```
+
+输出为一致概率、可达节点数、平均购买对数、终止配对概率、按原目标的最优值。用原策略评估全路径时，两类市场各自配对率乘以全体净差再减 244×期望对数；取平均后扣除无样本最优固定方案。

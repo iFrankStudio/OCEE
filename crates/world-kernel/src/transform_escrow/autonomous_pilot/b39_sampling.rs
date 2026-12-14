@@ -292,3 +292,49 @@ fn sampling_deploy() {
     assert_eq!(plan(244., true).edges, plan(234., true).edges);
     assert_eq!(check_compact(244., 16, ["CCCH", "CHCH"]), 244);
 }
+
+// No conditioning on the deployment prefix: measure every effect of installing
+// a continuation policy before the third market starts.
+#[test]
+fn sampling_scope() {
+    let ps = probes();
+    let audit = [8, 120].map(|fee| isolated(renewal_probe(true, Pairing::Always), fee));
+    let mut totals = [[0.0; 6]; 2];
+    for mask in 0..128 {
+        let bit = |i: i32| if mask & (1 << i) == 0 { 'C' } else { 'H' };
+        let a = format!("C{}", bit(0));
+        let b = format!("C{}", bit(1));
+        let t = format!("C{}{}{}{}{}", bit(2), bit(3), bit(4), bit(5), bit(6));
+        let first = market(&a, [0; 4], false, &ps);
+        let second = market(&b, prior(&first), false, &ps);
+        let train = first.net + second.net;
+        let c = prior(&second);
+        let plain = market(&t, c, false, &ps);
+        let paired = monitored(&t, c, false, &ps, Some((Pairing::Always, &audit)));
+        let event = first.path == "CH" && second.path == "C-" && plain.path.starts_with("C-C");
+        let d = (paired.net - plain.net) as f64;
+        let k = flips(&a) + flips(&b);
+        let h = flips(&t);
+        let raw = 4490 - 1649 * format!("{a}{b}{t}").matches('H').count() as i64;
+        for (j, w) in [weight(k + h, 7), weight(k, 2) * weight(h, 5)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = &mut totals[j];
+            row[0] += w;
+            row[1] += w * d;
+            if event {
+                row[2] += w * d;
+                row[3] += w;
+            }
+            row[4] += w * (train + plain.net) as f64;
+            row[5] += w * raw as f64;
+        }
+    }
+    for (j, row) in totals.iter().enumerate() {
+        assert!((row[0] - 1.0).abs() < 1e-9);
+        assert!((row[3] - 1.0 / 3.0).abs() < 1e-9);
+        assert!((row[2] / row[3] - [-194.3, 327.5][j]).abs() < 1e-8);
+        println!("SCOPE model={j} summary={row:?}");
+    }
+}
