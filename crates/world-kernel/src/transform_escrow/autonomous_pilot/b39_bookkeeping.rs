@@ -1611,6 +1611,7 @@ fn sampling_plan(
     g: usize,
     cap: usize,
     fee: f64,
+    carry: f64,
     arrivals: &[[(f64, f64); 129]; 2],
 ) -> (f64, Vec<u8>) {
     let (pay, _, p) = cohort_inputs();
@@ -1627,7 +1628,14 @@ fn sampling_plan(
                 let likelihood = p[j].powi(k as i32) * (1. - p[j]).powi((d - k) as i32) / 2.;
                 let remaining = if d == 0 { g as f64 } else { arrivals[j][d].0 };
                 abandon -= likelihood * pay[j] * remaining;
-                price += likelihood * fee * arrivals[j][d + 1].1;
+                let (later, reached) = arrivals[j][d + 1];
+                let idle = if d == 0 {
+                    0.
+                } else {
+                    remaining - later - reached
+                };
+                assert!(idle >= -1e-8);
+                price += likelihood * (fee * reached + carry * idle);
             }
             let buy = values[k] + values[k + 1] - price;
             if d < cap && buy > abandon.max(0.) {
@@ -1728,26 +1736,37 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64)
 #[test]
 fn cohort_policy_adaptive() {
     let (_, sw, _) = cohort_inputs();
-    for g in [128, 256, 325, 512, 1024] {
-        let arrivals = sw.map(|p| opportunities(p, g)[g]);
-        let ideal = sampling_plan(g, 48, 16., &arrivals).0;
-        let mut best = (0., 0, 0, vec![]);
-        for (size, price) in [11, 15, 19, 23].into_iter().zip(TARIFFS) {
-            for cap in 1..=48 {
-                let (net, table) = sampling_plan(g, cap, (price - 44) as f64, &arrivals);
-                if !table.is_empty() && table.len() <= 2 * size && net > best.0 {
-                    best = (net, cap, price - 44, table);
+    for carry in [0., 13.] {
+        for g in [128, 256, 325, 512, 1024, 2048] {
+            let arrivals = sw.map(|p| opportunities(p, g)[g]);
+            let ideal =
+                sampling_plan(g, 48, if carry == 0. { 16. } else { 25. }, carry, &arrivals).0;
+            let mut best = (0., 0, 0, vec![]);
+            for (size, price) in [(7, 69)]
+                .into_iter()
+                .chain([11, 15, 19, 23].into_iter().zip(TARIFFS))
+            {
+                if carry == 0. && size == 7 {
+                    continue;
+                }
+                for cap in 1..=48 {
+                    let (net, table) = sampling_plan(g, cap, (price - 44) as f64, carry, &arrivals);
+                    if !table.is_empty() && table.len() <= 2 * size && net > best.0 {
+                        best = (net, cap, price - 44, table);
+                    }
                 }
             }
-        }
-        let (net, cap, fee, table) = best;
-        assert!(net <= ideal + 1e-7);
-        if net > 0. {
-            let (actual, records, _) = replay_groups(&table, g, fee as f64, 0.);
-            assert!((actual - net).abs() < 1e-6);
-            println!("AUTO22 g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} table={table:?}");
-        } else {
-            println!("AUTO22 g={g} ideal={ideal:.4} net=0");
+            let (net, cap, fee, table) = best;
+            assert!(net <= ideal + 1e-7);
+            if net > 0. {
+                let (actual, records, idle) = replay_groups(&table, g, fee as f64, 0.);
+                let (drift, _, drift_idle) = replay_groups(&table, g, fee as f64, 0.0005);
+                let adjusted = drift - carry * drift_idle;
+                assert!((actual - carry * idle - net).abs() < 1e-6);
+                println!("AUTO22 carry={carry} g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} idle={idle:.5} drift={adjusted:.4} table={table:?}");
+            } else {
+                println!("AUTO22 carry={carry} g={g} ideal={ideal:.4} net=0");
+            }
         }
     }
 }
