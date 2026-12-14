@@ -275,3 +275,84 @@ fn archive_group() {
         println!("GROUP n={n} base={base} paid={paid} delta={}", paid - base);
     }
 }
+
+fn first_gate(extend: bool) -> Vec<u8> {
+    (0..=32)
+        .map(|k| {
+            if extend && REPRICED.contains(&k) {
+                2
+            } else {
+                u8::from(k == 17)
+            }
+        })
+        .collect()
+}
+
+fn decision(t: &Tagged, gate: &[u8]) -> Program {
+    let mut p = group_program(t, 32, true);
+    let finish = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "finish")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    finish.instructions.extend([
+        ins(17, literal(gate)),
+        ins(18, Op::ByteAt(17, 14)),
+        ins(19, Op::PackByte(18)),
+        ins(20, Op::Concat(16, 19)),
+    ]);
+    finish.terminator = Terminator::Return { value: 20 };
+    p.validate().unwrap();
+    p
+}
+
+fn sample(t: &Tagged, k: usize) -> Vec<u8> {
+    (0..32)
+        .flat_map(|i| t.examples[usize::from(i < k)].clone())
+        .collect()
+}
+
+fn states(t: &Tagged, tape: &[u8]) -> Vec<u8> {
+    tape.chunks_exact(8).map(|x| walk(&t.table, x)).collect()
+}
+
+#[test]
+fn archive_decide() {
+    let t = tagged();
+    let root = decision(&t, &first_gate(true));
+    let vm = isolated(root.clone(), 8);
+    let raws = [8, 120].map(|f| paid_batch(Policy::Calibrate, 64, f, &orders(4), 120));
+    for k in 0..=32 {
+        let mut tape = sample(&t, k);
+        let action = match k {
+            16 | 18 | 19 => 2,
+            17 => 1,
+            _ => 0,
+        };
+        for reverse in [false, true] {
+            let mut expected = states(&t, &tape);
+            expected.extend([k as u8, action]);
+            assert_eq!(isolated_bytes(&vm, &tape), expected);
+            if !reverse && (15..=20).contains(&k) {
+                let fee = [8, 120][k % 2];
+                let run = |p| native(&raws[k % 2], p, fee, &tape);
+                let (old, base) = run(group_program(&t, 32, false));
+                let (out, cost) = run(root.clone());
+                assert_eq!(old, expected[..32]);
+                assert_eq!(out, expected);
+                if k == 16 {
+                    let (short, price) = run(decision(&t, &first_gate(false)));
+                    assert_eq!(price, cost);
+                    assert_eq!(short[..33], out[..33]);
+                    assert_eq!(short[33], 0);
+                }
+                println!(
+                    "DECIDE k={k} action={action} base={base} paid={cost} delta={}",
+                    cost - base
+                );
+            }
+            tape = tape.chunks_exact(8).rev().flatten().copied().collect();
+        }
+    }
+}
