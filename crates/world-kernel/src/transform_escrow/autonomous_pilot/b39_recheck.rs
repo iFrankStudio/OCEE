@@ -39,6 +39,7 @@ pub(super) fn legacy(
                 .collect()
         })
         .collect();
+    experiment(options, blind, fee, expected);
     for h in SWITCH {
         let mut active = vec![[0.5, 0.5]];
         let (mut net, mut checks, mut frozen) = (0., 0., 0.);
@@ -69,5 +70,156 @@ pub(super) fn legacy(
             assert!((net - expected).abs() < 1e-7);
         }
         println!("OLD20 fee={fee} h={h} net={net:.5} checks={checks:.4} frozen={frozen:.5}");
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action20 {
+    Wait,
+    Buy,
+    Verify,
+}
+
+struct Model {
+    reward: Vec<[f64; 2]>,
+}
+impl Model {
+    fn new(options: &[OptionPay], blind: f64, size: usize) -> Self {
+        let reward = (0..=size)
+            .map(|i| realized(options, blind, accuracy(i as f64 / size as f64)))
+            .collect();
+        Self { reward }
+    }
+    fn size(&self) -> usize {
+        self.reward.len() - 1
+    }
+}
+
+fn accuracy(q: f64) -> f64 {
+    RATES[0] * (1. - q) + RATES[1] * q
+}
+fn predict(q: f64, h: f64) -> f64 {
+    h + (1. - 2. * h) * q
+}
+fn steps(q: f64, h: f64) -> [f64; 3] {
+    let p = accuracy(q);
+    [q, q * (1. - RATES[1]) / (1. - p), q * RATES[1] / p].map(|v| predict(v, h).clamp(0., 1.))
+}
+fn interpolate(values: &[f64], q: f64) -> f64 {
+    let x = q * (values.len() - 1) as f64;
+    let l = x.floor() as usize;
+    values[l] + (x - l as f64) * (values[x.ceil() as usize] - values[l])
+}
+
+struct Policy20 {
+    actions: Vec<Vec<Action20>>,
+    upper: f64,
+    h: f64,
+    fee: f64,
+}
+
+fn solve20(model: &Model, h: f64, fee: f64, rounds: usize) -> Policy20 {
+    use Action20::*;
+    let size = model.size();
+    let mut value = vec![0.; size + 1];
+    let mut actions = vec![];
+    for _ in 0..rounds {
+        let mut next = vec![];
+        let mut row = vec![];
+        for (i, &[lo, hi]) in model.reward.iter().enumerate() {
+            let q = i as f64 / size as f64;
+            let p = accuracy(q);
+            let net = (1. - q) * lo + q * hi;
+            let [idle, wrong, right] = steps(q, h).map(|x| interpolate(&value, x));
+            let paid = net - fee + (1. - p) * wrong + p * right;
+            let passive = net.max(0.) + idle;
+            row.push(if paid > passive {
+                Verify
+            } else if net > 0. {
+                Buy
+            } else {
+                Wait
+            });
+            next.push(paid.max(passive));
+        }
+        actions.push(row);
+        value = next;
+    }
+    Policy20 {
+        actions,
+        upper: value[size / 2],
+        h,
+        fee,
+    }
+}
+
+#[derive(Default, Debug)]
+struct Score {
+    net: f64,
+    buys: f64,
+    checks: f64,
+    restart: f64,
+}
+
+fn replay(model: &Model, policy: &Policy20, actual: f64) -> Score {
+    use Action20::*;
+    let size = model.size();
+    // Phase 0: never verified, 1: just verified, 2: paused after verifying.
+    let mut mass = vec![[[0.; 2]; 3]; size + 1];
+    mass[size / 2][0] = [0.5, 0.5];
+    let mut score = Score::default();
+    for row in policy.actions.iter().rev() {
+        let mut future = vec![[[0.; 2]; 3]; size + 1];
+        let mut total = 0.;
+        for (i, states) in mass.iter().enumerate() {
+            let action = row[i];
+            let to =
+                steps(i as f64 / size as f64, policy.h).map(|v| (v * size as f64).round() as usize);
+            for (phase, pair) in states.iter().enumerate() {
+                for (j, &w) in pair.iter().enumerate() {
+                    if w == 0. {
+                        continue;
+                    }
+                    total += w;
+                    if action != Wait {
+                        score.net += w * model.reward[i][j];
+                        score.buys += w;
+                    }
+                    let mut send = |index: usize, mode: usize, prob: f64| {
+                        future[index][mode][j] += w * prob * (1. - actual);
+                        future[index][mode][1 - j] += w * prob * actual;
+                    };
+                    if action == Verify {
+                        score.net -= w * policy.fee;
+                        score.checks += w;
+                        if phase == 2 {
+                            score.restart += w;
+                        }
+                        send(to[1], 1, 1. - RATES[j]);
+                        send(to[2], 1, RATES[j]);
+                    } else {
+                        send(to[0], if phase == 0 { 0 } else { 2 }, 1.);
+                    }
+                }
+            }
+        }
+        assert!((total - 1.).abs() < 1e-8);
+        mass = future;
+    }
+    score
+}
+
+fn experiment(options: &[OptionPay], blind: f64, fee: f64, expected: f64) {
+    for size in [256, 2048] {
+        let model = Model::new(options, blind, size);
+        for h in SWITCH {
+            let policy = solve20(&model, h, fee, 64);
+            let score = replay(&model, &policy, h);
+            assert!(score.net <= policy.upper + 1e-7);
+            if h == 0. {
+                assert!(expected <= policy.upper + 1e-7 && score.net <= expected + 1e-7);
+            }
+            println!("LIVE20 size={size} fee={fee} h={h} upper={:.5} net={:.5} buy={:.4} checks={:.4} restart={:.4}",policy.upper,score.net,score.buys,score.checks,score.restart);
+        }
     }
 }
