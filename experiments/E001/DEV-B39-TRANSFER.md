@@ -345,3 +345,37 @@ $summary=foreach($line in Get-Content $log){
 if($summary.Count -ne 370 -or ($summary | Measure-Object n -Sum).Sum -ne 8880){throw 'Missing batches'}
 $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-13-all.csv -NoTypeInformation -Encoding utf8
 ```
+
+## 13w 历史失效的临界概率
+
+固定 13v 的策略和 238 A 实价。在校准与一万次部署之间以 ε 概率一次性切换到相反的潜在市场类型，部署后不再改变。把 13n 前向递推用于两种初始类型，核对取样对数和监测率。用实际费用重估零切换增益和首次变负的位置。比较预知 ε 时按 244 A 报价重新决策的结果，仅作敏感性估计。
+
+使用 13n 的 Get-StopResult 原函数，ps、pr 和对数系数取自第一条调用的输出。
+
+```powershell
+$a=117500
+$b=-77120000/90
+Get-StopResult $a $b 244
+$ps=0.15538391414296104
+$pr=0.0098419189453125
+$cost=238*(9.257999511739817+5.564361572265625)/2
+$gain=($ps*$a+$pr*$b)/2-$cost
+$slope=($ps-$pr)*($a-$b)/2
+Write-Host $cost $gain ($gain/$slope)
+foreach($e in 0.02,0.04,0.05,0.1){
+    Write-Host $e ($gain-$slope*$e)
+    Get-StopResult ($a*(1-$e)+$b*$e) ($b*(1-$e)+$a*$e) 244
+}
+```
+
+两种类型各占一半。以 238 A 实付计算的旧策略净增益和按 244 A 预算重新优化的保守估算如下，单位 A。两列费用不同，不能将两列差额归因于优化本身。
+
+|切换概率|旧策略|知风险后按报价规划|
+|---:|---:|---:|
+|0|3148.23|3103.76|
+|0.02|1730.08|1707.37|
+|0.04|311.94|520.27|
+|0.05|−397.13|71.43|
+|0.10|−3942.50|0|
+
+以上均为相对于不取样不监测的增量。不同于 13u 的后验重抽阈值，此处 ε 指取样结束后潜在类型发生切换的概率。
