@@ -3075,3 +3075,6 @@ fn cohort_policy_controller25() {
         }
     }
 }
+
+#[path = "b39_flags.rs"]
+mod flags;
