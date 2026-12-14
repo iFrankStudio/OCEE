@@ -1167,6 +1167,20 @@ fn retention_receipt_settlement() {
     }
 }
 
+fn pair_error(pairs: usize) -> [f64; 2] {
+    let shared = count_law(pairs, 2. / 3.);
+    let reset = count_law(pairs, 0.5);
+    let mut error = [0.; 2];
+    for (&s, &r) in shared.iter().zip(&reset) {
+        if s >= r {
+            error[1] += r;
+        } else {
+            error[0] += s;
+        }
+    }
+
+    error
+}
 #[test]
 fn retention_receipt_pairs() {
     let v = alternatives();
@@ -1186,16 +1200,7 @@ fn retention_receipt_pairs() {
         println!("PARITY high={high} cost={cost} ceiling={}", -b / 2.);
     }
     for pairs in [1, 16, 64, 128, 256] {
-        let shared = count_law(pairs, 2. / 3.);
-        let reset = count_law(pairs, 0.5);
-        let mut error = [0.; 2];
-        for (&s, &r) in shared.iter().zip(&reset) {
-            if s >= r {
-                error[1] += r;
-            } else {
-                error[0] += s;
-            }
-        }
+        let error = pair_error(pairs);
         if pairs == 1 {
             assert!((error[0] - 1. / 3.).abs() < 1e-10 && (error[1] - 0.5).abs() < 1e-10);
         }
@@ -1207,5 +1212,49 @@ fn retention_receipt_pairs() {
             "PAIR_VALUE pairs={pairs} error={error:?} q={q} gain={gain:.6} after={:.6}",
             gain - 3.
         );
+    }
+}
+
+#[test]
+fn retention_receipt_optional() {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    assert!(a + b > 0.);
+    for pairs in [0, 64, 128, 256] {
+        let n = if pairs == 0 { 65536 } else { 16384 };
+        let noise = (pairs > 0).then(|| pair_error(pairs));
+        let (q, delta) = best_counter(&receipt_channels(0, noise));
+        let free = transfer_gain(n, q, delta, a, b);
+        let lo = count_law(n, q - delta);
+        let hi = count_law(n, q + delta);
+        let iid = count_law(n, q);
+        let mut last = 1.;
+        for fee in [0., 3., 47.] {
+            let mut sent = 0.;
+            let mut net = 0.;
+            for k in 0..=n {
+                let stable = 0.25 * (lo[k] + hi[k]);
+                let redraw = 0.5 * iid[k];
+                let mass = stable + redraw;
+                let saving = -a * stable - b * redraw - fee * mass;
+                if saving > 0. {
+                    sent += mass;
+                    net += saving;
+                }
+            }
+            assert!(sent <= last + 1e-9 && net + 1e-9 >= free - fee && net <= free + 1e-9);
+            if fee == 0. {
+                assert!((free - net).abs() < 1e-9);
+            }
+            if fee > -b {
+                assert_eq!(sent, 0.);
+            }
+            last = sent;
+            println!(
+                "OPTIONAL pairs={pairs} fee={fee} sent={sent:.6} net={net:.6} always={:.6}",
+                free - fee
+            );
+        }
     }
 }
