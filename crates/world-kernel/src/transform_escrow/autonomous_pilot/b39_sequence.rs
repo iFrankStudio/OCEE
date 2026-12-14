@@ -977,6 +977,7 @@ fn support_counts(signal: [f64; 2], n: usize) -> Vec<Vec<f64>> {
 fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
     assert!(signal[0] > signal[1]);
     println!("SUPPORT signal={signal:?}");
+    let mut baseline = 0.;
     for n in [0, 8, 32, 128, 512] {
         let counts = support_counts(signal, n);
         let mut stats = [Risk::default(); 6];
@@ -1048,7 +1049,24 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             }
         }
         assert!((total - 1.).abs() < 1e-9);
-        pooled_gate(&counts, candidates, stats[4]);
+        if n == 0 {
+            baseline = stats[2].regret;
+        }
+        let gate = pooled_gate(&counts, candidates.clone(), stats[4]);
+        let accepted: f64 = candidates
+            .iter()
+            .filter(|c| gate.is_some_and(|(l, h)| l <= c.k && c.k <= h))
+            .map(|c| c.probability * c.gain)
+            .sum();
+        let value = baseline - stats[2].regret - stats[2].extra + accepted;
+        println!("ARCHIVE n={n} gain={value:.6}");
+        if n == 32 {
+            assert_eq!(gate, Some((17, 17)));
+        }
+        if n == 128 {
+            assert_eq!(gate, Some((64, 68)));
+        }
+
         for (s, limit) in stats[4..].iter().zip([0.1, 0.05]) {
             assert!(s.harmful <= s.buy * limit + 1e-9);
         }
@@ -1081,7 +1099,11 @@ struct Candidate {
     policy: PolicyPair,
 }
 
-fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
+fn pooled_gate(
+    counts: &[Vec<f64>],
+    mut choices: Vec<Candidate>,
+    strict: Risk,
+) -> Option<(usize, usize)> {
     choices.sort_by(|a, b| {
         let efficiency = |x: &Candidate| {
             if x.harm <= 0.1 {
@@ -1120,7 +1142,7 @@ fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
         result[0][0].extra + 1e-8 >= strict.extra
             && result[1][0].extra + 1e-8 >= result[0][0].extra
     );
-    interval_gate(counts, &choices, result[1][0].extra);
+    let gate = interval_gate(counts, &choices, result[1][0].extra);
     for (j, tests) in result.into_iter().enumerate() {
         assert!(tests[0].harmful <= 0.1 * tests[0].buy + 1e-9);
         let metrics = tests.map(|x| {
@@ -1140,6 +1162,7 @@ fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
             strict.extra
         );
     }
+    gate
 }
 
 fn interval_gate(
@@ -1216,4 +1239,82 @@ fn interval_gate(
         counts[0].len() - 1
     );
     interval
+}
+
+fn archive_program(n: usize, low: usize, high: usize) -> Program {
+    let table: Vec<u8> = (0..=n)
+        .map(|k| u8::from((low..=high).contains(&k)))
+        .collect();
+    let mut p = compact_sampler(Some(&table));
+    let plan = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let mut ops = vec![ins(10, literal(&table)), ins(11, Op::ConstU32(0))];
+    let mut sum = 11;
+    for i in 0..n as u32 {
+        let k = 100 + 3 * i;
+        ops.extend([
+            ins(k, Op::ConstU32(i + 1)),
+            ins(k + 1, Op::ByteAt(2, k)),
+            ins(k + 2, Op::Add(sum, k + 1)),
+        ]);
+        sum = k + 2;
+    }
+    ops.extend([
+        ins(12, Op::ByteAt(10, sum)),
+        ins(13, Op::PackByte(sum)),
+        ins(14, Op::PackByte(12)),
+        ins(15, Op::Concat(13, 14)),
+        ins(19, Op::Concat(3, 15)),
+    ]);
+    plan.instructions = ops;
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn sequence_archive() {
+    for (n, l, h) in [(32, 17, 17), (128, 64, 68)] {
+        let root = archive_program(n, l, h);
+        let vm = isolated(root.clone(), 8);
+        let mut cost = None;
+        for k in 0..=n {
+            let mut input: Vec<u8> = (0..n).map(|i| u8::from(i < k)).collect();
+            let expected = [k as u8, u8::from((l..=h).contains(&k))];
+            for _ in 0..2 {
+                let mut bytes = vec![0];
+                bytes.extend_from_slice(&input);
+                let (Value::Bytes(out), _) =
+                    ocee_organism_vm::run_isolated(&vm, bytes, 100000).unwrap()
+                else {
+                    panic!("archive")
+                };
+                assert_eq!(&out[4..], expected);
+                input.reverse();
+            }
+            if [l - 1, l, h, h + 1].contains(&k) {
+                let orders = orders(4);
+                let fee = if k % 2 == 0 { 8 } else { 120 };
+                let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+                let (batch, out) = execute_batch(
+                    Policy::Calibrate,
+                    64,
+                    fee,
+                    &orders,
+                    120,
+                    root.clone(),
+                    Some(&input),
+                );
+                assert_eq!(out, expected);
+                assert_eq!(raw.costs, batch.costs);
+                assert_eq!(raw.path, batch.path);
+                let debit = batch.total() as i64 - raw.total() as i64;
+                assert_eq!(*cost.get_or_insert(debit), debit);
+            }
+        }
+        println!("ARCHIVE n={n} cost={}", cost.unwrap());
+    }
 }
