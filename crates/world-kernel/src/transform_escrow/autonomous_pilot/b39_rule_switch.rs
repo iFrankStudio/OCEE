@@ -126,11 +126,16 @@ impl Trial {
             bytes,
             expected_version,
         };
+        self.host_action(a, Code::Ok);
+    }
+
+    fn host_action(&mut self, a: Action, expected: Code) -> Vec<u8> {
         let t = self.w.tick(Some(a.clone()));
         assert_eq!(t, self.replay.tick(Some(a)));
-        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.code, expected);
         assert_eq!(t.a_credited, 0);
         self.fees += t.gas_charged + t.vm_gas_charged;
+        t.payload
     }
 
     fn advance(&mut self) -> (Option<Action>, Vec<u8>) {

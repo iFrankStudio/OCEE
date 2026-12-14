@@ -129,6 +129,8 @@ enum Timing {
     After,
     Formula,
     Irrelevant,
+    Conflict,
+    Retry,
 }
 
 fn measure(t: &mut Trial, masked: bool, timing: Timing) {
@@ -141,6 +143,17 @@ fn measure(t: &mut Trial, masked: bool, timing: Timing) {
         Before | After => {
             update[0] = 99;
             (Length, First)
+        }
+        Conflict | Retry => {
+            update[0] = 99;
+            (
+                FirstPlusLength,
+                if matches!(timing, Retry) {
+                    First
+                } else {
+                    FirstPlusLength
+                },
+            )
         }
         Formula => (First, FirstPlusLength),
         Irrelevant => {
@@ -206,7 +219,11 @@ fn measure(t: &mut Trial, masked: bool, timing: Timing) {
                 );
                 offsets.push(offset);
                 if first && !late {
-                    t.write(PAIR, changed.clone());
+                    if matches!(timing, Conflict | Retry) {
+                        compete(t, version, &original, &update, matches!(timing, Retry));
+                    } else {
+                        t.write(PAIR, changed.clone());
+                    }
                 }
             }
             None => {}
@@ -221,9 +238,13 @@ fn measure(t: &mut Trial, masked: bool, timing: Timing) {
         }
     }
     assert_eq!(reads, 2);
-    assert_eq!(t.w.state.objects[PAIR].version, version + 1);
+    assert_eq!(
+        t.w.state.objects[PAIR].version,
+        version + if matches!(timing, Retry) { 2 } else { 1 }
+    );
     assert_eq!(t.w.state.objects[PAIR].bytes, changed);
-    let repair = matches!(timing, Before | Formula) || (!masked && matches!(timing, Irrelevant));
+    let repair = matches!(timing, Before | Formula | Conflict | Retry)
+        || (!masked && matches!(timing, Irrelevant));
     assert_eq!(offsets, if repair { vec![0, 0, 96] } else { vec![0, 96] });
     t.check(sampled.outputs(data, 0, 24));
     println!(
@@ -245,6 +266,60 @@ fn s29_b39_depth_handoff_native_packed_rule_snapshot() {
             Timing::Irrelevant,
         ] {
             measure(&mut t, masked, timing);
+        }
+    }
+}
+
+// Two intents start at the same version. The retry uses the winning receipt
+// and a fresh paid read, never the stale writer's copy of the data.
+fn compete(t: &mut Trial, version: u64, original: &[u8], update: &[u8], retry: bool) {
+    use Rule::{First, FirstPlusLength};
+    let mut combinations = std::collections::BTreeSet::new();
+    for rule in [First, FirstPlusLength] {
+        for data in [original, update] {
+            assert!(combinations.insert(rule.outputs(data, 0, 24)));
+        }
+    }
+    let cas = |v, bytes| Action::Write {
+        actor: ORGANISM_ID,
+        key: PAIR.into(),
+        bytes,
+        expected_version: Some(v),
+    };
+    let winner = packet(FirstPlusLength, update);
+    let stale = cas(version, packet(First, original));
+    let receipt = t.host_action(cas(version, winner.clone()), Code::Ok);
+    let current = u64::from_le_bytes(receipt.try_into().unwrap());
+    assert_eq!(current, version + 1);
+    let before = t.fees;
+    t.host_action(stale, Code::Conflict);
+    let failed_cost = t.fees - before;
+    assert_eq!(t.w.state.objects[PAIR].version, current);
+    assert_eq!(t.w.state.objects[PAIR].bytes, winner);
+    let before = t.fees;
+    if retry {
+        let mut merged = t.host_action(
+            Action::Read {
+                actor: ORGANISM_ID,
+                key: PAIR.into(),
+            },
+            Code::Ok,
+        );
+        assert_eq!(merged, winner);
+        merged[..10].copy_from_slice(&First.descriptor());
+        t.host_action(cas(current, merged), Code::Ok);
+    }
+    println!(
+        "B39_CONFLICT retry={retry} failed_A={failed_cost} retry_A={}",
+        t.fees - before
+    );
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_conflicting_pair_writes() {
+    for masked in [false, true] {
+        for timing in [Timing::Conflict, Timing::Retry] {
+            measure(&mut packed_trial(masked), masked, timing);
         }
     }
 }
