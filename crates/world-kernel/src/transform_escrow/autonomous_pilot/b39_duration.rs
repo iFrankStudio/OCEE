@@ -909,3 +909,12 @@ fn duration_exposure() {
     }
     println!("RISK sums={sums:?} worst={worst:?} losses_ties_wins={stats:?}");
 }
+
+#[test]
+fn duration_phase() {
+    // Same endpoints, frequency and transition counts, different phase.
+    for (tape, delta) in [("HHCCHHCC", -3569), ("HHCHHCCC", 1649)] {
+        let [adaptive, fixed] = [true, false].map(|pause| price_trial(tape, None, pause));
+        assert_eq!(adaptive.net - fixed.net, delta);
+    }
+}

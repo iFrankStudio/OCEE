@@ -100,3 +100,7 @@ $summary=foreach($line in Get-Content $log){
 if($summary.Count -ne 249 -or ($summary | Measure-Object n -Sum).Sum -ne 5976){throw 'Missing batches'}
 $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-12-all.csv -NoTypeInformation -Encoding utf8
 ```
+
+## 12l 同频、同转移次数的时序反例
+
+从 12j 选取 HHCCHHCC 与 HHCHHCCC。两者开头 HH、结尾 C，均四次高价，HH/HC/CH/CC 次数 2/2/1/2。比较自适应暂停和同图固定暂停，共 32 批。预期前者相对净差 −3569 A，后者 +1649 A。特意选择极端路径检验原生执行能否复现，不估计发生频率。
