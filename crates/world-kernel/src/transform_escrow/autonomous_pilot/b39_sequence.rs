@@ -837,30 +837,42 @@ fn sequence_reprice() {
         branches.push((weight, joint));
     }
     let direct = [(32, 484.), (65, 903.)].map(|(n, c)| (fixed_run(e, &table, n).0, c));
+    let mut policies = vec![];
     for point in 0..=100 {
         let p = point as f64 / 100.;
-        let score = |history: &[[f64; 2]]| {
+
+        // Select under p, but keep conditional payoffs for off-prior evaluation.
+        let score = |history: &Law| {
             let weighted: Law = history
                 .iter()
-                .map(|x| [2. * p * x[0], 2. * (1. - p) * x[1]])
+                .map(|x| [p * x[0], (1. - p) * x[1]])
                 .collect();
-            256. * evaluate_history(&menu, &weighted, &weighted).mean
+            evaluate_history(&menu, history, &weighted)
+                .pay
+                .map(|x| 256. * x)
         };
-        let base = score(&[[1., 1.]]);
-        let mut net = -182. - base;
-        let mut short = net;
+        let skip = score(&vec![[1., 1.]]);
+        let base = mix(skip, p);
+        let mut buy = [-182.; 2];
+        let mut short = -182. - base;
         let mut prob = 0.;
         for &(x, ref joint) in &branches {
-            let mass = p * x[0] + (1. - p) * x[1];
-            let stop = score(&[x]);
-            let read = score(joint) - 390. * mass;
-            if read > stop {
-                prob += mass;
+            let stop = score(&vec![x]);
+            let mut read = score(joint);
+            for h in 0..2 {
+                read[h] -= 390. * x[h];
             }
-            short += stop;
-            net += stop.max(read);
+            let renew = mix(read, p) > mix(stop, p);
+            if renew {
+                prob += mix(x, p);
+            }
+            short += mix(stop, p);
+            for h in 0..2 {
+                buy[h] += if renew { read[h] } else { stop[h] };
+            }
         }
-        let other = direct.each_ref().map(|(x, c)| score(x) - c - base);
+        let net = mix(buy, p) - base;
+        let other = direct.each_ref().map(|(x, c)| mix(score(x), p) - c - base);
         if p == 0. || p == 1. {
             assert!((net + 182.).abs() < 1e-7 && prob == 0.);
         }
@@ -869,10 +881,57 @@ fn sequence_reprice() {
         }
         assert!(net + 1e-8 >= short);
         let fixed = short.max(other[0]).max(other[1]).max(0.);
+        assert!(net.max(0.) + 1e-8 >= fixed);
         println!(
             "GRID point={point} short={short:.8} staged={net:.8} fixed={fixed:.8} delta={:.8}",
             net - fixed
         );
-        println!("REPRICE p={p} base={base:.5} staged={net:.5} direct={other:.5?} renewal={prob:.5} best={:.5}",net.max(other[0]).max(other[1]).max(0.));
+        println!("REPRICE p={p} base={base:.5} staged={net:.5} direct={other:.5?} renewal={prob:.5} best={:.5}",net.max(fixed));
+        policies.push([skip, buy]);
+    }
+    prior_stress(&policies);
+}
+
+type PolicyPair = [[f64; 2]; 2];
+
+fn mix(pay: [f64; 2], p: f64) -> f64 {
+    p * pay[0] + (1. - p) * pay[1]
+}
+
+fn advantage([skip, buy]: PolicyPair, p: f64) -> f64 {
+    mix(buy, p) - mix(skip, p)
+}
+
+fn prior_stress(policies: &[PolicyPair]) {
+    for (i, row) in policies.iter().enumerate() {
+        let p = i as f64 / 100.;
+        for alt in policies {
+            for k in 0..2 {
+                assert!(mix(row[k], p) + 1e-7 >= mix(alt[k], p));
+            }
+        }
+    }
+    for radius in [0, 1, 5, 10, 20] {
+        let mut accepted = vec![];
+        let mut worst = f64::INFINITY;
+        let mut regret = 0_f64;
+        for (i, &row) in policies.iter().enumerate() {
+            if advantage(row, i as f64 / 100.) <= 0. {
+                continue;
+            }
+            let ends = [i.saturating_sub(radius), (i + radius).min(100)];
+            let mut floor = f64::INFINITY;
+            for j in ends {
+                let p = j as f64 / 100.;
+                floor = floor.min(advantage(row, p));
+                let [a, b] = policies[j].map(|x| mix(x, p));
+                regret = regret.max(a.max(b) - mix(row[1], p));
+            }
+            worst = worst.min(floor);
+            if floor > 0. {
+                accepted.push(i);
+            }
+        }
+        println!("STRESS17 radius={radius} count={} worst={worst:.4} regret={regret:.4} accepted={accepted:?}",accepted.len());
     }
 }
