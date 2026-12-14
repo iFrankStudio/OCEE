@@ -2460,3 +2460,61 @@ fn cohort_policy_frozen25() {
         }
     }
 }
+
+// In stationarity the distance between recovery opportunities is
+// geometric. Its market-mode kernel has eigenvalues 1 and E[z^gap].
+fn gap25(entry: f64, drift: f64) -> f64 {
+    let z = 1. - 2. * drift;
+    entry * z / (1. - (1. - entry) * z)
+}
+
+fn previous25(study: &DelayStudy, memory: f64) -> (f64, usize) {
+    let same = (1. + memory) / 2.;
+    let independent = decision25(study.payoff, [same, 1. - same]);
+    let clustered = decision25(study.payoff, [1. - same, same]);
+    ((independent.0 + clustered.0) / 2., clustered.1)
+}
+
+#[test]
+fn cohort_policy_age25() {
+    let entry = entry25();
+    for p in [0.05, 0.1] {
+        let study = DelayStudy::new(p);
+        let base = previous25(&study, 0.).0;
+        let oracle = previous25(&study, 1.).0;
+        for drift in [0., 0.001, 0.01, 0.05] {
+            let z: f64 = 1. - 2. * drift;
+            let mut mass = entry;
+            let mut timed = 0.;
+            let mut bound = 0;
+            let mut moment = 0.;
+            for gap in 1..=4096 {
+                let memory = z.powi(gap);
+                let (v, action) = previous25(&study, memory);
+                if action == 1 {
+                    assert_eq!(bound, gap - 1);
+                    bound = gap;
+                }
+                timed += mass * v;
+                moment += mass * memory;
+                mass *= 1. - entry;
+            }
+            let exact = gap25(entry, drift);
+            assert!((moment - exact).abs() < 1e-10);
+            let blind = previous25(&study, exact).0;
+            assert!(base <= blind + 1e-9 && blind <= timed + 1e-9 && timed <= oracle + 1e-9);
+            if drift == 0. {
+                assert!((timed - oracle).abs() < 1e-9);
+            }
+            if drift > 0. {
+                assert!(bound < 4096);
+            }
+            println!(
+                "AGE25 p={p} drift={drift} last={bound} blind={:.6} timed={:.6} clock={:.6}",
+                (blind - base) / entry,
+                (timed - base) / entry,
+                (timed - blind) / entry
+            );
+        }
+    }
+}
