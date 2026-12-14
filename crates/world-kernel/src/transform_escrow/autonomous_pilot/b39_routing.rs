@@ -2733,10 +2733,17 @@ fn changes25(study: &DelayStudy, entry: f64, drift: f64, n: usize) -> Vec<f64> {
 }
 
 fn transfer_pay25(study: &DelayStudy, entry: f64, drift: f64, fee: f64) -> [f64; 3] {
+    available25(study, entry, drift, fee, 8)
+}
+
+fn available25(study: &DelayStudy, entry: f64, drift: f64, fee: f64, available: usize) -> [f64; 3] {
+    if available < 3 {
+        return [0.; 3];
+    }
     let full = recent25(entry, drift, 4096);
     let plain = clean25(study, entry, 3, full, full);
     let mut paid = 0.;
-    for (s, w) in streak_mass25(study, entry, drift, 8)
+    for (s, w) in streak_mass25(study, entry, drift, available.min(8))
         .into_iter()
         .enumerate()
         .skip(4)
@@ -2880,6 +2887,51 @@ fn cohort_policy_budget25() {
                 }
                 let fixed = plan.fixed.iter().copied().fold(0., f64::max);
                 println!("BUDGET25 retain={retain} n={n} fee={fee} fixed={fixed:.4} adaptive={:.4} batches={:.4} by_train={:.3?}",plan.net,plan.batches,plan.realized);
+            }
+        }
+    }
+}
+
+#[test]
+fn cohort_policy_cold25() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let drift = [0., 0.001, 0.01, 0.05];
+    let (write, read) = price25();
+    let likelihood = drift.map(|d| changes25(&study, entry, d, 8));
+    let steady = drift.map(|d| transfer_pay25(&study, entry, d, read));
+    let startup: Vec<_> = (0..9)
+        .map(|s| drift.map(|d| available25(&study, entry, d, read, s)))
+        .collect();
+    assert_eq!(startup[8], steady);
+    for row in &startup[..3] {
+        assert_eq!(*row, [[0.; 3]; 4]);
+    }
+    for (prior, weights) in [
+        ("all", [0.25; 4]),
+        ("moving", [0., 1. / 3., 1. / 3., 1. / 3.]),
+    ] {
+        for fee in [read, read + write] {
+            let mut budget = Budget25 {
+                likelihood: likelihood.clone(),
+                returns: [[0.; 3]; 4],
+                cost: fee * 8.,
+            };
+            let mut first = None;
+            for n in 1..=512 {
+                for j in 0..4 {
+                    for a in 0..3 {
+                        budget.returns[j][a] += startup[(n - 1).min(8)][j][a];
+                    }
+                }
+                let plan = budget.plan(weights, 3);
+                if plan.batches > 0. && first.is_none() {
+                    first = Some(n);
+                }
+                if n == 128 || n == 512 {
+                    let fixed = plan.fixed.iter().copied().fold(0., f64::max);
+                    println!("COLD25 prior={prior} fee={fee} n={n} first={first:?} fixed={fixed:.5} adaptive={:.5} batches={:.5} realized={:.4?}",plan.net,plan.batches,plan.realized);
+                }
             }
         }
     }
