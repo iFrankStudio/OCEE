@@ -367,3 +367,106 @@ fn allocation_reuse() {
     );
     println!("REUSE stale={stale} range={low}..{high} choice={choice} duration={duration} full={full} perfect={perfect}");
 }
+
+// The value above the frozen action is convex in the likelihood ratio,
+// zero at one. Bound it on each rounding interval using its endpoints.
+fn history_bounds(
+    groups: &[[f64; 4]],
+    values: &mut std::collections::BTreeMap<i32, f64>,
+) -> Vec<(f64, f64)> {
+    let step = 0.00025;
+    let mut kernel = std::collections::BTreeMap::new();
+    for &p in groups {
+        let a = mixture(p, 0.);
+        if a == 0. {
+            continue;
+        }
+        let key = ((mixture(p, 0.1) / a).ln() / step).round() as i32;
+        *kernel.entry(key).or_insert(0.) += a;
+    }
+    let lo = *kernel.keys().next().unwrap();
+    let width = (*kernel.keys().last().unwrap() - lo) as usize;
+    let mut dist = vec![1.];
+    let mut result = vec![];
+    for n in 1..=64 {
+        let mut next = vec![0.; dist.len() + width];
+        for (key, w) in &kernel {
+            for (x, p) in next[(*key - lo) as usize..].iter_mut().zip(&dist) {
+                *x += w * p;
+            }
+        }
+        dist = next;
+        if !matches!(n, 1 | 4 | 16 | 64) {
+            continue;
+        }
+        assert!((dist.iter().sum::<f64>() - 1.).abs() < 1e-9);
+        let mut lower = 0.;
+        let mut upper = 0.;
+        for (i, &p) in dist.iter().enumerate() {
+            if p == 0. {
+                continue;
+            }
+            let center = n * lo + i as i32;
+            // Round the bounds outwards to a coarser memoization grid.
+            let a = (center - (n + 1) / 2).div_euclid(8);
+            let b = (center + (n + 1) / 2 + 7).div_euclid(8);
+            let [l, h] = [a, b].map(|index| {
+                *values.entry(index).or_insert_with(|| {
+                    let ratio = (8. * step * f64::from(index)).exp();
+                    let risk = 0.1 * ratio / (1. + ratio);
+                    let frozen = 2758.9372852154065 - 31197.0077774833 * risk;
+                    (plan_risk(235., risk).0.value - frozen).max(0.) * (1. + ratio) / 2.
+                })
+            });
+            if a > 0 || b < 0 {
+                lower += p * l.min(h);
+            }
+            upper += p * l.max(h);
+        }
+        result.push((lower, upper));
+    }
+    result
+}
+
+#[test]
+fn allocation_histories() {
+    let (initial, nodes) = allocate(235.);
+    let mut report = Report::default();
+    forward(
+        &nodes,
+        initial.id,
+        Path {
+            prob: [1.; 4],
+            before: 0,
+            after: 0,
+        },
+        &mut report,
+    );
+    let mut full = Vec::new();
+    let mut action = [[0.; 4]; 2];
+    let mut flag = [[0.; 4]; 2];
+    let mut duration = [[0.; 4]; 5];
+    for (path, on) in report.records {
+        let p = path.prob;
+        let high = mixture(p, 0.1) > mixture(p, 0.) + 1e-15;
+        full.push(p);
+        for i in 0..4 {
+            action[usize::from(on)][i] += p[i];
+            flag[usize::from(high)][i] += p[i];
+            duration[path.after][i] += p[i];
+        }
+    }
+    let mut memo = std::collections::BTreeMap::new();
+    for (label, groups) in [
+        ("all", full.as_slice()),
+        ("action", &action[..]),
+        ("flag", &flag[..]),
+        ("duration", &duration[..]),
+    ] {
+        let bounds = history_bounds(groups, &mut memo);
+        if label == "all" {
+            assert!(bounds[0].0 <= 0.01288031 && bounds[0].1 >= 0.01288030);
+        }
+        println!("HISTORIES {label} {bounds:?}");
+    }
+}
