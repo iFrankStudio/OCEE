@@ -783,3 +783,54 @@ fn contract_policy_cap() {
         }
     }
 }
+
+fn final_table(l: i16, u: i16, threshold: i16) -> Vec<u8> {
+    weighted(l, u, 4)
+        .into_iter()
+        .map(|id| match id {
+            KEEP | SWITCH_RULE => id,
+            _ if i16::from(id) / 2 - l + 1 >= threshold => SWITCH_RULE,
+            _ => KEEP,
+        })
+        .collect()
+}
+
+#[test]
+fn contract_policy_budget() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for (l, u, fee, net) in [(2, 14, 28, 41.420), (5, 15, 30, 126.869)] {
+        let program = decision_vm(&final_table(l, u, 9));
+        let vm = isolated(program.clone(), 120);
+        for s in 1 - l..u {
+            for x in [0, 1, 2, 4, 6, 8, 10] {
+                let out = isolated_bytes(&vm, &[x, code(s, l, u)]);
+                let score = s + if x == 10 { 1 } else { -4 };
+                assert_eq!(
+                    out,
+                    [
+                        u8::from(x == 10),
+                        if score >= 9 { SWITCH_RULE } else { KEEP }
+                    ]
+                );
+            }
+        }
+        let early = isolated(decision_vm(&weighted(l, u, 4)), 120);
+        let mut id = code(0, l, u);
+        for i in 1..=23 {
+            let x = if [5, 10, 15].contains(&i) { 1 } else { 10 };
+            id = isolated_bytes(&early, &[x, id])[1];
+            assert!(id < KEEP);
+        }
+        assert_eq!(id, code(8, l, u));
+        for (x, target) in [(10, SWITCH_RULE), (1, KEEP)] {
+            let (out, debit) = native(&raw, program.clone(), 120, &[x, id]);
+            assert_eq!(out, [u8::from(x == 10), target]);
+            assert_eq!(debit, 44 + fee);
+        }
+        let reach = 1. - first_stop(l, u, 0.001, 24).iter().flatten().sum::<f64>();
+        println!(
+            "BUDGET21 fee={fee} reach={reach:.6} slack={:.3}",
+            net / reach
+        );
+    }
+}
