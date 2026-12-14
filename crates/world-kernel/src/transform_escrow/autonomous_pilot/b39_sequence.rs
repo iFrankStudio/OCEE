@@ -1375,6 +1375,8 @@ fn sequence_archive() {
 
 #[derive(Default, Clone, Copy)]
 struct Segment {
+    weight: [f64; 2],
+    value: [f64; 2],
     mass: f64,
     gain: f64,
     buy: [f64; 2],
@@ -1384,7 +1386,12 @@ struct Segment {
 impl Segment {
     fn record(&mut self, row: PolicyPair, buy: bool, p: f64, mass: f64, base: f64) {
         self.mass += mass;
-        self.gain += mass * (mix(row[usize::from(buy)], p) - base);
+        let delta = mix(row[usize::from(buy)], p) - base;
+        self.gain += mass * delta;
+        for (j, w) in [2. * (1. - p), 2. * p].into_iter().enumerate() {
+            self.weight[j] += mass * w;
+            self.value[j] += mass * w * delta;
+        }
         if buy {
             for (j, w) in [2. * (1. - p), 2. * p].into_iter().enumerate() {
                 self.buy[j] += mass * w;
@@ -1425,6 +1432,7 @@ fn archive_stages(signal: [f64; 2], baseline: [f64; 2], early: &[PolicyPair], la
     }
     let [short, long] = [0, 1].map(|j| rows.iter().map(|r| r[j].gain).sum::<f64>());
     assert!((short - 245.659156).abs() < 1e-5 && (long - 426.698350).abs() < 1e-5);
+    compare_archive_costs(&rows);
     for fee in [168., 326.] {
         let mut net = -158.;
         let mut renew = 0.;
@@ -1637,4 +1645,64 @@ fn sequence_split() {
         }
     }
     println!("SPLIT costs={:?}", costs.map(Option::unwrap));
+}
+
+fn compare_archive_costs(rows: &[[Segment; 2]]) {
+    let mut direct = [0.; 2];
+    let mut frozen = 0.;
+    for (name, setup, fee) in [
+        ("short", 158., 0.),
+        ("full", 326., 0.),
+        ("single", 319., 58.),
+        ("split", 158., 279.),
+        ("repriced", 158., 279.),
+    ] {
+        let mut net = [-setup; 2];
+        let mut renew = [0.; 2];
+        let mut buy = [0.; 2];
+        let mut harm = [0.; 2];
+        let mut ids = vec![];
+        for (k, [stop, read]) in rows.iter().enumerate() {
+            let extend = match name {
+                "short" => false,
+                "full" => true,
+                "single" => (15..=20).contains(&k),
+                "split" => k == 16 || k == 18,
+                "repriced" => read.gain - stop.gain > fee * stop.mass,
+                _ => unreachable!(),
+            };
+            let s = if extend {
+                ids.push(k);
+                read
+            } else {
+                stop
+            };
+            for j in 0..2 {
+                if extend {
+                    renew[j] += s.weight[j];
+                }
+                net[j] += s.value[j];
+                buy[j] += s.buy[j];
+                harm[j] += s.harm[j];
+            }
+        }
+        let rates = [0, 1].map(|j| harm[j] / buy[j]);
+        for j in 0..2 {
+            net[j] -= fee * renew[j];
+        }
+        let mean = (net[0] + net[1]) / 2.;
+        if name == "full" {
+            direct = net;
+        }
+        if name == "split" {
+            frozen = mean;
+            let limit = [0, 1].map(|j| (net[j] - direct[j]) / renew[j]);
+            let average = (net[0] + net[1] - direct[0] - direct[1]) / (renew[0] + renew[1]);
+            println!("ROUTE limits={limit:.6?} average={average:.6}");
+        }
+        if name == "repriced" {
+            assert!(mean + 1e-8 >= frozen);
+        }
+        println!("COST17 name={name} mean={mean:.6} ends={net:.6?} renew={renew:.6?} harm={rates:.6?} ids={ids:?}");
+    }
 }
