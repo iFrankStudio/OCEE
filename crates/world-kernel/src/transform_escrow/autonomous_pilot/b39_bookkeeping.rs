@@ -835,7 +835,7 @@ fn contract_policy_budget() {
     }
 }
 
-// Evaluate all last-record thresholds on the same first 24 observations.
+// Evaluate all last-record thresholds on the same observations at every possible cap.
 fn limited_values(
     table: &[u8],
     initial: u8,
@@ -844,12 +844,14 @@ fn limited_values(
     fee: i64,
     gap: usize,
     clock: i64,
-) -> Vec<f64> {
+    cap: usize,
+) -> Vec<Vec<f64>> {
     let mut active = vec![[0.; 2]; table.len() / 2];
     active[initial as usize / 2] = [0.5; 2];
     let mut next = active.clone();
     let mut retained = 0.;
-    for d in 1..=24 {
+    let mut values = Vec::with_capacity(cap);
+    for d in 1..=cap {
         let future = v[v.len() - 2 - (d - 1) * gap];
         if d > 1 {
             for pair in &mut active {
@@ -882,16 +884,16 @@ fn limited_values(
                 }
             }
         }
-        if d == 24 {
+        {
             let mut scores = vec![retained; next.len() + 1];
             for i in (0..next.len()).rev() {
                 scores[i] = scores[i + 1] + value(next[i]);
             }
-            return scores;
+            values.push(scores);
         }
         std::mem::swap(&mut active, &mut next);
     }
-    unreachable!()
+    values
 }
 
 #[test]
@@ -912,7 +914,18 @@ fn contract_policy_prior() {
                         for penalty in 2..=7 {
                             let table = weighted(l, u, penalty);
                             let score = |h, v: &[[f64; 2]]| {
-                                limited_values(&table, code(0, l, u), h, v, tariff - 44, gap, clock)
+                                limited_values(
+                                    &table,
+                                    code(0, l, u),
+                                    h,
+                                    v,
+                                    tariff - 44,
+                                    gap,
+                                    clock,
+                                    24,
+                                )
+                                .pop()
+                                .unwrap()
                             };
                             let [low, high] = [0, 1].map(|j| score(rates[j], &v[j]));
                             if gap == 1 && clock == 0 && (l, u, penalty) == base {
@@ -1021,5 +1034,57 @@ fn contract_policy_identify() {
         let prefix = [(1, 11), (2, 14)].map(|(l, u)| accuracy(&weighted(l, u, 5), code(0, l, u)));
         assert!(prefix.iter().all(|&p| p >= 0.5 - 1e-9 && p <= full + 1e-9));
         println!("IDENT21 gap={gap} prefix={prefix:.7?} full={full:.7} oracle={oracle:.7}");
+    }
+}
+
+#[test]
+fn contract_policy_prior_balance() {
+    let rates = [0.0005, 0.0025];
+    for t in [128, 256] {
+        let v = rates.map(|h| lock_values(t, h));
+        for credit in [44, 0] {
+            // Index by maximum possible debit, even if most paths stop much earlier.
+            let mut frontier = vec![(0., (0, 0, 0, 0, 0)); 1801];
+            for ((a, b), tariff) in LIMITS.into_iter().zip(TARIFFS) {
+                let fee = tariff - credit;
+                let cap = 64.min(1800 / fee as usize);
+                for l in 1..a + b {
+                    let u = a + b - l;
+                    for penalty in 2..=7 {
+                        let table = weighted(l, u, penalty);
+                        let [low, high] = [0, 1].map(|j| {
+                            limited_values(&table, code(0, l, u), rates[j], &v[j], fee, 1, 0, cap)
+                        });
+                        for (d, (xs, ys)) in low.into_iter().zip(high).enumerate() {
+                            let best = &mut frontier[(d + 1) * fee as usize];
+                            for (i, (x, y)) in xs.into_iter().zip(ys).enumerate() {
+                                let net = (x + y) / 2.;
+                                if net > best.0 {
+                                    *best = (net, (l, u, penalty, i as i16 - l + 1, d + 1));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let first = frontier.iter().position(|x| x.0 > 0.);
+            println!("FIRST21 t={t} credit={credit} first={first:?}");
+            let mut best = frontier[0];
+            let mut reserve = 0;
+            for (balance, item) in frontier.into_iter().enumerate() {
+                if item.0 > best.0 {
+                    best = item;
+                    reserve = balance;
+                }
+                assert!(reserve <= balance);
+                if balance == 720 && credit == 44 {
+                    let reference = if t == 128 { 14.908 } else { 72.540 };
+                    assert!(best.0 >= reference - 0.001);
+                }
+                if [300, 450, 600, 720, 900, 1200, 1800].contains(&balance) {
+                    println!("BAL21 t={t} credit={credit} balance={balance} reserve={reserve} net={:.4} plan={:?}",best.0,best.1);
+                }
+            }
+        }
     }
 }
