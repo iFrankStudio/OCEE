@@ -242,6 +242,10 @@ fn staleness_information() {
 // Posterior over the current type after observing n matching pairs
 // before the possible shift, and i fresh pairs of which s matched.
 fn refresh(n: i32, j: u8) -> (f64, Vec<u8>) {
+    priced_refresh(n, j, 244.)
+}
+
+fn priced_refresh(n: i32, j: u8, fee: f64) -> (f64, Vec<u8>) {
     let old = 1. / (1. + (4f64 / 3.).powi(n));
     let prior = old + (1. - 2. * old) * risk(j);
     let mut v = [[0.; 5]; 5];
@@ -258,7 +262,7 @@ fn refresh(n: i32, j: u8) -> (f64, Vec<u8>) {
                 continue;
             }
             let m = 2. / 3. - p / 6.;
-            let buy = m * v[i + 1][s + 1] + (1. - m) * v[i + 1][s] - 244.;
+            let buy = m * v[i + 1][s + 1] + (1. - m) * v[i + 1][s] - fee;
             if buy > v[i][s] {
                 state[i][s] = table.len() as u8;
                 for h in 0..5 {
@@ -316,5 +320,99 @@ fn staleness_refresh() {
         if changes > 0 {
             println!("SENSITIVE n={n} changes={changes}");
         }
+    }
+}
+fn linked_tables() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let mut end = segment_table(3);
+    for code in &mut end {
+        *code = if *code == 0 { 2 } else { 7 };
+    }
+    let mut pre = vec![0, 1];
+    let mut joint = vec![0, 1];
+    for j in 0..=1 {
+        let (_, single) = refresh(6, j);
+        let offset = joint.len() as u8 - 2;
+        let shift = |x: u8| if x >= 2 { x + offset } else { x };
+        joint.extend(single[2..].iter().copied().map(shift));
+        for h in 0..5 {
+            pre.push(if h % 2 == 0 { shift(single[0]) } else { 0 });
+        }
+    }
+    (end, pre, joint)
+}
+
+#[test]
+fn staleness_link() {
+    let (end, pre, joint) = linked_tables();
+    let repeat = [0, 1, 2, 0, 2, 0, 2, 7, 0, 7, 0, 7];
+    let tables = [
+        None,
+        Some(segment_table(1)),
+        Some(segment_table(2)),
+        Some(segment_table(3)),
+        Some(end),
+        Some(repeat.to_vec()),
+        Some(pre),
+        Some(joint),
+    ];
+    let roots = tables.map(|table| compact_sampler(table.as_deref()));
+    let ps = roots
+        .each_ref()
+        .map(|p| [8, 120].map(|fee| isolated(p.clone(), fee)));
+    let expected = replay_refresh(&refresh(6, 1).1);
+    for j in 2..=16 {
+        assert_eq!(replay_refresh(&refresh(6, j).1), expected);
+    }
+    let mut cache = std::collections::BTreeMap::new();
+    let mut price = None;
+    for j in 0..=1 {
+        let mut state = 0;
+        for i in 0..1048 {
+            let (slot, x) = if i < 1024 {
+                let votes = if j == 1 && (32..64).contains(&i) {
+                    4
+                } else {
+                    5
+                };
+                let same = i / 4 % 8 < votes;
+                (stage_at(i), [0, usize::from(same), 0, 1][i % 4])
+            } else {
+                (
+                    if i == 1047 {
+                        6
+                    } else if i % 4 == 3 {
+                        5
+                    } else {
+                        0
+                    },
+                    i % 2,
+                )
+            };
+            let next = *cache
+                .entry((slot, state, x))
+                .or_insert_with(|| transition(&ps[slot], state, x));
+            if i == 1023 {
+                assert_eq!(charge(roots[slot].clone(), state, x).0, next);
+            }
+            state = next;
+        }
+        let mut pairs = 0;
+        while state >= 2 {
+            assert!(pairs < 4);
+            let mut cost = 0;
+            for (i, x) in [0, usize::from(pairs < 3), 0, 1].into_iter().enumerate() {
+                let slot = if i == 3 { 7 } else { 0 };
+                let (out, fee) = charge(roots[slot].clone(), state, x);
+                assert_eq!(out, transition(&ps[slot], state, x));
+                cost += fee;
+                state = out;
+            }
+            assert_eq!(*price.get_or_insert(cost), cost);
+            pairs += 1;
+        }
+        assert_eq!((pairs, state), if j == 0 { (3, 1) } else { (4, 0) });
+        let fee = price.unwrap();
+        let repriced = replay_refresh(&priced_refresh(6, j, fee as f64).1)[7];
+        println!("LINK j={j} pairs={pairs} state={state} fee={fee} repriced={repriced:?}");
     }
 }
