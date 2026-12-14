@@ -352,8 +352,9 @@ fn trajectory(
     mode: Filter,
     h: f64,
     tape: &[f64],
+    mut fast: f64,
 ) -> [f64; 3] {
-    let (mut q, mut fast, mut truth) = ([0.5; 2], 0.5, 0.5);
+    let (mut q, mut truth) = ([0.5; 2], 0.5);
     let (mut net, mut count) = (0., 0.);
     let scale = model.size() as f64;
     for (t, &u) in tape.iter().enumerate() {
@@ -411,6 +412,7 @@ fn sample_rates(model: &Model) {
             )
         })
         .collect();
+    contracts(model, &policies);
     let mut seed = 20261214;
     let n = 32768;
     for h in HAZARDS {
@@ -427,7 +429,7 @@ fn sample_rates(model: &Model) {
             .into_iter()
             .enumerate()
             {
-                let [net, count, fast] = trajectory(model, &policies, mode, h, &tape);
+                let [net, count, fast] = trajectory(model, &policies, mode, h, &tape, 0.5);
                 if index == 0 {
                     reference = net;
                 }
@@ -447,6 +449,41 @@ fn sample_rates(model: &Model) {
                 assert!((net - exact).abs() <= 5. * se);
             }
             println!("FILTER20 h={h} i={i} net={net:.4} se={se:.4} diff={diff:.4} paired={paired:.4} checks={checks:.4} fast={weight:.5}");
+        }
+    }
+}
+
+fn contracts(model: &Model, policies: &[Policy20]) {
+    let mut seed = 20261215;
+    let n = 4096;
+    for (j, h) in HAZARDS.into_iter().enumerate() {
+        let mut stats = [[Moments::default(); 4]; 32];
+        for _ in 0..n {
+            let (mut fast, mut vs_mean, mut vs_reset) = (0.5, 0., 0.);
+            for (i, row) in stats.iter_mut().enumerate() {
+                let tape: [f64; 64] = std::array::from_fn(|_| draw(&mut seed));
+                let mean = trajectory(model, policies, Filter::Mean, h, &tape, 0.5)[0];
+                let reset = trajectory(model, policies, Filter::Adaptive, h, &tape, 0.5)[0];
+                let [net, _, weight] =
+                    trajectory(model, policies, Filter::Adaptive, h, &tape, fast);
+                if i == 0 {
+                    assert_eq!(net, reset);
+                }
+                fast = weight;
+                vs_mean += net - mean;
+                vs_reset += net - reset;
+                let t = (i + 1) as f64;
+                for (m, x) in
+                    row.iter_mut()
+                        .zip([fast, (fast - j as f64).powi(2), vs_mean / t, vs_reset / t])
+                {
+                    m.add(x);
+                }
+            }
+        }
+        for t in [1, 4, 8, 16, 32] {
+            let [(fast, _), (brier, _), mean, reset] = stats[t - 1].map(|m| m.stats(n as f64));
+            println!("CHAIN20 h={h} t={t} fast={fast:.5} brier={brier:.5} mean={mean:.4?} reset={reset:.4?}");
         }
     }
 }
