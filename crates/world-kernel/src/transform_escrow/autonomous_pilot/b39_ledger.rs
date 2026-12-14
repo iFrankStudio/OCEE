@@ -1,4 +1,6 @@
 use super::*;
+#[path = "b39_timing.rs"]
+mod timing;
 
 const OFFER: &str = "/public/E001/transform";
 const SOURCE: &str = "/public/E001/compose";
@@ -669,6 +671,27 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
 }
 
 fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> Batch {
+    execute_batch(
+        policy,
+        rows,
+        fee,
+        values,
+        price,
+        trader(policy, values.len() as u32),
+        None,
+    )
+    .0
+}
+
+fn execute_batch(
+    policy: Policy,
+    rows: u8,
+    fee: u64,
+    values: &[u8],
+    price: u64,
+    root: Program,
+    history: Option<&[u8]>,
+) -> (Batch, Vec<u8>) {
     let mut sources = vec![];
     let mut orders = vec![];
     for (n, &value) in values.iter().enumerate() {
@@ -702,13 +725,13 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
         World::with_committed_table_escrow(cfg, sources, orders, values.len() as u64 * price, fee)
             .unwrap();
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
-    let root = trader(policy, values.len() as u32);
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
-    for (key, bytes) in [
+    let input = history.map(|bytes| ("/self/in".to_string(), bytes.to_vec()));
+    for (key, bytes) in input.into_iter().chain([
         (format!("/self/versions/{hash}"), root.canonical_bytes()),
         ("/self/active".into(), hash.into_bytes()),
-    ] {
+    ]) {
         let a = Action::Write {
             actor: ORGANISM_ID,
             key,
@@ -730,6 +753,7 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
     let mut offer_fee = 0;
     let mut route = 0;
     let mut subtotal = 0;
+    let mut imported = false;
     let mut reads = vec![];
     while w.state.step < 127 {
         let t = w.tick_autonomous(ORGANISM_ID);
@@ -750,7 +774,13 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
                 if key == PROOF {
                     assert_eq!(t.gas_charged, fee);
                 }
-                reads.push(key.clone());
+                if key == "/self/in" {
+                    assert!(!imported && n == values.len());
+                    assert_eq!(Some(t.payload.as_slice()), history);
+                    imported = true;
+                } else {
+                    reads.push(key.clone());
+                }
             }
             Some(Action::Write { key, bytes, .. }) => {
                 assert_eq!(
@@ -863,24 +893,30 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
             .flat_map(|a| u16::try_from(a).unwrap().to_le_bytes())
             .collect();
     }
-    assert_eq!(
-        w.state.organisms[&ORGANISM_ID].last_return,
-        Some(Value::Bytes(
-            if matches!(
-                policy,
-                Policy::Lean
-                    | Policy::BareVerify
-                    | Policy::Calibrate
-                    | Policy::Matched
-                    | Policy::Commit
-                    | Policy::Quit
-            ) {
-                vec![]
-            } else {
-                journal
-            }
-        ))
-    );
+    assert_eq!(imported, history.is_some());
+    let Some(Value::Bytes(output)) = &w.state.organisms[&ORGANISM_ID].last_return else {
+        panic!("missing batch result")
+    };
+    let expected = if matches!(
+        policy,
+        Policy::Lean
+            | Policy::BareVerify
+            | Policy::Calibrate
+            | Policy::Matched
+            | Policy::Commit
+            | Policy::Quit
+    ) {
+        vec![]
+    } else {
+        journal
+    };
+    let memory = output
+        .strip_prefix(expected.as_slice())
+        .expect("wrong journal")
+        .to_vec();
+    if history.is_none() {
+        assert!(memory.is_empty());
+    }
     assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a, 0);
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
     assert_eq!(w.audit, replay.audit);
@@ -891,7 +927,7 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
         path,
     };
     println!("LEDGER price={price} policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} sample={sample} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
-    result
+    (result, memory)
 }
 
 #[test]

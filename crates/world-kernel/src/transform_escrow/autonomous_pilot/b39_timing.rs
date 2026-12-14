@@ -1,0 +1,133 @@
+use super::*;
+
+// The 10n calibration is frozen. Index by paid orders since the first miss,
+// not by a source version, nonce, or an environment-supplied schedule.
+fn scores() -> Vec<u8> {
+    (0..=23i32)
+        .map(|k| {
+            let gain = match k {
+                0 => -87,
+                1 => -88,
+                _ => 77 * k - 247,
+            };
+            (10 + (gain + gain.signum() * 5) / 10) as u8
+        })
+        .collect()
+}
+
+fn timed(policy: Policy) -> Program {
+    let mut root = trader(policy, 24);
+    let blocks = &mut root.functions[0].blocks;
+    let i = |id, op| Instruction { id, op };
+    let u = |id| Param { id, ty: Type::U32 };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    for q in blocks.iter_mut() {
+        // 88 counts settled orders from the first miss, 89 latches a miss.
+        if q.id == "start" {
+            q.instructions
+                .extend([i(88, Op::ConstU32(0)), i(89, Op::ConstU32(0))]);
+        } else {
+            q.params.splice(0..0, [u(88), u(89)]);
+        }
+        let mut age = 88;
+        if q.id == "book" {
+            q.instructions.push(i(90, Op::Add(88, 89)));
+            age = 90;
+        }
+        let verify = q.id == "verify";
+        b39_visit_edges(q, |target, args| {
+            let seen = if verify && target == "source" { 87 } else { 89 };
+            args.splice(0..0, [age, seen]);
+        });
+        if q.id == "done" {
+            q.instructions.push(i(13, literal(b"/self/in")));
+            q.terminator = Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![13],
+                next: "plan".into(),
+                next_args: vec![88, 12],
+            };
+        }
+    }
+    blocks.push(Block {
+        id: "plan".into(),
+        params: vec![u(88), b(3), b(2)],
+        instructions: vec![
+            i(10, literal(&scores())),
+            i(11, Op::ConstU32(1)),
+            i(12, Op::ByteAt(2, 11)),
+            i(13, Op::ByteAt(10, 12)),
+            i(14, Op::ByteAt(10, 88)),
+            i(15, Op::Add(13, 14)),
+            i(16, Op::ConstU32(21)),
+            i(17, Op::Div(15, 16)),
+            i(18, Op::ConstU32(0)),
+            i(19, Op::EqU32(17, 18)),
+            i(20, Op::PackByte(88)),
+            i(21, Op::PackByte(12)),
+            i(22, Op::Concat(20, 21)),
+            i(23, Op::Concat(3, 22)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 19,
+            if_true: "select".into(),
+            true_args: vec![23, 18],
+            if_false: "select".into(),
+            false_args: vec![23, 11],
+        },
+    });
+    blocks.push(Block {
+        id: "select".into(),
+        params: vec![b(3), u(4)],
+        instructions: vec![i(10, Op::PackByte(4)), i(11, Op::Concat(3, 10))],
+        terminator: Terminator::Return { value: 11 },
+    });
+    root.validate().unwrap();
+    root
+}
+
+fn chain(positions: &[u8]) -> (String, i64) {
+    let mut history = vec![0; 3];
+    let mut choices = String::new();
+    let mut net = 0;
+    for &position in positions {
+        let policy = match history[2] {
+            0 => Policy::Marginal,
+            1 => Policy::Recheck,
+            _ => panic!("invalid selection"),
+        };
+        let root = timed(policy);
+        let mut values = [7; 24];
+        if position != 0 {
+            values[usize::from(position) - 1..].fill(8);
+        }
+        let (r, memory) = execute_batch(policy, 64, 8, &values, 120, root, Some(&history));
+        let k = if position == 0 { 0 } else { 25 - position };
+        let estimate = |age: u8| match age {
+            0 => -87,
+            1 => -88,
+            _ => 1524 - 77 * i32::from((25 - age) - 2),
+        };
+        let score = |age| (f64::from(estimate(age)) / 10.0).round() as i32;
+        let buy = score(k) + score(history[0]) > 0;
+        assert_eq!(memory, [k, history[0], u8::from(buy)]);
+        assert_eq!(r.path.find('M').map_or(0, |j| j + 1), position as usize);
+        let profit = 2880 - r.total() as i64;
+        net += profit;
+        choices.push(if policy == Policy::Recheck { 'R' } else { 'M' });
+        println!("TIMED policy={policy:?} position={position} k={k} next={buy} net={profit}");
+        history = memory;
+    }
+    println!("CHAIN choices={choices} net={net}");
+    (choices, net)
+}
+
+#[test]
+fn timing_handoff() {
+    let (choices, _) = chain(&[4, 0, 0, 24, 22, 2, 23]);
+    assert_eq!(choices, "MRRMMMR");
+    assert_eq!(chain(&[23]).0, "M");
+}
