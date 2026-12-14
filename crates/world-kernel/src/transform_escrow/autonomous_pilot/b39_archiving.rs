@@ -98,3 +98,74 @@ fn archive_tags() {
         );
     }
 }
+
+fn counted(t: &Tagged) -> Program {
+    let mut p = batch_program(&t.table, 8, false);
+    let plan = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let state = plan
+        .instructions
+        .iter()
+        .find_map(|i| match i.op {
+            Op::PackByte(s) => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    plan.instructions.pop();
+    plan.instructions.extend([
+        ins(20, Op::ConstU32(9)),
+        ins(21, Op::ByteAt(2, 20)),
+        ins(22, Op::ConstU32(t.cut.into())),
+        ins(23, Op::Div(state, 22)),
+        ins(24, Op::Add(21, 23)),
+        ins(25, Op::PackByte(24)),
+        ins(26, Op::Concat(18, 25)),
+        ins(19, Op::Concat(3, 26)),
+    ]);
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn archive_counter() {
+    let t = tagged();
+    let program = counted(&t);
+    let vm = isolated(program.clone(), 8);
+    let check = |mut tape: Vec<u8>, old: u8| {
+        let state = walk(&t.table, &tape);
+        tape.push(old);
+        assert_eq!(
+            isolated_bytes(&vm, &tape),
+            [state, old + u8::from(state >= t.cut)]
+        );
+    };
+    for m in 0..256 {
+        for old in [0, 31, 127] {
+            check(votes(m), old);
+        }
+    }
+    for tape in &t.examples {
+        for old in 0..128 {
+            check(tape.clone(), old);
+        }
+    }
+    let mut old = 0;
+    for (i, bit) in [0, 1, 1, 0].into_iter().enumerate() {
+        let fee = [8, 120][i % 2];
+        let raw = paid_batch(Policy::Calibrate, 64, fee, &orders(4), 120);
+        let mut input = t.examples[bit].clone();
+        let (state, base) = native(&raw, batch_program(&t.table, 8, false), fee, &input);
+        input.push(old);
+        let (out, cost) = native(&raw, program.clone(), fee, &input);
+        assert_eq!(out, [state[0], old + bit as u8]);
+        old = out[1];
+        println!(
+            "COUNTER bit={bit} sum={old} base={base} cost={cost} delta={}",
+            cost - base
+        );
+    }
+}
