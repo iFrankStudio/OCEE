@@ -356,3 +356,77 @@ fn archive_decide() {
         }
     }
 }
+
+fn carry_program(t: &Tagged, last: bool) -> Program {
+    let mut p = if last {
+        let gate: Vec<u8> = (0..=128)
+            .map(|k| u8::from((64..=68).contains(&k)))
+            .collect();
+        decision(t, &gate)
+    } else {
+        group_program(t, 32, true)
+    };
+    let plan = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let init = plan.instructions.iter_mut().find(|i| i.id == 14).unwrap();
+    init.id = 15;
+    init.op = Op::ConstU32(257);
+    plan.instructions.push(Instruction {
+        id: 14,
+        op: Op::ByteAt(2, 15),
+    });
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn archive_carry() {
+    let t = tagged();
+    let roots = [false, true].map(|last| carry_program(&t, last));
+    let vm = isolated(roots[1].clone(), 8);
+    for k in 0..=32 {
+        let mut tape = sample(&t, k);
+        for previous in 0..=96 {
+            tape.push(previous);
+            let out = isolated_bytes(&vm, &tape);
+            let total = previous + k as u8;
+            assert_eq!(out[32..], [total, u8::from((64..=68).contains(&total))]);
+            tape.pop();
+        }
+    }
+    let raw = [8, 120].map(|f| paid_batch(Policy::Calibrate, 64, f, &orders(4), 120));
+    for path in [[16, 15, 16, 16], [19, 16, 16, 17]] {
+        let mut previous = 0;
+        let mut extra = 0;
+        for (i, k) in path.into_iter().enumerate() {
+            let mut tape = sample(&t, k);
+            let run = |p, input: &[u8]| native(&raw[i % 2], p, [8, 120][i % 2], input);
+            let (states, base) = run(group_program(&t, 32, false), &tape);
+            let program = if i == 0 {
+                decision(&t, &first_gate(true))
+            } else {
+                tape.push(previous);
+                roots[usize::from(i == 3)].clone()
+            };
+            let (out, paid) = run(program, &tape);
+            assert_eq!(states, out[..32]);
+            assert_eq!(out[32], previous + k as u8);
+            previous = out[32];
+            match i {
+                0 => assert_eq!(out[33], 2),
+                3 => assert_eq!(out[33], u8::from((64..=68).contains(&previous))),
+                _ => assert_eq!(out.len(), 33),
+            }
+            if i > 0 {
+                extra += paid - base;
+            }
+            println!(
+                "CARRY step={i} sum={previous} delta={} extra={extra}",
+                paid - base
+            );
+        }
+    }
+}
