@@ -763,6 +763,16 @@ fn event_table(entry_error: u8, recheck_error: u8) -> [u8; 10] {
 
 // Use the exact bytecodes seen by the host. State 10 is absorbing.
 fn event_outcome(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> ([[f64; 2]; 11], f64) {
+    let (total, terminal) = event_distribution(table, start, h, rounds);
+    (total, terminal[10].iter().sum())
+}
+type EventMass = [[f64; 2]; 11];
+fn event_distribution(
+    table: &[u8; 10],
+    start: usize,
+    h: f64,
+    rounds: usize,
+) -> (EventMass, EventMass) {
     let mut mass = [[0.; 2]; 11];
     mass[start] = [0.5, 0.5];
     let mut total = [[0.; 2]; 11];
@@ -788,7 +798,7 @@ fn event_outcome(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> ([[f6
         mass = next.map(|m| change(m, h));
     }
     assert!((total.iter().flatten().sum::<f64>() - rounds as f64).abs() < 1e-7);
-    (total, mass[10].iter().sum())
+    (total, mass)
 }
 fn split_route(options: &[OptionPay], blind: f64) {
     let mut best = [f64::NEG_INFINITY; 2];

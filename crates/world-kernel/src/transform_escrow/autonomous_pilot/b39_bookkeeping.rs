@@ -626,3 +626,85 @@ fn contract_policy_delay() {
         }
     }
 }
+
+fn signals(rule: usize) -> Vec<[f64; 2]> {
+    let table = event_table(10, [2, 10][rule]);
+    let masses = HAZARDS.map(|h| event_distribution(&table, 2, h, 64).1);
+    let rows: Vec<_> = [0, 1, 2, 4, 6, 8, 10]
+        .into_iter()
+        .map(|code| [0, 1].map(|j| masses[j][code].iter().sum::<f64>()))
+        .collect();
+    for j in 0..2 {
+        assert!((rows.iter().map(|pair| pair[j]).sum::<f64>() - 1.).abs() < 1e-8);
+        assert!((rows[6][j] - EXIT_PROBS[rule][j]).abs() < 1e-6);
+    }
+    rows
+}
+
+fn signal_bound(h: f64, dist: &[Vec<[f64; 2]>; 2], fee: f64) -> [f64; 2] {
+    let mut locked = [0.; 2];
+    let mut prev = vec![0.; GRID + 1];
+    let mut next = prev.clone();
+    let mut bounds = [0.; 2];
+    let transitions: Vec<_> = (0..=GRID)
+        .map(|i| {
+            let q = i as f64 / GRID as f64;
+            [0, 1].map(|rule| {
+                dist[rule]
+                    .iter()
+                    .filter_map(|&[a, b]| {
+                        let w = (1. - q) * a + q * b;
+                        (w > 0.).then(|| (w, Move::new(predict(q * b / w, h), GRID)))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for t in 1..=256 {
+        locked = change(locked, h);
+        for j in 0..2 {
+            locked[j] += advantage(1, j);
+        }
+        for (i, row) in transitions.iter().enumerate() {
+            let q = i as f64 / GRID as f64;
+            let mut value = ((1. - q) * locked[0] + q * locked[1]).max(0.);
+            for (r, outcomes) in row.iter().enumerate() {
+                let now = (1. - q) * advantage(r, 0) + q * advantage(r, 1);
+                let future = outcomes
+                    .iter()
+                    .map(|(w, d)| w * d.value(&prev))
+                    .sum::<f64>();
+                value = value.max(now - fee + future);
+            }
+            next[i] = value;
+        }
+        std::mem::swap(&mut prev, &mut next);
+        if t % 128 == 0 {
+            bounds[t / 128 - 1] = prev[GRID / 2];
+        }
+    }
+    bounds
+}
+
+#[test]
+fn contract_policy_signal() {
+    let full = [0, 1].map(signals);
+    let binary = full
+        .each_ref()
+        .map(|rows| vec![rows[6].map(|x| 1. - x), rows[6]]);
+    println!("SIGNAL21 distributions={full:.7?}");
+    for h in [0., 0.0005, 0.001, 0.0025] {
+        let coarse = signal_bound(h, &binary, 28.);
+        let fine = signal_bound(h, &full, 28.);
+        for j in 0..2 {
+            assert!(fine[j] + 1e-6 >= coarse[j]);
+            println!(
+                "INFO21 h={h} t={} binary={:.5} full={:.5} delta={:.5}",
+                128 * (j + 1),
+                coarse[j],
+                fine[j],
+                fine[j] - coarse[j]
+            );
+        }
+    }
+}
