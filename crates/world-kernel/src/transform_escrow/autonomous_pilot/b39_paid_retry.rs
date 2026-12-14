@@ -14,6 +14,7 @@ enum Policy {
     TwoLoss,
     Mean,
     Forecast,
+    Shadow,
 }
 
 // Register 80 is the previous paid balance, 81 the learned retry bit.
@@ -78,7 +79,8 @@ fn participant(policy: Policy, checked: bool) -> Program {
             | Policy::Early
             | Policy::TwoLoss
             | Policy::Mean
-            | Policy::Forecast => Op::Div(15, 80),
+            | Policy::Forecast
+            | Policy::Shadow => Op::Div(15, 80),
             Policy::Always => Op::ConstU32(1),
             Policy::Never => Op::ConstU32(0),
         },
@@ -299,7 +301,7 @@ fn participant(policy: Policy, checked: bool) -> Program {
     }
     if matches!(
         policy,
-        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast
+        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast | Policy::Shadow
     ) {
         let blocks = &mut p.functions[0].blocks;
         for q in blocks.iter_mut() {
@@ -322,13 +324,15 @@ fn participant(policy: Policy, checked: bool) -> Program {
                 "learn" => {
                     q.params.insert(0, u(81));
                     q.instructions.push(i(17, Op::ConstU32(0)));
-                    let loss =
-                        if matches!(policy, Policy::TwoLoss | Policy::Mean | Policy::Forecast) {
-                            q.instructions.push(i(18, Op::Add(81, 16)));
-                            18
-                        } else {
-                            16
-                        };
+                    let loss = if matches!(
+                        policy,
+                        Policy::TwoLoss | Policy::Mean | Policy::Forecast | Policy::Shadow
+                    ) {
+                        q.instructions.push(i(18, Op::Add(81, 16)));
+                        18
+                    } else {
+                        16
+                    };
                     q.instructions.push(i(19, Op::EqU32(loss, 17)));
                     q.terminator = Terminator::Branch {
                         condition: 19,
@@ -337,7 +341,10 @@ fn participant(policy: Policy, checked: bool) -> Program {
                         if_false: "round".into(),
                         // For Mean, 80 remains the initial balance. The exploration
                         // bit 81 is cleared after the first paid observation.
-                        false_args: if matches!(policy, Policy::Mean | Policy::Forecast) {
+                        false_args: if matches!(
+                            policy,
+                            Policy::Mean | Policy::Forecast | Policy::Shadow
+                        ) {
                             vec![80, 17]
                         } else {
                             vec![15, 16]
@@ -348,7 +355,7 @@ fn participant(policy: Policy, checked: bool) -> Program {
             }
         }
     }
-    if policy == Policy::Forecast {
+    if matches!(policy, Policy::Forecast | Policy::Shadow) {
         // Register 84 is the most recent start balance, then the predicted
         // admission cost. No price or row count is passed to the decision.
         let blocks = &mut p.functions[0].blocks;
@@ -395,7 +402,11 @@ fn participant(policy: Policy, checked: bool) -> Program {
             "forecast",
             vec![u(84), u(15), u(80), u(81)],
             vec![
-                i(1, Op::Div(15, 84)),
+                // Equal-size ablation: divide a strictly positive estimate by itself.
+                i(
+                    1,
+                    Op::Div(if policy == Policy::Shadow { 84 } else { 15 }, 84),
+                ),
                 i(2, Op::ConstU32(0)),
                 i(3, Op::EqU32(1, 2)),
             ],
@@ -599,7 +610,7 @@ fn schedule(
     }
     let early = matches!(
         policy,
-        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast
+        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast | Policy::Shadow
     );
     let denied = balances.last().is_some_and(|&n| n < 128) && balances.len() == 2 * paid + 2;
     assert_eq!(
@@ -760,6 +771,36 @@ fn paid_retry_size_reversal() {
                 forecast.paid,
                 if size == 16 && next.is_none() { 6 } else { 1 }
             );
+        }
+    }
+}
+
+#[test]
+fn paid_retry_forecast_ablation() {
+    for (size, funds, other) in [(16, 992, 64), (64, 1064, 16)] {
+        for next in [None, Some(other)] {
+            let play = |policy| {
+                schedule(
+                    policy,
+                    [5, 600, 600, 600, 600, 600],
+                    Some(size),
+                    funds,
+                    true,
+                    true,
+                    next,
+                )
+            };
+            let active = play(Policy::Forecast);
+            let shadow = play(Policy::Shadow);
+            assert_eq!(&active.balances[..3], &shadow.balances[..3]);
+            assert_eq!(shadow.paid, if next.unwrap_or(size) == 16 { 6 } else { 1 });
+            if size == 16 {
+                assert_eq!(active.left, shadow.left);
+            } else if next.is_some() {
+                assert!(shadow.left > active.left);
+            } else {
+                assert!(shadow.left < active.left);
+            }
         }
     }
 }
