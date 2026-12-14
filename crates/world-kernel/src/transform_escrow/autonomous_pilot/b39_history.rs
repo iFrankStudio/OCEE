@@ -133,6 +133,7 @@ const PREFIX_FEES: [(usize, f64); 8] = [
 
 pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
     for (n, cut) in GATES {
+        lifetime(n, cut, signal, payoff, fixed);
         for k in 0..=n {
             let [a, b] = signal.map(|s| s.powi(k as i32) * (1. - s).powi((n - k) as i32));
             assert_eq!(k <= cut, a * payoff[0] + b * payoff[1] > 0.);
@@ -255,5 +256,49 @@ fn history_packed() {
             daily = new;
             state = both;
         }
+    }
+}
+
+// If the type was redrawn, refusing a task forgoes its unconditional payoff.
+fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
+    let mut skip = [0.; 2];
+    let mut combinations = 1.;
+    for k in 0..=n {
+        if k > cut {
+            for (j, p) in signal.iter().enumerate() {
+                skip[j] += combinations * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.;
+            }
+        }
+        combinations *= (n - k) as f64 / (k + 1) as f64;
+    }
+    let fresh = -(skip[0] * payoff[0] + skip[1] * payoff[1]);
+    let stale = -(skip[0] + skip[1]) * fixed[0];
+    assert!((fresh - (fixed[n] - fixed[0])).abs() < 1e-8);
+    let initial = match n {
+        64 => 792.,
+        128 => 1454.,
+        _ => unreachable!(),
+    };
+    for hazard in [0., 0.001, 0.0025, 0.005, 0.01, 0.02, 0.05, 1.] {
+        let mut retained = 1.;
+        let mut total = -initial;
+        let mut best = (0., 0);
+        let mut first = None;
+        for t in 1..=256 {
+            total += retained * fresh + (1. - retained) * stale - f64::from(u8::from(t > 1));
+            if total > best.0 {
+                best = (total, t);
+                first.get_or_insert(t);
+            }
+            retained *= 1. - hazard;
+        }
+        if hazard == 0. {
+            assert_eq!(first, Some(if n == 64 { 70 } else { 75 }));
+            assert_eq!(best.1, 256);
+        }
+        if hazard == 1. {
+            assert!((total - (fresh - initial + 255. * (stale - 1.))).abs() < 1e-8);
+        }
+        println!("DRIFT19 n={n} hazard={hazard} first={first:?} best={best:.4?} full={total:.4} skip={skip:.5?}");
     }
 }
