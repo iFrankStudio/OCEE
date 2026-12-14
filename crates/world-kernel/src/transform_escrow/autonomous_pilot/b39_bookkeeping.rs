@@ -834,3 +834,93 @@ fn contract_policy_budget() {
         );
     }
 }
+
+// Evaluate all last-record thresholds on the same first 24 observations.
+fn limited_values(table: &[u8], initial: u8, h: f64, v: &[[f64; 2]], fee: i64) -> Vec<f64> {
+    let mut active = vec![[0.; 2]; table.len() / 2];
+    active[initial as usize / 2] = [0.5; 2];
+    let mut next = active.clone();
+    let mut retained = 0.;
+    for d in 1..=24 {
+        let future = v[v.len() - 1 - d];
+        let value = |w: [f64; 2]| w[0] * future[0] + w[1] * future[1];
+        next.fill([0.; 2]);
+        for (i, w) in active.iter().enumerate() {
+            retained -= fee as f64 * (w[0] + w[1]);
+            for flag in 0..2 {
+                let after = change(
+                    [0, 1].map(|j| {
+                        let p = EXIT_PROBS[0][j];
+                        w[j] * if flag == 1 { p } else { 1. - p }
+                    }),
+                    h,
+                );
+                match table[2 * i + flag] {
+                    KEEP => (),
+                    SWITCH_RULE => retained += value(after),
+                    id => {
+                        for j in 0..2 {
+                            next[id as usize / 2][j] += after[j];
+                        }
+                    }
+                }
+            }
+        }
+        if d == 24 {
+            let mut scores = vec![retained; next.len() + 1];
+            for i in (0..next.len()).rev() {
+                scores[i] = scores[i + 1] + value(next[i]);
+            }
+            return scores;
+        }
+        std::mem::swap(&mut active, &mut next);
+    }
+    unreachable!()
+}
+
+#[test]
+fn contract_policy_prior() {
+    let rates = [0.0005, 0.0025];
+    for (t, base, expected) in [(128, (2, 14, 4), 41.420), (256, (5, 15, 4), 126.869)] {
+        let v = rates.map(|h| lock_values(t, h));
+        let mut options = vec![((0, 0, 0, 0), [0.; 2])];
+        for ((a, b), tariff) in LIMITS.into_iter().zip(TARIFFS) {
+            for l in 1..a + b {
+                let u = a + b - l;
+                for penalty in 2..=7 {
+                    let table = weighted(l, u, penalty);
+                    let score = |h, v: &[[f64; 2]]| {
+                        limited_values(&table, code(0, l, u), h, v, tariff - 44)
+                    };
+                    let [low, high] = [0, 1].map(|j| score(rates[j], &v[j]));
+                    if (l, u, penalty) == base {
+                        let check = score(0.001, &lock_values(t, 0.001));
+                        assert!((check[(9 + l - 1) as usize] - expected).abs() < 0.001);
+                        println!(
+                            "FIX21 t={t} low={:.3} high={:.3}",
+                            low[(9 + l - 1) as usize],
+                            high[(9 + l - 1) as usize]
+                        );
+                    }
+                    for (i, (x, y)) in low.into_iter().zip(high).enumerate() {
+                        options.push(((l, u, penalty, i as i16 - l + 1), [x, y]));
+                    }
+                }
+            }
+        }
+        let known = [0, 1].map(|j| options.iter().map(|(_, w)| w[j]).fold(0., f64::max));
+        let robust = options
+            .iter()
+            .map(|(_, w)| w[0].min(w[1]))
+            .fold(0., f64::max);
+        for p in [0.25, 0.5, 0.75] {
+            let mean = |w: [f64; 2]| p * w[0] + (1. - p) * w[1];
+            let (rule, w) = options
+                .iter()
+                .max_by(|a, b| mean(a.1).total_cmp(&mean(b.1)))
+                .unwrap();
+            assert!(mean(*w) >= robust - 1e-8 && mean(*w) <= mean(known) + 1e-8);
+            println!("PRIOR21 t={t} p={p} rule={rule:?} outcomes={w:.3?} net={:.3} known={:.3} robust={robust:.3}",mean(*w),mean(known));
+        }
+    }
+}
