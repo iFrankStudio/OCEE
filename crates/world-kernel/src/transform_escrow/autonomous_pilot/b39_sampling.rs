@@ -358,3 +358,90 @@ fn sampling_outside_option() {
         assert_eq!(batch.total(), if fee == 8 { 2431 } else { 4080 });
     }
 }
+fn priced_market(
+    t: &str,
+    c: Counts,
+    fee: i64,
+    entry: &[Program; 2],
+    later: &[Program; 2],
+) -> Trial {
+    let mut memory = boundary(c);
+    let mut path = String::new();
+    let mut net = 0;
+    let mut skip = 0;
+    for (i, s) in t.bytes().enumerate() {
+        if skip > 0 {
+            skip -= 1;
+            net -= 777;
+            path.push('-');
+            continue;
+        }
+        let x = usize::from(s == b'H');
+        let ps = if i == 0 { entry } else { later };
+        let mut input = vec![0];
+        input.extend(&memory);
+        let (Value::Bytes(raw), _) = ocee_organism_vm::run_isolated(&ps[x], input, 10000).unwrap()
+        else {
+            panic!("receipt")
+        };
+        memory = raw[4..].to_vec();
+        skip = memory[8];
+        net += [449, -1200][x] - fee;
+        path.push(s as char);
+    }
+    Trial { path, memory, net }
+}
+
+#[test]
+fn sampling_reprice() {
+    for fee in [0, 10, 47, 137, 266] {
+        let [entry, audit] = [false, true].map(|paired| {
+            let mut p = probe_root(Some((1226 - fee, 423 + fee, true)));
+            if !paired {
+                let block = p.functions[0]
+                    .blocks
+                    .iter_mut()
+                    .find(|b| b.id == "count")
+                    .unwrap();
+                block
+                    .instructions
+                    .iter_mut()
+                    .find(|i| i.id == 69)
+                    .unwrap()
+                    .op = Op::Div(15, 12);
+            }
+            [8, 120].map(|f| isolated(p.clone(), f))
+        });
+        let mut gains = [[0.0; 2]; 2];
+        for mask in 0..128 {
+            let bit = |i: i32| if mask & (1 << i) == 0 { 'C' } else { 'H' };
+            let a = format!("C{}", bit(0));
+            let b = format!("C{}", bit(1));
+            let t = format!("C{}{}{}{}{}", bit(2), bit(3), bit(4), bit(5), bit(6));
+            let run = |t: &str, c, later: &[Program; 2]| {
+                priced_market(t, c, i64::from(fee), &entry, later)
+            };
+            let x = run(&a, [0; 4], &entry);
+            let y = run(&b, prior(&x), &entry);
+            let raw = 4490 - 1649 * format!("{a}{b}{t}").matches('H').count() as i64;
+            let k = flips(&a) + flips(&b);
+            let h = flips(&t);
+            for (j, arm) in [&entry, &audit].into_iter().enumerate() {
+                let delta = (x.net + y.net + run(&t, prior(&y), arm).net - raw) as f64;
+                gains[0][j] += weight(k + h, 7) * delta;
+                gains[1][j] += weight(k, 2) * weight(h, 5) * delta;
+            }
+        }
+        if fee == 266 {
+            for (row, target) in gains
+                .iter()
+                .zip([[-2358.738095, -2429.12619], [-2701.997222, -2605.883333]])
+            {
+                for (value, expected) in row.iter().zip(target) {
+                    assert!((value - expected).abs() < 1e-5);
+                }
+            }
+        }
+        println!("REPRICED fee={fee} vs_raw={gains:?}");
+    }
+}
