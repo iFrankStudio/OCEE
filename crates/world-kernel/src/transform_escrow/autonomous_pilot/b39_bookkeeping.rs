@@ -2665,14 +2665,7 @@ fn recovery_value(env: &Pause, table: &[u8], carry: f64, fee: f64) -> f64 {
 
 #[test]
 fn cohort_policy_recover() {
-    let mut table = vec![];
-    for hit in 0..4 {
-        for miss in 0..8 {
-            let id = 2 * (8 * hit + miss);
-            table.push(if hit == 3 { SWITCH_RULE } else { id + 16 });
-            table.push(if miss == 7 { KEEP } else { id + 2 });
-        }
-    }
+    let table = recovery_table();
     let root = decision_vm(&table);
     let vm = isolated(root.clone(), 120);
     for id in (0..64).step_by(2) {
@@ -2732,5 +2725,128 @@ fn cohort_policy_recover() {
         let groups = net - gain(14., price);
         let combined = (stable.net + moving.net) / 2. + net;
         println!("RECOVER23 flip={flip} price={price} gain={net:.6} groups={groups:.6} extra={:.5} combined={combined:.6}",net/groups);
+    }
+}
+fn recovery_table() -> Vec<u8> {
+    let mut table = vec![];
+    for hit in 0..4 {
+        for miss in 0..8 {
+            let id = 2 * (8 * hit + miss);
+            table.push(if hit == 3 { SWITCH_RULE } else { id + 16 });
+            table.push(if miss == 7 { KEEP } else { id + 2 });
+        }
+    }
+    table
+}
+
+// At each age, keep the joint probability of first resuming and the next h.
+// The twin follows exactly the same h process independently of any signal.
+#[derive(Default, Clone, Copy)]
+struct Matched {
+    resume: [f64; 2],
+    twin: [f64; 2],
+}
+fn restart_law(flip: f64, both: [f64; 2], initial: usize) -> Vec<Matched> {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let mut w = [[0.; 2]; 32];
+    w[0][initial] = 1.;
+    let mut twin = w[0];
+    let mut law = vec![Matched::default(); 2048];
+    for age in 1..2048 {
+        let mut next = [[0.; 2]; 32];
+        let mut resume = [0.; 2];
+        for i in 0..32 {
+            for j in 0..2 {
+                let x = w[i][j];
+                next[i][j] += x * (1. - first);
+                if i < 24 {
+                    next[i + 8][j] += x * both[j];
+                } else {
+                    resume[j] += x * both[j];
+                }
+                if i % 8 < 7 {
+                    next[i + 1][j] += x * (first - both[j]);
+                }
+            }
+        }
+        w = next.map(|x| change(x, flip));
+        twin = change(twin, flip);
+        law[age] = Matched {
+            resume: change(resume, flip),
+            twin,
+        };
+    }
+    law
+}
+
+#[test]
+fn cohort_policy_matched() {
+    let stable = Pause::new(0.);
+    let signal = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let table = recovery_table();
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let envs = [&stable, &moving];
+        let gross = envs
+            .map(|e| recovery_value(e, &table, 0., 0.))
+            .iter()
+            .sum::<f64>()
+            / 2.;
+        let net = envs
+            .map(|e| recovery_value(e, &table, 13., 35.))
+            .iter()
+            .sum::<f64>()
+            / 2.;
+        for null in [false, true] {
+            let both = if null {
+                [(signal[0] + signal[1]) / 2.; 2]
+            } else {
+                signal
+            };
+            let law = envs.map(|e| [0, 1].map(|j| restart_law(e.flip, both, j)));
+            let mut real = 0.;
+            let mut random = 0.;
+            let mut stops = 0.;
+            let mut restarts = 0.;
+            for r in 1..2048 {
+                let population = envs
+                    .iter()
+                    .map(|e| e.stop[r].iter().sum::<f64>())
+                    .sum::<f64>()
+                    / 2.;
+                if population <= 0. {
+                    continue;
+                }
+                stops += population;
+                let mut matched = 0.;
+                for age in 1..=r.min(law[0][0].len() - 1) {
+                    let mut resumed = 0.;
+                    let mut unselected = 0.;
+                    for z in 0..2 {
+                        let reward = envs[z].future[r - age];
+                        for j in 0..2 {
+                            let w = envs[z].stop[r][j] / 2.;
+                            let pair = law[z][j][age];
+                            for k in 0..2 {
+                                resumed += w * pair.resume[k];
+                                real += w * pair.resume[k] * reward[k];
+                                unselected += w * pair.twin[k] * reward[k];
+                            }
+                        }
+                    }
+                    let chance = resumed / population;
+                    matched += chance;
+                    restarts += resumed;
+                    random += chance * unselected;
+                }
+                assert!(matched <= 1. + 1e-9);
+            }
+            if null {
+                assert!((real - random).abs() < 1e-7);
+            } else {
+                assert!((real - gross).abs() < 1e-6);
+            }
+            println!("MATCH23 flip={flip} null={null} rate={:.7} real={real:.6} random={random:.6} selection={:.6} cost={:.6}",restarts/stops,real-random,gross-net);
+        }
     }
 }
