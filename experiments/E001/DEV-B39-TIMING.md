@@ -81,3 +81,54 @@ Select-String '^(CHAIN|REVERSAL|COMPACT|PLAN|PROTECTED|SPACE|POOLED|DEPLOY|EXIT|
 ### 适用范围
 
 时点记忆限定为每批最多一次变化，且首次真实变化能在已购买验证时被看见。分界来自 10n；11g 起两种模式的余额比较来自自己的账本。价格、任务数量、目标标签与表大小都固定。精简程序的成本优势说明，当前证据支持个体能按经验改变选择，但不支持把这种机制宣称为通用最优策略。
+
+## 11k 区分偶发损失和持续反转
+
+固定 11j 两批晚变校准净额 −420 A。后六批穷举 64 种早晚序列，用原生实测 M（早 −1347，晚 +116）、检查 M（早 −1417，晚 +46）与 R（两者 +23）逐步结算。对照 11j 四条原生链。比较永久关闭、亏损后撤回、校准后固定恢复。分别考察独立同分布早变概率 q 和第三批起全程反转的概率 p，其余情形全晚变。求期望收益与两个固定选择的交点。这是离线敏感性分析，不把概率传给个体。
+
+### 可复算结果
+
+校准后始终 R 的八批净额为 −282 A。始终 M 在两种模型下的期望都是 276−8778x，其中 x 是后六批每批出现早变的边际概率。
+
+- 独立模型中，撤回方案的期望为 −282 + (23−1463q)×Σ(1−q)^j，j 从 0 到 5。只有仍在监测时才有相对 R 的差额。与 R 的交点约 1.57%，与 M 的交点约 16.19%。每个决策只能依赖过去，而下一批独立，固定选择中较优的单批期望已是上界，监测还要付费。
+- 持续反转模型中，撤回方案期望为 −144−1578p。与始终 M 的交点为 420/7200，与始终 R 的交点为 138/1578。只有 5.83% < p < 8.75% 左右才同时优于两个校准后的固定选择。区间内仍亏损，且不包括免校准的固定策略。该结论依赖两批校准、六批执行的固定期限。
+
+```powershell
+$checks=@{0=-144;1=-1722;32=-1607;63=-1722}
+$cases=foreach($mask in 0..63){
+    $plain=-420
+    $guarded=-420
+    $switched=$false
+    $early=0
+    foreach($j in 0..5){
+        $hit=($mask -band (1 -shl $j)) -ne 0
+        if($hit){$early++}
+        $plain+=116-1463*[int]$hit
+        if($switched){$guarded+=23}
+        else{
+            $guarded+=46-1463*[int]$hit
+            $switched=$hit
+        }
+    }
+    if($checks.ContainsKey($mask) -and $checks[$mask] -ne $guarded){throw 'Native mismatch'}
+    [pscustomobject]@{mask=$mask;early=$early;plain=$plain;guarded=$guarded;recover=-282}
+}
+$cases | Export-Csv experiments/E001/local/B39-11k.csv -NoTypeInformation -Encoding utf8
+$grid=foreach($i in 0..1000){
+    $q=$i/1000.0
+    $avg=0.0
+    $mass=0.0
+    foreach($case in $cases){
+        $w=[Math]::Pow($q,$case.early)*[Math]::Pow(1-$q,6-$case.early)
+        $avg+=$w*$case.guarded
+        $mass+=$w
+    }
+    $expectedM=276-8778*$q
+    if([Math]::Abs($mass-1) -gt 1e-9 -or $avg -gt [Math]::Max(-282.0,$expectedM)+1e-8){throw 'IID bound failed'}
+    $persistent=(1-$q)*$cases[0].guarded+$q*$cases[63].guarded
+    if($persistent -gt $expectedM -and $persistent -gt -282){$q}
+}
+$grid | Measure-Object -Minimum -Maximum
+```
+
+四条 11j 原生结果对应掩码 0、1、32、63，最低位为第三批。1001 个概率网格点均通过概率和与独立模型上界检查。持续反转模型中 0.059–0.087 共 29 个网格点满足严格优势。
