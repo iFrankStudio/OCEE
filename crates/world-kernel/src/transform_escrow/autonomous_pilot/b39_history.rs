@@ -237,12 +237,12 @@ fn history_packed() {
     }
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
     let mut price = None;
-    for k in [10, 11] {
+    for (cut, k) in [(10, 10), (10, 11), (11, 11), (11, 12)] {
         let tape: Vec<u8> = (0..128)
             .flat_map(|i| [0, if i < k { 8 } else { 7 }])
             .collect();
-        let (mut state, first) = native(&raw, choose(128, 10), 120, &tape);
-        let bit = u8::from(k <= 10);
+        let (mut state, first) = native(&raw, choose(128, cut), 120, &tape);
+        let bit = u8::from(k <= cut);
         assert_eq!(state, [bit]);
         let mut daily = vec![0];
         for step in 1..=2 {
@@ -252,7 +252,7 @@ fn history_packed() {
             assert_eq!(both, [new[0] * 2 + bit]);
             let extra = combined - regular;
             assert_eq!(*price.get_or_insert(extra), extra);
-            println!("PACK19 k={k} step={step} state={both:?} first={first} regular={regular} combined={combined} extra={extra}");
+            println!("PACK19 cut={cut} k={k} step={step} state={both:?} first={first} regular={regular} combined={combined} extra={extra}");
             daily = new;
             state = both;
         }
@@ -262,15 +262,28 @@ fn history_packed() {
 // If the type was redrawn, refusing a task forgoes its unconditional payoff.
 fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
     let mut skip = [0.; 2];
+    let mut tails = vec![[0.; 2]; n + 1];
     let mut combinations = 1.;
     for k in 0..=n {
-        if k > cut {
-            for (j, p) in signal.iter().enumerate() {
-                skip[j] += combinations * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.;
+        for (j, p) in signal.iter().enumerate() {
+            let mass = combinations * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.;
+            if k > cut {
+                skip[j] += mass;
             }
+            tails[k][j] = mass;
         }
         combinations *= (n - k) as f64 / (k + 1) as f64;
     }
+    // tails[k] holds joint refusal probabilities for an entry cutoff k.
+    let mut sum = [0.; 2];
+    for row in tails.iter_mut().rev() {
+        let mass = *row;
+        *row = sum;
+        for j in 0..2 {
+            sum[j] += mass[j];
+        }
+    }
+    assert!(sum.iter().all(|w| (w - 0.5).abs() < 1e-8));
     let fresh = -(skip[0] * payoff[0] + skip[1] * payoff[1]);
     let stale = -(skip[0] + skip[1]) * fixed[0];
     assert!((fresh - (fixed[n] - fixed[0])).abs() < 1e-8);
@@ -292,7 +305,30 @@ fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f
             }
             retained *= 1. - hazard;
         }
+        let exposure = if hazard == 0. {
+            256.
+        } else {
+            (1. - retained) / hazard
+        };
+        let mut retuned = (f64::NEG_INFINITY, 0);
+        for (k, &[a, b]) in tails.iter().enumerate() {
+            let value = -exposure * (a * payoff[0] + b * payoff[1])
+                - (256. - exposure) * (a + b) * fixed[0]
+                - initial
+                - 255.;
+            if k == cut {
+                assert!((value - total).abs() < 1e-7);
+            }
+            if value > retuned.0 {
+                retuned = (value, k);
+            }
+        }
+        println!(
+            "TUNE19 n={n} hazard={hazard} best={retuned:.5?} chosen={:.5}",
+            retuned.0.max(0.)
+        );
         if hazard == 0. {
+            assert_eq!(retuned.1, cut);
             assert_eq!(first, Some(if n == 64 { 70 } else { 75 }));
             assert_eq!(best.1, 256);
         }
