@@ -299,7 +299,7 @@ fn sampling_deploy() {
 fn sampling_scope() {
     let ps = probes();
     let audit = [8, 120].map(|fee| isolated(renewal_probe(true, Pairing::Always), fee));
-    let mut totals = [[0.0; 6]; 2];
+    let mut totals = [[0.0; 9]; 2];
     for mask in 0..128 {
         let bit = |i: i32| if mask & (1 << i) == 0 { 'C' } else { 'H' };
         let a = format!("C{}", bit(0));
@@ -329,6 +329,11 @@ fn sampling_scope() {
             }
             row[4] += w * (train + plain.net) as f64;
             row[5] += w * raw as f64;
+            let meters = |trial: &Trial| trial.path.bytes().filter(|&s| s != b'-').count();
+            let training = meters(&first) + meters(&second);
+            row[6] += w * (training + meters(&plain)) as f64;
+            row[7] += w * (training + meters(&paired)) as f64;
+            row[8] += w * (6790 - 2576 * format!("{a}{b}{t}").matches('H').count() as i64) as f64;
         }
     }
     for (j, row) in totals.iter().enumerate() {
@@ -336,5 +341,20 @@ fn sampling_scope() {
         assert!((row[3] - 1.0 / 3.0).abs() < 1e-9);
         assert!((row[2] / row[3] - [-194.3, 327.5][j]).abs() < 1e-8);
         println!("SCOPE model={j} summary={row:?}");
+        for pair in 0..=1 {
+            let net = row[4] + pair as f64 * row[1];
+            let refund = (row[5] - net) / row[6 + pair];
+            println!(
+                "OPT_OUT model={j} pair={pair} refund={refund} free={}",
+                net + 266.0 * row[6 + pair]
+            );
+        }
+    }
+}
+#[test]
+fn sampling_outside_option() {
+    for fee in [8, 120] {
+        let batch = paid_batch(Policy::Calibrate, 64, fee, &orders(4), 120);
+        assert_eq!(batch.total(), if fee == 8 { 2431 } else { 4080 });
     }
 }
