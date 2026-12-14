@@ -97,6 +97,9 @@ fn experiment(budget: u64, reserve: Option<u32>, fill: Option<u8>) -> Run {
     measure(budget, reserve, fill, false)
 }
 fn measure(budget: u64, reserve: Option<u32>, fill: Option<u8>, late: bool) -> Run {
+    scenario(budget, reserve, fill, late, false)
+}
+fn scenario(budget: u64, reserve: Option<u32>, fill: Option<u8>, late: bool, drain: bool) -> Run {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
@@ -145,6 +148,10 @@ fn measure(budget: u64, reserve: Option<u32>, fill: Option<u8>, late: bool) -> R
                     .unwrap();
                 assert_eq!(left, budget - t.fees);
                 balance = Some(left);
+                if drain {
+                    t.write("/self/b39-other-work", vec![1; 16]);
+                    assert_eq!(left - (budget - t.fees), 3);
+                }
             }
             Some(Action::Read { key, .. }) => {
                 assert_eq!(key, META);
@@ -210,7 +217,7 @@ fn measure(budget: u64, reserve: Option<u32>, fill: Option<u8>, late: bool) -> R
         packet(if published { Rule::First } else { old }, &data)
     );
     assert_eq!(t.w.snapshot_json(), t.replay.snapshot_json());
-    println!("B39_BUDGET late={late} fill={fill:?} budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
+    println!("B39_BUDGET drain={drain} late={late} fill={fill:?} budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
     Run {
         outcome,
         paid: t.fees,
@@ -271,4 +278,37 @@ fn budget_after_reread() {
     assert!(costs.iter().max().unwrap() - costs.iter().min().unwrap() < 75);
     let low = measure(3000, Some(1900), None, true);
     assert_eq!(low.outcome, Outcome::Exit);
+}
+
+#[test]
+fn budget_holdout() {
+    for value in [9, 10, 100, 199] {
+        let eval = |n| measure(n, Some(1864), Some(value), true);
+        let calibration = eval(5000);
+        let before = 5000 - calibration.balance.unwrap();
+        let below = eval(before + 1863);
+        assert_eq!(below.balance, Some(1863));
+        assert_eq!(below.outcome, Outcome::Exit);
+        let edge = eval(before + 1864);
+        assert_eq!(edge.balance, Some(1864));
+        assert_eq!(
+            edge.outcome,
+            if calibration.paid <= before + 1864 {
+                Outcome::Complete
+            } else {
+                Outcome::Exhausted
+            }
+        );
+    }
+}
+
+#[test]
+fn budget_stale_balance() {
+    let eval = |budget, limit, drain| scenario(budget, Some(limit), Some(255), true, drain);
+    assert_eq!(eval(3629, 1864, false).outcome, Outcome::Complete);
+    let stale = eval(3629, 1864, true);
+    assert!(stale.published);
+    assert_eq!(stale.outcome, Outcome::Exhausted);
+    assert_eq!(eval(3629, 1867, true).outcome, Outcome::Exit);
+    assert_eq!(eval(3632, 1867, true).outcome, Outcome::Complete);
 }
