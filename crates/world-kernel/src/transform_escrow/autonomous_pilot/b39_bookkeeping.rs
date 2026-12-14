@@ -522,3 +522,56 @@ fn contract_policy_link() {
         );
     }
 }
+
+fn timer_vm() -> Program {
+    let mut root = running(None);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    // Register 10 is constant one. Do not use the exit flag in register 13.
+    plan.instructions
+        .iter_mut()
+        .find(|x| x.id == 22)
+        .unwrap()
+        .op = Op::Sub(21, 10);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn contract_policy_clock() {
+    let timer = timer_vm();
+    let vm = isolated(timer.clone(), 120);
+    for ticks in 1..=255 {
+        for x in [0, 1, 2, 4, 6, 8, 10] {
+            assert_eq!(
+                isolated_bytes(&vm, &[x, ticks]),
+                [u8::from(x == 10), ticks - 1]
+            );
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let mut remaining = 3;
+    for x in [10, 1, 10] {
+        assert!(remaining > 0);
+        let (out, paid) = native(&raw, timer.clone(), 120, &[x, remaining]);
+        assert_eq!(out, [u8::from(x == 10), remaining - 1]);
+        remaining = out[1];
+        println!(
+            "CLOCK21 remaining={remaining} base={base} paid={paid} extra={}",
+            paid - base
+        );
+    }
+    assert_eq!(remaining, 0);
+    let (out, price) = native(
+        &raw,
+        decision_vm(&weighted(2, 14, 4)),
+        120,
+        &[10, code(0, 2, 14)],
+    );
+    assert_eq!(out, [1, code(1, 2, 14)]);
+    assert_eq!(price, 72);
+}
