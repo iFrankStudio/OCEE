@@ -630,6 +630,11 @@ fn solve_pair(
             }
         }
     }
+    if mode == "protected" {
+        for x in ends {
+            assert!(x.wrong <= 0.1 * x.buy + 1e-10);
+        }
+    }
     let net = (ends[0].net + ends[1].net) / 2.;
     let depth = (ends[0].rounds + ends[1].rounds) / 2.;
     if mode == "short" {
@@ -916,6 +921,12 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             .iter()
             .map(|stage| adjusted(stage, rows, z))
             .collect();
+        let mut protected = changed.clone();
+        for stage in &mut protected {
+            for k in 0..stage.rule.len() {
+                alternative_purchase(stage, rows, k, false);
+            }
+        }
         for (name, scale, prices) in [
             ("shared", 1., [113., 123., 129., 135.]),
             ("dedicated", 2., [366., 376., 382., 388.]),
@@ -924,9 +935,15 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             let (good, bad) = solve_pair(stages, rows[50][1], name, fees, false);
             let frozen = scale * ((1. - z) * good + z * bad);
             let net = scale * solve(&changed, rows[50][1], "updated", fees, true);
+            let safe = scale * solve(&protected, rows[50][1], "protected", fees, true);
+            println!(
+                "SAFE18 z={z} name={name} delta={:.5} net={safe:.5} chosen={:.5}",
+                safe - net,
+                safe.max(0.)
+            );
             if z == 0.05 {
                 let mut repaired = changed.clone();
-                alternative_purchase(&mut repaired[0], rows);
+                alternative_purchase(&mut repaired[0], rows, 17, true);
                 let adjusted_pay = scale * solve(&repaired, rows[50][1], "repair", fees, true);
                 assert!(adjusted_pay + 1e-8 >= net);
                 println!("LOCAL18 name={name} new={adjusted_pay:.6} previous={net:.6}");
@@ -985,9 +1002,8 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
     }
 }
 
-fn alternative_purchase(stage: &mut Stage, rows: &[PolicyPair]) {
-    let k = 17;
-    assert_eq!(stage.actions[k], 0);
+fn alternative_purchase(stage: &mut Stage, rows: &[PolicyPair], k: usize, trace: bool) {
+    stage.actions[k] = 0;
     let skip = stage.rule[k][0];
     let z = stage.expiry;
     let mut best = 0.;
@@ -1023,5 +1039,7 @@ fn alternative_purchase(stage: &mut Stage, rows: &[PolicyPair]) {
         stage.reset_error[k] = bad;
     }
     assert_eq!(stage.rule[k][0], skip);
-    println!("REPAIR18 candidate={candidate:.6?} average={best:.6}");
+    if trace {
+        println!("REPAIR18 candidate={candidate:.6?} average={best:.6}");
+    }
 }

@@ -2,7 +2,7 @@
 
 ## 18a 在已有状态中标记支持位
 
-基线 d4d6a39。沿用 DEV-B39-RETENTION.md 16e、17b 与 17l。每条档案来自 8 个市场的分类票，而非单笔交易。先验类别重抽率 10%、50%，256 对组。把第 8 票后更支持低重抽率的可达状态移到表尾（相等判低），零状态仍在首位。假设只改编码即可从交易返回字节同时恢复完整状态和支持位。比较 226 字节原表与重编码表，隔离 VM 穷举 256 个输入，核对每个状态转移、两种类别的支持率。原生按 16f 条件，支持与不支持各一组，对照不读、原表与重编码，共 6 批。重放、路径与费用一致才认为标记无额外支出。区分专为档案新算一条与本来就会执行 8 票判定的增量。没有将输出持久化。所有 18 系列从项目根目录运行，设 RUST_MIN_STACK=16777216，cargo test --offline --locked -p ocee-world-kernel --lib archiving:: -- --nocapture --test-threads=3。日志和核账 CSV 放 experiments/E001/local，核账沿用 17f 按各轮实际批数。
+基线 d4d6a39。沿用 DEV-B39-RETENTION.md 16e、17b 与 17l。每条档案来自 8 个市场的分类票，而非单笔交易。先验类别重抽率 10%、50%，256 对组。把第 8 票后更支持低重抽率的可达状态移到表尾（相等判低），零状态仍在首位。假设只改编码即可从交易返回字节同时恢复完整状态和支持位。比较 226 字节原表与重编码表，隔离 VM 穷举 256 个输入，核对每个状态转移、两种类别的支持率。原生按 16f 条件，支持与不支持各一组，对照不读、原表与重编码，共 6 批。重放、路径与费用一致才认为标记无额外支出。区分专为档案新算一条与本来就会执行 8 票判定的增量。没有将输出持久化。原生程序用 archiving:: 筛选，计价模型由 sequence_reprice 调用。日志和核账 CSV 放 experiments/E001/local，核账沿用 17f 按各轮实际批数。
 
 ## 18b 逐轮原生累加
 
@@ -14,7 +14,7 @@
 
 ## 18d 同一程序输出首段动作
 
-基线 e1b9291 后的 18c。固定 17l 的 16、18、19 续读、17 买、其余不买。沿用 18c 的 32 条循环，返回 32 个完整状态、累计支持数和动作码。隔离核对所有 33 个计数的正反序，原生在 15–20 各测一次，交替费用 8、120，各与相同票串不维护计数的程序和两种共同交易基线比较，共 14 批。作为仅用 32 条的对照，17e 短规则可用同长表将续读码换成不买，另测一个续读点，合计 15 批。检验短规则维护费用能否低于独立读取预打包档案的 158 A。
+基线 ba47f1f。固定 17l 的 16、18、19 续读、17 买、其余不买。沿用 18c 的 32 条循环，返回 32 个完整状态、累计支持数和动作码。隔离核对所有 33 个计数的正反序，原生在 15–20 各测一次，交替费用 8、120，各与相同票串不维护计数的程序和两种共同交易基线比较，共 14 批。作为仅用 32 条的对照，17e 短规则可用同长表将续读码换成不买，另测一个续读点，合计 15 批。检验短规则维护费用能否低于独立读取预打包档案的 158 A。
 
 ## 18e 原生跨批传递计数
 
@@ -59,3 +59,39 @@
 ## 18o 支持数 17 的局部替代
 
 基线 18n，只对 5% 失效时被移除的 32 条中 17 条支持这一点重新优化。冻结 18m 更新后的不买方案、其他计数和后续阶段。枚举 17a 的 101 张购买方案，按原档案 p 的 2(1−p)、2p 两端权重计算该点在当前目标上的误付，失效时按均匀目标网格积分。仅在两端均不超过 10% 且平均为正时加入最优方案，再重新决定是否续读。报告全部路径的误付、净收益及仍需支付的非原生费用限制。与 18m 和 18n 旧表策略比较。
+
+## 18p 对每个停止点单独约束风险
+
+基线 7c91c99。将 18o 候选替代推广至四阶段每个计数，包括已有购买动作；每个计数保持 18m 的不买方案不变，只有双侧条件误付均不超过 10% 且增益为正时购买。双侧在原档案占比上加权，失效后目标独立均匀重抽。先各自选最优合格购买候选，再按累计支持数逆推续读。检查全路径条件误付；对照 18m（原为阶段整体限制，未必逐点满足）、18l、18o。两场景各九档失效率，报告所有差额，允许事前不参与。原生价格沿用 18j，不假设新表已在个体内生成。本轮以 15n 定向集合回归并按 17f 核账。
+
+## 复跑与核账
+
+在项目根目录执行。原生与模型定向复跑可以分别使用下面的前两条 cargo 命令，第三条包含二者及其依赖对照。模型测试不生成交易记录。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --offline --locked -p ocee-world-kernel --lib archiving:: -- --nocapture --test-threads=3
+cargo test --offline --locked -p ocee-world-kernel --lib sequence_reprice -- --nocapture
+cargo test --offline --locked -p ocee-world-kernel --lib -- retention:: allocation_tags --nocapture --test-threads=3 *> experiments/E001/local/B39-18p.log
+if ($LASTEXITCODE -ne 0) { throw '测试失败，保留日志' }
+$log='experiments/E001/local/B39-18p.log'
+$summary=foreach($line in Get-Content $log){
+    $line=$line -replace '^test \S+ \.\.\. (?=LEDGER )','';if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 291 -or ($summary | Measure-Object n -Sum).Sum -ne 6984){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-18p.csv -NoTypeInformation -Encoding utf8
+
+```
+
+净值都相对相同环境中没有档案、等权估计的决策。拼接新旧计数时，宿主只在程序选择继续时才启动下一阶段，第四阶段测价对照除外。程序安装、输入和输出计费包含在批次总额中。外部生成票、输入前打包、跨批调度、选择目标市场期限与等待的成本没有独立扣款。已有状态组默认主任务需要 32 个八票状态；独立组只接收八票字节，不假定需要输出完整状态。两个场景都不代表从零生成原始分类票。
