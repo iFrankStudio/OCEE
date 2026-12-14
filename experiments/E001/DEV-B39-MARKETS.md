@@ -69,6 +69,7 @@ Select-String '^B39_(PRICE|PROB|SCORE)|^test result' experiments/E001/local/B39-
 ```powershell
 $log='experiments/E001/local/B39-9k.log'
 $rows=foreach($line in Get-Content $log){
+    if($line -match ' tape=check'){continue}
     if($line -match '^B39_(PROB|PRICE) strategy=(\w+) tape=(\w+) path=([HSM]+) cost=(\d+) credits=(\d+)$'){
         [pscustomobject]@{panel=$Matches[1];strategy=$Matches[2];tape=$Matches[3];path=$Matches[4];cost=[int]$Matches[5];credits=[int]$Matches[6];net=[int]$Matches[6]-[int]$Matches[5]}
     }
@@ -99,3 +100,14 @@ $phaseRows | Group-Object strategy,tape | ForEach-Object {
     "$($_.Name) $($stats.Minimum) $($stats.Maximum) $($stats.Average) wins=$wins"
 }
 ```
+
+## 9m 预测反例的原生验证
+
+锁定 9l 预测。给 9h 下降序列分别配偏移 9/10/11 的价格，Compact 与 Search 各跑 36 市场。直接验证真实总成本是否等于预测的 6827/6871/6863 A 与 6882 A。核对两组绝对费用和相对路径。仅复验模型选出的正例，不新增独立发现。9l 脚本保留 9k 口径，排除新增的 check 前缀。
+
+## 读数示例
+
+- 固定 8 A 的八个市场中，全查表净得 218 A。稳定序列下 Compact 净得 730 A，持续变化时为 77 A。二者都成功交付八次，是否省下查询费决定了最后差额。
+- 等体积对照中，恢复低价让探索省 136 A，持续高价让探索多付 62 A。真实部署时还有额外程序成本，9e 的恢复组反而多花 113 A。两类比较回答的问题不同。
+- 在混合序列中，突变时缩短记忆能改善预测。9h 的长期 Brier 为 0.28550，近期为 0.16215，误差越小越好。9i 上升反转组对应的总支出从 7212 降至 7134 A，仍高于全查表的 6882 A。
+- 跨市重装成本、历史长度、探测引发的额外计算及价格观察机会均会影响净收益。以上结果仅覆盖小规模可重放世界。

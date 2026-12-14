@@ -869,4 +869,17 @@ fn market_mixed() {
             assert_eq!(a - fees_paid(&fees), b - fees_paid(&shifted[0].2));
         }
     }
+
+    // Confirm all three predicted wins from the price-only counterfactual.
+    let checks = [("check9", 9), ("check10", 10), ("check11", 11)].map(|(label, offset)| {
+        let mut prices = fees;
+        prices.rotate_left(offset);
+        (label, panel[3].1, prices)
+    });
+    let results = run_panel(&[Strategy::Compact, Strategy::Search], &checks);
+    for (idx, predicted) in [6827, 6871, 6863].into_iter().enumerate() {
+        assert_eq!(results[idx].0, original[3].0);
+        assert_eq!(results[idx].1, predicted);
+        assert_eq!(results[idx + 3].1, 6882);
+    }
 }
