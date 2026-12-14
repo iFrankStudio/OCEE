@@ -762,7 +762,7 @@ fn event_table(entry_error: u8, recheck_error: u8) -> [u8; 10] {
 }
 
 // Use the exact bytecodes seen by the host. State 10 is absorbing.
-fn event_mass(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> [[f64; 2]; 11] {
+fn event_outcome(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> ([[f64; 2]; 11], f64) {
     let mut mass = [[0.; 2]; 11];
     mass[start] = [0.5, 0.5];
     let mut total = [[0.; 2]; 11];
@@ -788,9 +788,8 @@ fn event_mass(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> [[f64; 2
         mass = next.map(|m| change(m, h));
     }
     assert!((total.iter().flatten().sum::<f64>() - rounds as f64).abs() < 1e-7);
-    total
+    (total, mass[10].iter().sum())
 }
-
 fn split_route(options: &[OptionPay], blind: f64) {
     let mut best = [f64::NEG_INFINITY; 2];
     let mut records = [String::new(), String::new()];
@@ -798,7 +797,7 @@ fn split_route(options: &[OptionPay], blind: f64) {
         for entry in [10, 2, 4, 6] {
             for retry in [10, 2, 4, 6] {
                 let table = event_table(entry, retry);
-                let counts = HAZARDS.map(|h| event_mass(&table, start, h, 64));
+                let counts = HAZARDS.map(|h| event_outcome(&table, start, h, 64).0);
                 for fast in [0., 0.25, 0.5, 0.75, 1.] {
                     let mut nets = [0.; 2];
                     let mut plan = vec![];
@@ -861,6 +860,7 @@ fn robustness(options: &[OptionPay], blind: f64) {
         let [short, long] = options.iter().find(|o| o.0 == 128 && o.1 == cut).unwrap().2;
         RATES.map(|p| (p * short + (1. - p) * long) / 2. - IMPORT - blind)
     });
+    terminal_learning(rewards);
     for retry in [2, 10] {
         let table = event_table(10, retry);
         for rounds in [16, 32, 64, 128, 256] {
@@ -868,7 +868,7 @@ fn robustness(options: &[OptionPay], blind: f64) {
             let mut last = None;
             let mut loss = None;
             for bp in 0..=500 {
-                let counts = event_mass(&table, 2, bp as f64 / 10000., rounds);
+                let counts = event_outcome(&table, 2, bp as f64 / 10000., rounds).0;
                 let (mut net, mut buys, mut checks) = (0., 0., 0.);
                 for i in [0, 1, 2, 4, 6, 8] {
                     let reward = rewards[usize::from(i == 2 || i == 4)];
@@ -913,5 +913,124 @@ fn history_recheck_selected() {
     for cut in [10, 11] {
         let (out, cost) = native(&raw, decision(128, cut, 4), 120, &tape);
         assert_eq!((out, cost), (vec![u8::from(cut == 11)], 1310));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Contract {
+    net: [f64; 2],
+    exit: [f64; 2],
+}
+impl Contract {
+    fn posterior(self, q: f64) -> [(f64, f64); 2] {
+        [false, true].map(|observed| {
+            let [a, b] = self.exit.map(|p| if observed { p } else { 1. - p });
+            let weight = (1. - q) * a + q * b;
+            (weight, q * b / weight)
+        })
+    }
+}
+
+fn terminal_learning(rewards: [[f64; 2]; 2]) {
+    let menus = [2, 10].map(|retry| {
+        let mut c = Contract {
+            exit: [0.; 2],
+            net: [0.; 2],
+        };
+        for (j, h) in HAZARDS.into_iter().enumerate() {
+            let (mass, exit) = event_outcome(&event_table(10, retry), 2, h, 64);
+            c.exit[j] = exit;
+            for i in [0, 1, 2, 4, 6, 8] {
+                let reward = rewards[usize::from(i == 2 || i == 4)];
+                for r in 0..2 {
+                    c.net[j] += mass[i][r] * (reward[r] - if i == 1 { 0. } else { 25. });
+                }
+            }
+        }
+        println!("EXIT20 retry={retry} net={:.5?} exit={:.6?}", c.net, c.exit);
+        c
+    });
+    for cost in [0., 1., 5.] {
+        transfer(menus, cost);
+    }
+}
+
+fn transfer(menus: [Contract; 2], cost: f64) {
+    let size = 4096;
+    let fixed = menus.map(|c| (c.net[0] + c.net[1]) / 2.);
+    let base = fixed[0].max(fixed[1]);
+    let oracle = (0..2)
+        .map(|j| menus[0].net[j].max(menus[1].net[j]) / 2.)
+        .sum::<f64>();
+    let mut value = vec![0.; size + 1];
+    let mut policy = vec![];
+    for t in 1..=64 {
+        let mut row = vec![];
+        let mut next = vec![];
+        for i in 0..=size {
+            let q = i as f64 / size as f64;
+            let mut choice = (f64::NEG_INFINITY, 0, false);
+            for (k, &c) in menus.iter().enumerate() {
+                let net = (1. - q) * c.net[0] + q * c.net[1];
+                let freeze = net * t as f64;
+                if freeze > choice.0 {
+                    choice = (freeze, k, false);
+                }
+                if t > 1 {
+                    let learn = net - cost
+                        + c.posterior(q)
+                            .iter()
+                            .map(|&(w, p)| w * interpolate(&value, p))
+                            .sum::<f64>();
+                    if learn > choice.0 + 1e-10 {
+                        choice = (learn, k, true);
+                    }
+                }
+            }
+            next.push(choice.0);
+            row.push((choice.1, choice.2));
+        }
+        policy.push(row);
+        value = next;
+        if !matches!(t, 1 | 4 | 8 | 16 | 32 | 64) {
+            continue;
+        }
+        let mut mass = vec![[0.; 2]; size + 1];
+        mass[size / 2] = [0.5, 0.5];
+        let (mut actual, mut updates, mut done) = (0., 0., 0.);
+        for (left, row) in policy.iter().enumerate().rev() {
+            let mut future = vec![[0.; 2]; size + 1];
+            for (i, pair) in mass.iter().enumerate() {
+                if *pair == [0.; 2] {
+                    continue;
+                }
+                let (k, learn) = row[i];
+                let c = menus[k];
+                let to = c
+                    .posterior(i as f64 / size as f64)
+                    .map(|(_, q)| (q * size as f64).round() as usize);
+                for (j, &w) in pair.iter().enumerate() {
+                    if learn {
+                        actual += w * (c.net[j] - cost);
+                        updates += w;
+                        future[to[0]][j] += w * (1. - c.exit[j]);
+                        future[to[1]][j] += w * c.exit[j];
+                    } else {
+                        actual += w * c.net[j] * (left + 1) as f64;
+                        done += w;
+                    }
+                }
+            }
+            mass = future;
+        }
+        let upper = value[size / 2] / t as f64;
+        let paid = actual / t as f64;
+        assert!((done - 1.).abs() < 1e-8);
+        assert!(paid <= upper + 1e-6 && upper <= oracle + 1e-6 && upper + 1e-6 >= base);
+        println!(
+            "TRANSFER20 cost={cost} t={t} extra={:.6} gap={:.6} updates={updates:.4}",
+            paid - base,
+            upper - paid
+        );
     }
 }
