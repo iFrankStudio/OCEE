@@ -2324,3 +2324,139 @@ fn cohort_policy_online25() {
         }
     }
 }
+
+// Consume one publication per recovery window. The bounded loop itself
+// remembers the number of clean windows across autonomous reads.
+fn freeze_program(k: u32, reject: u8) -> Program {
+    let mut root = delay_screen(true);
+    let u = |id| Param { id, ty: Type::U32 };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let ins = |id, op| Instruction { id, op };
+    root.functions[0].blocks = vec![
+        Block {
+            id: "entry".into(),
+            params: vec![b(0)],
+            instructions: vec![
+                ins(1, Op::ConstU32(0)),
+                ins(2, Op::ConstU32(1)),
+                ins(3, literal(b"/self/in")),
+            ],
+            terminator: Terminator::Jump {
+                target: "head".into(),
+                args: vec![1, 2, 3],
+            },
+        },
+        Block {
+            id: "head".into(),
+            params: vec![u(1), u(2), b(3)],
+            instructions: vec![],
+            terminator: Terminator::RepeatBounded {
+                limit: k,
+                body: "read".into(),
+                body_args: vec![1, 2, 3],
+                done: "stop".into(),
+                done_args: vec![],
+            },
+        },
+        Block {
+            id: "read".into(),
+            params: vec![u(1), u(2), b(3)],
+            instructions: vec![],
+            terminator: Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![3],
+                next: "check".into(),
+                next_args: vec![1, 2, 3],
+            },
+        },
+        Block {
+            id: "check".into(),
+            params: vec![u(1), u(2), b(3), b(4)],
+            instructions: vec![ins(5, Op::ByteAt(4, 2)), ins(6, Op::EqU32(5, 1))],
+            terminator: Terminator::Branch {
+                condition: 6,
+                if_true: "head".into(),
+                true_args: vec![1, 2, 3],
+                if_false: "reject".into(),
+                false_args: vec![],
+            },
+        },
+        Block {
+            id: "stop".into(),
+            params: vec![],
+            instructions: vec![ins(1, literal(&[1]))],
+            terminator: Terminator::Return { value: 1 },
+        },
+        Block {
+            id: "reject".into(),
+            params: vec![],
+            instructions: vec![ins(1, literal(&[reject]))],
+            terminator: Terminator::Return { value: 1 },
+        },
+    ];
+    root.validate().unwrap();
+    root
+}
+
+fn freeze_bills(k: usize, reject: usize) -> Vec<f64> {
+    let root = freeze_program(k as u32, reject as u8);
+    (0..=k).map(|clean|{
+        let mut trace=vec![(0,0,Some(0));clean];
+        if clean<k {trace.push((1,0,Some(0)));}
+        let action=if clean<k {reject as u8} else {1};
+        let (setup,run)=run_delayed(root.clone(),false,&trace,action);
+        let writes=3*trace.len() as u64;
+        println!("BILL25 k={k} clean={clean} action={action} setup={setup} run={run} writes={writes}");
+        (setup+run+writes) as f64
+    }).collect()
+}
+
+// Reserve the full invoice for unfinished training. Integrate over the
+// number of opportunities, including the mass with fewer than k entries.
+fn reserve25(study: &DelayStudy, entry: f64, bills: &[f64], n: usize) -> f64 {
+    let k = bills.len() - 1;
+    let mut count = vec![0.; k + 1];
+    count[0] = 1.;
+    for _ in 0..n {
+        for i in (1..=k).rev() {
+            let moved = count[i - 1] * entry;
+            count[i] += moved;
+            count[i - 1] -= moved;
+        }
+    }
+    assert!((count.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    let max = bills.iter().copied().fold(0., f64::max);
+    let mut cost = 0.;
+    for late in study.signal[0].map(|x| x / entry) {
+        for (m, w) in count.iter().enumerate() {
+            let mut pending = w / 2.;
+            for &fee in &bills[..m] {
+                cost += pending * late * fee;
+                pending *= 1. - late;
+            }
+            cost += pending * if m == k { bills[k] } else { max };
+        }
+    }
+    cost
+}
+
+#[test]
+fn cohort_policy_frozen25() {
+    let entry = entry25();
+    for (p, k, reject) in [(0.05, 3, 2), (0.10, 2, 0)] {
+        let study = DelayStudy::new(p);
+        let base = decision25(study.payoff, [0.5; 2]).0;
+        let bills = freeze_bills(k, reject);
+        for n in [256, 512, 1024, 2048] {
+            let gross = (online25(&study, entry, k, 0., true, reject, n) - base) * n as f64;
+            let reserve = reserve25(&study, entry, &bills, n);
+            println!(
+                "PAID25 p={p} n={n} gross={gross:.5} reserve={reserve:.5} net={:.5}",
+                gross - reserve
+            );
+        }
+    }
+}
