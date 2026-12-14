@@ -738,7 +738,7 @@ fn sequence_continue() {
     }
 }
 
-fn verify_signal(table: &[u8], renew: &[bool], fee: f64) {
+fn relabel_states(table: &[u8], renew: &[bool]) -> (Vec<u8>, Vec<u8>, usize) {
     let mut order: Vec<_> = (0..renew.len()).collect();
     order.sort_by_key(|&i| renew[i]);
     let cut = 2 * order.iter().take_while(|&&i| !renew[i]).count();
@@ -755,6 +755,11 @@ fn verify_signal(table: &[u8], renew: &[bool], fee: f64) {
     for (i, &next) in table.iter().enumerate() {
         assert_eq!(encoded[code[i / 2] as usize + i % 2], remap(next));
     }
+    (encoded, code, cut)
+}
+fn verify_signal(table: &[u8], renew: &[bool], fee: f64) {
+    let (encoded, code, cut) = relabel_states(table, renew);
+    let remap = |s: u8| code[usize::from(s) / 2];
     let root = batch_program(&encoded, 8, false);
     let vm = isolated(root.clone(), 8);
     let mut examples = [vec![], vec![]];
@@ -1728,3 +1733,6 @@ fn compare_archive_costs(rows: &[[Segment; 2]]) {
         println!("COST17 name={name} mean={mean:.6} ends={net:.6?} renew={renew:.6?} harm={rates:.6?} ids={ids:?}");
     }
 }
+
+#[path = "b39_archiving.rs"]
+mod archiving;
