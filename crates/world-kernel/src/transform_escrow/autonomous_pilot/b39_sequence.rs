@@ -480,3 +480,72 @@ fn sequence_native() {
         }
     }
 }
+
+fn batch_program(table: &[u8], n: usize) -> Program {
+    let mut p = compact_sampler(Some(table));
+    let plan = p.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let mut ops = vec![ins(10, literal(table)), ins(11, Op::ConstU32(0))];
+    let mut state = 11;
+    for i in 0..n as u32 {
+        let k = 100 + 4 * i;
+        ops.extend([
+            ins(k, Op::ConstU32(i + 1)),
+            ins(k + 1, Op::ByteAt(2, k)),
+            ins(k + 2, Op::Add(state, k + 1)),
+            ins(k + 3, Op::ByteAt(10, k + 2)),
+        ]);
+        state = k + 3;
+    }
+    ops.extend([ins(18, Op::PackByte(state)), ins(19, Op::Concat(3, 18))]);
+    plan.instructions = ops;
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn sequence_batch() {
+    let law = market(256);
+    let e = classifier(&law);
+    let table = fixed_table(e);
+    let (x, _) = fixed_run(e, &table, 65);
+    let gain = evaluate_history(&menus(&law), &x, &x).mean;
+    for fee in [8, 120] {
+        let orders = orders(4);
+        let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+        for n in [1, 8, 32, 65] {
+            let tape: Vec<u8> = (0..n)
+                .map(|i| {
+                    if fee == 8 {
+                        (i % 2) as u8
+                    } else {
+                        ((i / 8) % 2) as u8
+                    }
+                })
+                .collect();
+            let state = tape.iter().fold(0u8, |s, v| table[(s + v) as usize]);
+            let (batch, out) = execute_batch(
+                Policy::Calibrate,
+                64,
+                fee,
+                &orders,
+                120,
+                batch_program(&table, n),
+                Some(&tape),
+            );
+            assert_eq!(out, [state]);
+            assert_eq!(batch.path, raw.path);
+            assert_eq!(batch.costs, raw.costs);
+            let cost = batch.total() as i64 - raw.total() as i64;
+            println!(
+                "BULK fee={fee} n={n} state={state} cost={cost} separate={} targets={}",
+                97 * n,
+                (cost as f64 / gain).ceil()
+            );
+        }
+    }
+}
