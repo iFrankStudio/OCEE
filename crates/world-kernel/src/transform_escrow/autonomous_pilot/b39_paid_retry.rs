@@ -17,7 +17,7 @@ enum Policy {
 
 // Register 80 is the previous paid balance, 81 the learned retry bit.
 // Both survive yields. The VM receives no future prices or schedule labels.
-fn participant(policy: Policy) -> Program {
+fn participant(policy: Policy, checked: bool) -> Program {
     let i = |id, op| Instruction { id, op };
     let b = |id| Param {
         id,
@@ -203,19 +203,12 @@ fn participant(policy: Policy) -> Program {
                     "receipt",
                     vec![u(80), b(2)],
                     vec![
-                        i(10, literal(STATUS.as_bytes())),
-                        i(11, literal(b"a_credited")),
-                        i(12, Op::JsonFieldU32(2, 11)),
-                        i(13, Op::ConstU32(0)),
-                        i(14, Op::EqU32(12, 13)),
+                        i(10, literal(b"code")),
+                        i(11, Op::JsonFieldString(2, 10)),
+                        i(12, literal(b"Ok")),
+                        i(14, Op::EqBytes(11, 12)),
                     ],
-                    Terminator::Branch {
-                        condition: 14,
-                        if_true: "exit".into(),
-                        true_args: vec![],
-                        if_false: "after".into(),
-                        false_args: vec![80],
-                    },
+                    guard(14, "credit1", vec![80, 2]),
                 ),
                 block(
                     "after",
@@ -247,6 +240,58 @@ fn participant(policy: Policy) -> Program {
             ],
         }],
     };
+    // Table Write feedback omits zero credit. In this compact ABI a positive
+    // credit is the final member, with 1..4 decimal digits (escrow <= 8192).
+    let key = br#""a_credited":"#;
+    if !checked {
+        let q = p.functions[0]
+            .blocks
+            .iter_mut()
+            .find(|q| q.id == "receipt")
+            .unwrap();
+        q.instructions = vec![
+            i(10, literal(STATUS.as_bytes())),
+            i(11, literal(b"a_credited")),
+            i(12, Op::JsonFieldU32(2, 11)),
+            i(13, Op::ConstU32(0)),
+            i(14, Op::EqU32(12, 13)),
+        ];
+        q.terminator = Terminator::Branch {
+            condition: 14,
+            if_true: "exit".into(),
+            true_args: vec![],
+            if_false: "after".into(),
+            false_args: vec![80],
+        };
+    } else {
+        for digits in 1..=4 {
+            let next = if digits < 4 {
+                format!("credit{}", digits + 1)
+            } else {
+                "exit".into()
+            };
+            p.functions[0].blocks.push(block(
+                &format!("credit{digits}"),
+                vec![u(80), b(2)],
+                vec![
+                    i(10, Op::Len(2)),
+                    i(11, Op::ConstU32(key.len() as u32 + digits + 1)),
+                    i(12, Op::Sub(10, 11)),
+                    i(13, literal(key)),
+                    i(14, Op::Len(13)),
+                    i(15, Op::Slice(2, 12, 14)),
+                    i(16, Op::EqBytes(13, 15)),
+                ],
+                Terminator::Branch {
+                    condition: 16,
+                    if_true: "after".into(),
+                    true_args: vec![80],
+                    if_false: next,
+                    false_args: if digits < 4 { vec![80, 2] } else { vec![] },
+                },
+            ));
+        }
+    }
     if matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean) {
         let blocks = &mut p.functions[0].blocks;
         for q in blocks.iter_mut() {
@@ -258,7 +303,7 @@ fn participant(policy: Policy) -> Program {
                         args: vec![81, 80, 82, 83],
                     };
                 }
-                "retry" | "receipt" | "after" => {
+                "retry" | "receipt" | "after" | "credit1" | "credit2" | "credit3" | "credit4" => {
                     q.params.insert(0, u(81));
                     b39_visit_edges(q, |name, args| {
                         if name != "exit" {
@@ -304,7 +349,28 @@ fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
 }
 
 fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u64, String) {
-    let mut p = participant(policy);
+    let result = trade(policy, prices, rows, 3000, true, false);
+    (result.paid, result.left, result.hash)
+}
+
+struct ResultBook {
+    paid: usize,
+    left: u64,
+    hash: String,
+    fees: u64,
+    credits: u64,
+    conflicts: usize,
+}
+
+fn trade(
+    policy: Policy,
+    prices: [u64; 6],
+    rows: Option<u8>,
+    startup: u64,
+    repair: bool,
+    checked: bool,
+) -> ResultBook {
+    let mut p = participant(policy, checked);
     if rows.is_some() {
         let q = p.functions[0]
             .blocks
@@ -348,12 +414,15 @@ fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u
     let cfg = Config {
         seed: 129,
         epoch_length: 128,
-        a_gas_per_epoch: 3000,
+        a_gas_per_epoch: startup,
         ..Config::default()
     };
-    let mut w =
-        World::with_repairable_committed_table_escrow(cfg, vec![source], orders.clone(), 6000, 8)
-            .unwrap();
+    let buyer = if repair {
+        World::with_repairable_committed_table_escrow
+    } else {
+        World::with_committed_table_escrow
+    };
+    let mut w = buyer(cfg, vec![source], orders.clone(), 6000, 8).unwrap();
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let mut fees = 0;
     let mut credits = 0;
@@ -383,7 +452,7 @@ fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u
         fees += t.gas_charged + t.vm_gas_charged;
         credits += t.a_credited;
         let left = w.state.nodes[&NodeId::A].gas_available;
-        assert_eq!(left + fees, 3000 + credits);
+        assert_eq!(left + fees, startup + credits);
         assert_eq!(
             w.state.table_escrow.as_ref().unwrap().remaining_a + credits,
             6000
@@ -407,9 +476,11 @@ fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u
                     assert_eq!(*expected_version, Some(0));
                     assert_eq!(t.code, Code::Ok);
                     assert_eq!(conflicts, paid + 1);
-                    assert_eq!(t.a_credited, prices[paid]);
+                    assert_eq!(t.a_credited, if repair { prices[paid] } else { 0 });
                     assert_eq!(w.state.objects[k].version, 1);
-                    paid += 1;
+                    if repair {
+                        paid += 1;
+                    }
                 }
             }
             Some(Action::Read { key: k, .. }) => {
@@ -441,7 +512,17 @@ fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u
         }
     }
     let early = matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean);
-    assert_eq!(conflicts, if early { paid } else { (paid + 1).min(6) });
+    let denied = balances.last().is_some_and(|&n| n < 128) && balances.len() == 2 * paid + 2;
+    assert_eq!(
+        conflicts,
+        if !repair {
+            1
+        } else if early && !denied {
+            paid
+        } else {
+            (paid + 1).min(6)
+        }
+    );
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
         Some(Value::U32(u32::from(paid == 6)))
@@ -449,8 +530,15 @@ fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
     assert_eq!(w.audit, replay.audit);
     let left = w.state.nodes[&NodeId::A].gas_available;
-    println!("PAID rows={count} policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
-    (paid, left, hash)
+    println!("PAID startup={startup} repair={repair} rows={count} policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
+    ResultBook {
+        paid,
+        left,
+        hash,
+        fees,
+        credits,
+        conflicts,
+    }
 }
 
 #[test]
@@ -508,4 +596,18 @@ fn paid_retry_cost_transfer() {
     assert_eq!(small.2, large.2);
     assert_eq!(large.2, rich.2);
     assert_eq!((small.0, large.0, rich.0), (6, 2, 6));
+}
+
+#[test]
+fn paid_retry_liquidity() {
+    let play = |prices, repair| trade(Policy::Mean, prices, Some(16), 850, repair, true);
+    let poor = play([5, 600, 600, 600, 600, 600], true);
+    let rich = play([600, 600, 600, 600, 600, 5], true);
+    let unpaid = play([600, 600, 600, 600, 600, 5], false);
+    assert_eq!(poor.hash, rich.hash);
+    assert_eq!(unpaid.hash, rich.hash);
+    assert_eq!((poor.paid, poor.conflicts, poor.credits), (1, 2, 5));
+    assert_eq!((rich.paid, rich.credits), (6, 3005));
+    assert!(rich.fees > 850);
+    assert_eq!((unpaid.paid, unpaid.credits, unpaid.conflicts), (0, 0, 1));
 }
