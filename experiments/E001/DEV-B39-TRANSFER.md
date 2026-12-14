@@ -39,3 +39,7 @@ if($result.Count -ne 128){throw 'Missing rows'}
 $result | Where-Object gain -gt 0
 $result | Where-Object { $_.gain -gt 0 -and $_.lean -gt 0 } | Measure-Object
 ```
+
+## 13d 延长留出检验
+
+独立手算规则枚举提示两次两批训练之后六批留出可能首次同时胜过全查表和无计时试价。用真实隔离 VM 覆盖 8、9、10 批全部 1792 条组合，保留全部赢家，比较无记忆全验证（低价 679、高价 −1897）。原生运行 CH、CH、CHCHCH 及只改留出相位的 CH、CH、HCHCHC，并与每市清零比较。共 40 批，检验净收益是否依赖持续规律及是否真的需要迁移。

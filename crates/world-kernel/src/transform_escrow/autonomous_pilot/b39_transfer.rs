@@ -196,3 +196,54 @@ fn transfer_space() {
         }
     }
 }
+fn chain(tape: &str, keep: bool, native: bool, ps: &[Program; 2]) -> (String, i64) {
+    let mut c = [0; 4];
+    let mut net = 0;
+    let mut path = String::new();
+    for t in [&tape[..2], &tape[2..4], &tape[4..]] {
+        let r = market(t, c, native, ps);
+        if keep {
+            c = prior(&r);
+        }
+        path.push_str(&r.path);
+        net += r.net;
+    }
+    (path, net)
+}
+
+#[test]
+fn transfer_horizon() {
+    let ps = probes();
+    for n in 8..=10 {
+        let mut wins = 0;
+        for mask in 0..(1 << n) {
+            let tape: String = (0..n)
+                .map(|i| if mask & (1 << i) == 0 { 'C' } else { 'H' })
+                .collect();
+            let (path, net) = chain(&tape, true, false, &ps);
+            let h = tape.matches('H').count() as i64;
+            let raw = 449 * n - 1649 * h;
+            let lean = -777 * n;
+            let verify = 679 * n - 2576 * h;
+            if net > raw.max(lean) {
+                wins += 1;
+                println!(
+                    "WIN tape={tape} path={path} net={net} raw={raw} lean={lean} verify={verify}"
+                );
+            }
+        }
+        println!("LENGTH n={n} wins={wins}");
+    }
+}
+
+#[test]
+fn transfer_phase() {
+    let ps = probes();
+    for tape in ["CHCHCHCHCH", "CHCHHCHCHC"] {
+        for keep in [true, false] {
+            let actual = chain(tape, keep, true, &ps);
+            assert_eq!(actual, chain(tape, keep, false, &ps));
+            println!("PHASE tape={tape} keep={keep} result={actual:?}");
+        }
+    }
+}
