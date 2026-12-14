@@ -1261,6 +1261,10 @@ fn retention_receipt_optional() {
                 free - fee
             );
         }
+        if pairs >= 128 {
+            let fixed = duration_values(&lo, &hi, &iid, a, b);
+            println!("DURATION pairs={pairs} fixed={fixed:?}");
+        }
         for redraw in [0., 0.1, 0.5] {
             let mut weight = 1.;
             let mut total = 0.;
@@ -1285,4 +1289,63 @@ fn retention_receipt_optional() {
             println!("REUSE pairs={pairs} redraw={redraw} first={first:?} best={best:?}");
         }
     }
+}
+
+fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
+    let mut fixed = [0.; 32];
+    let mut realized = [[0.; 2]; 3];
+    let mut sent = [0.; 3];
+    let mut periods = [0.; 3];
+    for k in 0..iid.len() {
+        let stable = 0.25 * (lo[k] + hi[k]);
+        let redraw = 0.5 * iid[k];
+        let mass = stable + redraw;
+        if mass == 0. {
+            continue;
+        }
+        let first = -a * stable - b * redraw;
+        let cold = -(a + b) * mass / 2.;
+        let mut w = [1.; 2];
+        let mut value = [-47. * mass; 2];
+        let mut best = [(0., 0, [0.; 2]); 3];
+        for (i, total) in fixed.iter_mut().enumerate() {
+            for j in 0..2 {
+                value[j] += cold + w[j] * (first - cold);
+                w[j] *= [0.9, 0.5][j];
+            }
+            *total += value[0].max(0.);
+            for (j, score) in [value[0], value[1], (value[0] + value[1]) / 2.]
+                .into_iter()
+                .enumerate()
+            {
+                if score > best[j].0 {
+                    best[j] = (score, i + 1, value);
+                }
+            }
+        }
+        for (j, (_, n, pay)) in best.into_iter().enumerate() {
+            if n > 0 {
+                sent[j] += mass;
+                periods[j] += mass * n as f64;
+                for h in 0..2 {
+                    realized[j][h] += pay[h];
+                }
+            }
+        }
+    }
+    let base = fixed.into_iter().fold(0., f64::max);
+    assert!(realized[0][0] + 1e-9 >= base);
+    for j in 0..3 {
+        assert!(realized[2].iter().sum::<f64>() + 1e-9 >= realized[j].iter().sum::<f64>());
+        let length = if sent[j] > 0. {
+            periods[j] / sent[j]
+        } else {
+            0.
+        };
+        println!(
+            "LENGTH model={j} sent={} length={length} pay={:?}",
+            sent[j], realized[j]
+        );
+    }
+    base
 }
