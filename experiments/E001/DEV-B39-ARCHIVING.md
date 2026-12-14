@@ -148,3 +148,7 @@ $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E00
 $env:RUST_MIN_STACK='16777216'
 cargo test --offline --locked -p ocee-world-kernel --lib -- history:: sequence_reprice --nocapture --test-threads=3 *> experiments/E001/local/B39-19i.log
 ~~~
+
+## 19j 个体内部计时
+
+基线 c90cff6。在 0.5% 重抽时检验 19i 的 175 次停用。保留日常两态交替，首次进入返回 0，拒绝返回 176。之后每任务把正数减一、零变一。最低位给出日常状态，值 ≥2 表示拒绝。用 177 字节转移表，不依赖外部任务序号。两种初始结果各隔离运行 512 次检验到期无复发。原生测首次及 176/2/1/0 四个状态的转发，对照普通日常状态。按每任务重新安装计价，比较理想到期后免额外费与完整 256 任务，阈值为 19i 的 152.16 A 余量。运行 history_clock。

@@ -186,9 +186,12 @@ fn choose(n: usize, cut: usize) -> Program {
     decision(n, cut, 1)
 }
 fn decision(n: usize, cut: usize, width: u32) -> Program {
+    encoded(n, cut, width, [0, 1])
+}
+fn encoded(n: usize, cut: usize, width: u32, codes: [u8; 2]) -> Program {
     let mut root = scan(n as u32, width);
     let summary = root.functions[0].blocks.last_mut().unwrap();
-    let table: Vec<u8> = (0..=n).map(|i| u8::from(i <= cut)).collect();
+    let table: Vec<u8> = (0..=n).map(|i| codes[usize::from(i <= cut)]).collect();
     let ins = |id, op| Instruction { id, op };
     summary.instructions = vec![
         ins(28, literal(&table)),
@@ -456,4 +459,36 @@ fn frontier(signal: [f64; 2], payoff: [f64; 2], prior: f64) {
     }
     assert!(solve(lo).0.is_some() && solve(hi).0.is_none());
     println!("LIMIT19 lo={lo:.10} hi={hi:.10} best={:.8?}", solve(lo).1);
+}
+
+#[test]
+fn history_clock() {
+    let start = encoded(128, 10, 4, [176, 0]);
+    let table: Vec<u8> = (0..=176).map(|x| if x == 0 { 1 } else { x - 1 }).collect();
+    let timer = batch_program(&table, 1, false);
+    let vm = isolated(timer.clone(), 120);
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for k in [10, 11] {
+        let tape: Vec<u8> = (0..128)
+            .flat_map(|i| [0, if i < k { 8 } else { 7 }])
+            .collect();
+        let (mut state, first) = native(&raw, start.clone(), 120, &tape);
+        assert_eq!(state, [if k == 11 { 176 } else { 0 }]);
+        println!("CLOCK19 k={k} first={first} state={state:?}");
+        for t in 1..=512 {
+            assert_eq!(state[0] % 2, ((t - 1) % 2) as u8);
+            assert_eq!(state[0] >= 2, k == 11 && t <= 175);
+            state = isolated_bytes(&vm, &state);
+        }
+    }
+    let mut price = None;
+    for x in [176, 2, 1, 0] {
+        let (old, regular) = native(&raw, batch_program(&[1, 0], 1, false), 120, &[x % 2]);
+        let (next, cost) = native(&raw, timer.clone(), 120, &[x]);
+        assert_eq!(next, isolated_bytes(&vm, &[x]));
+        assert_eq!(old, [next[0] % 2]);
+        let extra = cost - regular;
+        assert_eq!(*price.get_or_insert(extra), extra);
+        println!("CLOCK19 x={x} next={next:?} regular={regular} cost={cost} extra={extra}");
+    }
 }
