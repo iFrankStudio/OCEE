@@ -16,6 +16,7 @@ enum Policy {
     Cached,
     Recover,
     BareVerify,
+    Calibrate,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -109,7 +110,7 @@ fn trader(policy: Policy, count: u32) -> Program {
         offer.drain(..5);
         offer.push(i(44, Op::ConstU32(0)));
     }
-    let mut blocks = if policy == Policy::BareVerify {
+    let mut blocks = if matches!(policy, Policy::BareVerify | Policy::Calibrate) {
         let plain = |next: &str, next_args| Terminator::Yield {
             call: WorldCall::ReadBinary,
             args: vec![10],
@@ -345,7 +346,9 @@ fn trader(policy: Policy, count: u32) -> Program {
                             | Policy::Settled
                             | Policy::Cached
                             | Policy::Recover => Op::Div(81, 80),
-                            Policy::Inspect | Policy::BareVerify => Op::ConstU32(0),
+                            Policy::Inspect | Policy::BareVerify | Policy::Calibrate => {
+                                Op::ConstU32(0)
+                            }
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
                     ),
@@ -552,6 +555,70 @@ fn trader(policy: Policy, count: u32) -> Program {
             ),
         ));
     }
+    if policy == Policy::Calibrate {
+        // 80 is zero only before the first sale. 81 tracks the paid proof fee,
+        // which is constant in this FIFO contract. Never parse later writes.
+        for q in &mut blocks {
+            let mut paid = 81;
+            if q.id == "start" {
+                q.instructions
+                    .extend([i(80, Op::ConstU32(0)), i(81, Op::ConstU32(0))]);
+            } else if q.id == "done" {
+                continue;
+            } else {
+                q.params.splice(0..0, [u(80), u(81)]);
+            }
+            match q.id.as_str() {
+                "choose" => {
+                    q.instructions.truncate(5);
+                    q.instructions.extend([
+                        i(14, Op::Add(81, 11)),
+                        i(15, Op::Div(80, 14)),
+                        i(16, Op::ConstU32(0)),
+                        i(17, Op::EqU32(15, 16)),
+                    ]);
+                    q.terminator = branch(17, "source", vec![84, 85], "inspect", vec![82, 84, 85]);
+                }
+                "inspect" => {
+                    if let Terminator::Yield { call, .. } = &mut q.terminator {
+                        *call = WorldCall::ReadMetered;
+                    }
+                }
+                "verify" => {
+                    q.instructions.iter_mut().find(|i| i.id == 13).unwrap().op = Op::ConstU32(49);
+                    q.instructions
+                        .extend([i(17, Op::ConstU32(1)), i(18, Op::ByteAt(2, 17))]);
+                    paid = 18;
+                }
+                "emit" => {
+                    if let Terminator::Yield { next, .. } = &mut q.terminator {
+                        *next = "posted".into();
+                    }
+                }
+                _ => {}
+            }
+            b39_visit_edges(q, |target, args| {
+                if target != "done" {
+                    args.splice(0..0, [80, paid]);
+                }
+            });
+        }
+        blocks.push(block(
+            "posted",
+            vec![u(80), u(81), b(82), b(2)],
+            vec![i(10, Op::ConstU32(0)), i(11, Op::EqU32(80, 10))],
+            branch(11, "sample", vec![81, 82, 2], "round", vec![80, 81, 82, 2]),
+        ));
+        blocks.push(block(
+            "sample",
+            vec![u(81), b(82), b(2)],
+            vec![
+                i(10, literal(b"vm_gas_charged")),
+                i(11, Op::JsonFieldU32(2, 10)),
+            ],
+            jump("round", vec![11, 81, 82, 2]),
+        ));
+    }
     let p = Program {
         format_version: 1,
         entry_function: "main".into(),
@@ -634,6 +701,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     let mut path = String::new();
     let mut journal = vec![];
     let (mut direct, mut checked) = (0, 0);
+    let mut sample = 0;
     let mut stale = false;
     let mut fixed = None;
     let mut offer_fee = 0;
@@ -671,8 +739,12 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     &[vec![n as u8 + 1; 16], vec![values[n]; 29]].concat()
                 );
                 assert_eq!(t.a_credited, 300);
+                if n == 0 {
+                    sample = t.vm_gas_charged;
+                }
                 let buy = n > 0
                     && match policy {
+                        Policy::Calibrate => n == 1 || fee < sample,
                         Policy::Lean | Policy::Search => false,
                         Policy::Inspect | Policy::BareVerify => true,
                         Policy::Ledger
@@ -764,7 +836,10 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
         Some(Value::Bytes(
-            if matches!(policy, Policy::Lean | Policy::BareVerify) {
+            if matches!(
+                policy,
+                Policy::Lean | Policy::BareVerify | Policy::Calibrate
+            ) {
                 vec![]
             } else {
                 journal
@@ -780,7 +855,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         tail: subtotal,
         path,
     };
-    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
+    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} sample={sample} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
     result
 }
 
@@ -895,6 +970,11 @@ fn ledger_recovery() {
 
 #[test]
 fn ledger_controls() {
+    for rows in [16, 64] {
+        for fee in [8, 40, 88, 96] {
+            batch(Policy::Calibrate, rows, fee, &[7; 6]);
+        }
+    }
     for fee in [8, 40, 120] {
         for cycle in [false, true] {
             let orders: Vec<u8> = (0..20)
@@ -905,6 +985,7 @@ fn ledger_controls() {
                 Policy::BareVerify,
                 Policy::Cached,
                 Policy::Recover,
+                Policy::Calibrate,
             ]
             .map(|p| batch(p, 64, fee, &orders).total());
             println!("CONTROL fee={fee} cycle={cycle} costs={totals:?}");
