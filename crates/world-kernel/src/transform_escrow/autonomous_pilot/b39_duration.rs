@@ -646,10 +646,17 @@ fn prices(tape: &str, fee: i32, adaptive: bool) -> Trial {
 }
 
 fn price_trial(tape: &str, fee: Option<i32>, adaptive: bool) -> Trial {
-    run_prices(tape, fee, adaptive, true)
+    run_prices(tape, fee, adaptive, Pairing::Always)
 }
 
-fn run_prices(tape: &str, fee: Option<i32>, adaptive: bool, pair: bool) -> Trial {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Pairing {
+    Always,
+    Never,
+    Evidence,
+}
+
+fn run_prices(tape: &str, fee: Option<i32>, adaptive: bool, pair: Pairing) -> Trial {
     let (program, policy, charges) = match fee {
         Some(f) => (
             price_root(Some((f, adaptive))),
@@ -701,7 +708,12 @@ fn run_prices(tape: &str, fee: Option<i32>, adaptive: bool, pair: bool) -> Trial
         let dc = (cc + ch + 2) / (ch + 1);
         let dh = (hh + hc + 2) / (hc + 1);
         let [cheap, expensive] = counts[high].map(|n| i32::from(n) + 1);
-        let renew = (pair && last.is_none())
+        let bonus = match pair {
+            Pairing::Always => true,
+            Pairing::Never => false,
+            Pairing::Evidence => expensive <= 2,
+        };
+        let renew = (bonus && last.is_none())
             || match fee {
                 Some(f) => 1456 * cheap - 1120 * expensive > f * (cheap + expensive),
                 None => 1649 * cheap > 689 * (cheap + expensive),
@@ -739,7 +751,7 @@ fn run_prices(tape: &str, fee: Option<i32>, adaptive: bool, pair: bool) -> Trial
             r.total()
         );
     }
-    println!("PRICE_RUN policy={policy:?} tape={tape} adaptive={adaptive} pair={pair} path={path} net={net}");
+    println!("PRICE_RUN policy={policy:?} tape={tape} adaptive={adaptive} pair={pair:?} path={path} net={net}");
     Trial { path, net, memory }
 }
 
@@ -916,9 +928,9 @@ fn duration_exposure() {
 
 // Keep identical opcode counts. The previous state is 0, 1, or 2 (gap).
 // Dividing by 3 instead of 2 removes the compulsory renewal after a gap.
-fn renewal_probe(adaptive: bool, pair: bool) -> Program {
+fn renewal_probe(adaptive: bool, pair: Pairing) -> Program {
     let mut p = probe_root(Some((960, 689, adaptive)));
-    if !pair {
+    if pair != Pairing::Always {
         let count = p.functions[0]
             .blocks
             .iter_mut()
@@ -931,7 +943,8 @@ fn renewal_probe(adaptive: bool, pair: bool) -> Program {
             .unwrap()
             .op;
         assert!(matches!(*bonus, Op::Div(15, 11)));
-        *bonus = Op::Div(15, 12);
+        // Register 65 holds 1 + observed transitions to high in this row.
+        *bonus = Op::Div(15, if pair == Pairing::Evidence { 65 } else { 12 });
         p.validate().unwrap();
     }
     p
@@ -939,8 +952,8 @@ fn renewal_probe(adaptive: bool, pair: bool) -> Program {
 
 #[test]
 fn duration_optional() {
-    let programs =
-        [true, false].map(|pair| [8, 120].map(|fee| isolated(renewal_probe(true, pair), fee)));
+    let modes = [Pairing::Always, Pairing::Never];
+    let programs = modes.map(|pair| [8, 120].map(|fee| isolated(renewal_probe(true, pair), fee)));
     let mut stats = [0; 3];
     let mut sum = 0;
     let mut transitions = [0u32; 2];
@@ -955,7 +968,7 @@ fn duration_optional() {
         for (j, r) in [&forced, &free].into_iter().enumerate() {
             transitions[j] += r.memory[..4].iter().map(|&v| u32::from(v)).sum::<u32>();
             if matches!(tape.as_str(), "HHHHHHHH" | "HHHHHCCC") {
-                let native = run_prices(&tape, None, true, j == 0);
+                let native = run_prices(&tape, None, true, modes[j]);
                 assert_eq!(
                     (&native.path, native.net, &native.memory),
                     (&r.path, r.net, &r.memory)
@@ -976,5 +989,35 @@ fn duration_phase() {
     for (tape, delta) in [("HHCCHHCC", -3569), ("HHCHHCCC", 1649)] {
         let [adaptive, fixed] = [true, false].map(|pause| price_trial(tape, None, pause));
         assert_eq!(adaptive.net - fixed.net, delta);
+    }
+}
+
+#[test]
+fn duration_evidence() {
+    let modes = [Pairing::Always, Pairing::Evidence];
+    let programs = modes.map(|pair| [8, 120].map(|fee| isolated(renewal_probe(true, pair), fee)));
+    for mask in 0..8 {
+        let suffix: String = (0..3)
+            .map(|i| if mask & (1 << i) == 0 { 'C' } else { 'H' })
+            .collect();
+        let tape = format!("HHHHHHHHHH{suffix}");
+        let [a, b] = [0, 1].map(|j| replay_decisions(&tape, &programs[j], [183, -1466]));
+        assert_eq!(&a.path[..10], "HH--HH---H");
+        assert_eq!(b.path, "HH--HH---H---");
+        if mask == 0 || mask == 7 {
+            for (j, r) in [&a, &b].into_iter().enumerate() {
+                let native = run_prices(&tape, None, true, modes[j]);
+                assert_eq!(
+                    (&native.path, native.net, &native.memory),
+                    (&r.path, r.net, &r.memory)
+                );
+            }
+        }
+        println!(
+            "EVIDENCE suffix={suffix} forced={} gated={} delta={}",
+            a.path,
+            b.path,
+            b.net - a.net
+        );
     }
 }
