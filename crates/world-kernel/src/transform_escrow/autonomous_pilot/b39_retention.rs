@@ -818,10 +818,10 @@ fn retention_observability() {
 }
 
 // Center the randomized binary readout under the reference mixture.
-fn binary_offset(channel: &[(usize, [f64; 2])]) -> f64 {
+fn binary_offset(channel: &[(usize, [f64; 2])], q: f64) -> f64 {
     let mut rows = channel.to_vec();
     rows.sort_by(|(_, a), (_, b)| (b[1] * a[0]).total_cmp(&(a[1] * b[0])));
-    let mut remaining = 0.5_f64;
+    let mut remaining = q;
     let mut offset = 0.;
     for (_, [lo, hi]) in rows {
         let mass = (lo + hi) / 2.;
@@ -866,7 +866,7 @@ fn retention_horizon() {
     assert!((count_accuracy(64, 0.) - 0.5).abs() < 1e-12);
     for d in 0..3 {
         let obs = observation_channels(d);
-        let delta = binary_offset(&obs[0]).min(binary_offset(&obs[1]));
+        let delta = binary_offset(&obs[0], 0.5).min(binary_offset(&obs[1], 0.5));
         let mut last = (0.5, 0.5);
         for n in [64, 1024, 4096, 16384, 65536, 262144] {
             let lower = count_accuracy(n, delta);
@@ -875,6 +875,54 @@ fn retention_horizon() {
             assert!(lower <= upper + 1e-9 && lower >= last.0 && upper >= last.1);
             println!("HORIZON d={d} n={n} delta={delta:.8} lower={lower:.6} upper={upper:.6}");
             last = (lower, upper);
+        }
+    }
+}
+
+fn asymmetric_accuracy(n: usize, q: f64, delta: f64) -> f64 {
+    let lo = count_law(n, q - delta);
+    let hi = count_law(n, q + delta);
+    count_law(n, q)
+        .iter()
+        .enumerate()
+        .map(|(i, x)| 0.5 * x.max((lo[i] + hi[i]) / 2.))
+        .sum()
+}
+
+#[test]
+fn retention_rare() {
+    for d in 0..3 {
+        let obs = observation_channels(d);
+        let offset = |q| binary_offset(&obs[0], q).min(binary_offset(&obs[1], q));
+        let (_, q, delta) = (1..1000)
+            .map(|i| {
+                let q = i as f64 / 1000.;
+                let a = offset(q);
+                (a * a / (q * (1. - q)), q, a)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        let score = |n| asymmetric_accuracy(n, q, delta);
+        for n in [64, 4096, 16384, 65536, 262144] {
+            let base = count_accuracy(n, offset(0.5));
+            assert!((base - asymmetric_accuracy(n, 0.5, offset(0.5))).abs() < 1e-10);
+            println!(
+                "RARE d={d} n={n} q={q} delta={delta:.8} base={base:.6} score={:.6}",
+                score(n)
+            );
+        }
+        if score(262144) >= 0.6 {
+            let (mut low, mut high) = (0, 262144);
+            while high - low > 1 {
+                let mid = (low + high) / 2;
+                if score(mid) >= 0.6 {
+                    high = mid;
+                } else {
+                    low = mid;
+                }
+            }
+            assert!(score(low) < 0.6 && score(high) >= 0.6);
+            println!("FIRST d={d} n={high}");
         }
     }
 }
