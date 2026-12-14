@@ -773,3 +773,6 @@ fn sampling_opt_in() {
         println!("OPT_IN tape={tape} pairs={n} paid={paid} state={state} path={path} net={net} incremental={}",net-5180-paid);
     }
 }
+
+#[path = "b39_staleness.rs"]
+mod staleness;
