@@ -992,3 +992,19 @@ fn ledger_controls() {
         }
     }
 }
+
+#[test]
+fn ledger_transfer() {
+    for rows in [16, 64] {
+        for fee in [16, 64, 112] {
+            for burst in [false, true] {
+                let orders: Vec<u8> = (0..16)
+                    .map(|n| if burst { n.min(5) } else { u8::from(n >= 4) })
+                    .collect();
+                let totals = [Policy::Lean, Policy::BareVerify, Policy::Calibrate]
+                    .map(|p| batch(p, rows, fee, &orders).total());
+                println!("TRANSFER rows={rows} fee={fee} burst={burst} costs={totals:?}");
+            }
+        }
+    }
+}
