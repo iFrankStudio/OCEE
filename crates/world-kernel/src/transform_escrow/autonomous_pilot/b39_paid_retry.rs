@@ -299,13 +299,35 @@ fn participant(policy: Policy) -> Program {
 }
 
 fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
-    let p = participant(policy);
+    let (n, left, _) = sized_market(policy, prices, None);
+    (n, left)
+}
+
+fn sized_market(policy: Policy, prices: [u64; 6], rows: Option<u8>) -> (usize, u64, String) {
+    let mut p = participant(policy);
+    if rows.is_some() {
+        let q = p.functions[0]
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "lookup")
+            .unwrap();
+        // The extra status byte disappears in integer division by 32.
+        q.instructions[2].op = Op::Div(31, 11);
+        q.instructions.insert(
+            2,
+            Instruction {
+                id: 31,
+                op: Op::Len(2),
+            },
+        );
+    }
+    let count = rows.unwrap_or(16);
     let hash = p.content_hash().unwrap();
     let source = TableSource {
         version: 7,
-        bytes: (0..16u8)
+        bytes: (0..count)
             .flat_map(|k| {
-                let tag = k * 5 % 16;
+                let tag = k.wrapping_mul(5) % count;
                 let mut row = vec![tag, 0, 29];
                 row.extend([tag + 11; 29]);
                 row
@@ -427,8 +449,8 @@ fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
     assert_eq!(w.audit, replay.audit);
     let left = w.state.nodes[&NodeId::A].gas_available;
-    println!("PAID policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
-    (paid, left)
+    println!("PAID rows={count} policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
+    (paid, left, hash)
 }
 
 #[test]
@@ -476,4 +498,14 @@ fn paid_retry_magnitude() {
         assert_eq!(mean.0, expected);
         assert_eq!(streak.0, if tail == 600 { 6 } else { 3 });
     }
+}
+
+#[test]
+fn paid_retry_cost_transfer() {
+    let small = sized_market(Policy::Mean, [180; 6], Some(16));
+    let large = sized_market(Policy::Mean, [180; 6], Some(64));
+    let rich = sized_market(Policy::Mean, [600; 6], Some(64));
+    assert_eq!(small.2, large.2);
+    assert_eq!(large.2, rich.2);
+    assert_eq!((small.0, large.0, rich.0), (6, 2, 6));
 }
