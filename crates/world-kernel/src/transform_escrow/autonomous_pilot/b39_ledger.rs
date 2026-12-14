@@ -15,6 +15,7 @@ enum Policy {
     Settled,
     Cached,
     Recover,
+    BareVerify,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -108,7 +109,119 @@ fn trader(policy: Policy, count: u32) -> Program {
         offer.drain(..5);
         offer.push(i(44, Op::ConstU32(0)));
     }
-    let mut blocks = if policy == Policy::Lean {
+    let mut blocks = if policy == Policy::BareVerify {
+        let plain = |next: &str, next_args| Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![10],
+            next: next.into(),
+            next_args,
+        };
+        vec![
+            block(
+                "start",
+                vec![b(0)],
+                vec![i(10, literal(b""))],
+                jump("round", vec![10, 10]),
+            ),
+            block(
+                "round",
+                vec![b(82), b(2)],
+                vec![],
+                Terminator::RepeatBounded {
+                    limit: count,
+                    body: "offer".into(),
+                    body_args: vec![82],
+                    done: "done".into(),
+                    done_args: vec![],
+                },
+            ),
+            block(
+                "offer",
+                vec![b(82)],
+                vec![i(10, literal(OFFER.as_bytes()))],
+                plain("choose", vec![82]),
+            ),
+            block(
+                "choose",
+                vec![b(82), b(2)],
+                vec![
+                    i(11, Op::ConstU32(1)),
+                    i(12, Op::ConstU32(16)),
+                    i(13, Op::ConstU32(17)),
+                    i(84, Op::Slice(2, 11, 12)),
+                    i(85, Op::ByteAt(2, 13)),
+                    i(14, Op::Len(82)),
+                    i(15, Op::ConstU32(0)),
+                    i(16, Op::EqU32(14, 15)),
+                ],
+                branch(16, "source", vec![84, 85], "inspect", vec![82, 84, 85]),
+            ),
+            block(
+                "inspect",
+                vec![b(82), b(84), u(85)],
+                vec![i(10, literal(PROOF.as_bytes()))],
+                plain("verify", vec![82, 84, 85]),
+            ),
+            block(
+                "verify",
+                vec![b(82), b(84), u(85), b(2)],
+                vec![
+                    i(11, Op::Concat(84, 82)),
+                    i(12, Op::Sha256(11)),
+                    i(13, Op::ConstU32(33)),
+                    i(14, Op::ConstU32(32)),
+                    i(15, Op::Slice(2, 13, 14)),
+                    i(16, Op::EqBytes(12, 15)),
+                ],
+                branch(16, "emit", vec![84, 82], "source", vec![84, 85]),
+            ),
+            block(
+                "source",
+                vec![b(84), u(85)],
+                vec![i(10, literal(SOURCE.as_bytes()))],
+                plain("lookup", vec![84, 85]),
+            ),
+            block(
+                "lookup",
+                vec![b(84), u(85), b(2)],
+                vec![
+                    i(11, Op::ConstU32(1)),
+                    i(12, Op::ConstU32(32)),
+                    i(13, Op::Len(2)),
+                    i(14, Op::Div(13, 12)),
+                    i(15, Op::FindByteStrided(2, 11, 12, 14, 85)),
+                    i(16, Op::ConstU32(3)),
+                    i(17, Op::Add(15, 16)),
+                    i(18, Op::ConstU32(29)),
+                    i(19, Op::Slice(2, 17, 18)),
+                ],
+                jump("emit", vec![84, 19]),
+            ),
+            block(
+                "emit",
+                vec![b(84), b(82)],
+                vec![
+                    i(20, literal(PREFIX.as_bytes())),
+                    i(21, Op::HexEncode(84)),
+                    i(22, Op::Concat(20, 21)),
+                    i(23, Op::Concat(84, 82)),
+                    i(24, Op::ConstU32(u32::MAX)),
+                ],
+                Terminator::Yield {
+                    call: WorldCall::Write,
+                    args: vec![22, 23, 24],
+                    next: "round".into(),
+                    next_args: vec![82],
+                },
+            ),
+            block(
+                "done",
+                vec![],
+                vec![i(10, literal(b""))],
+                Terminator::Return { value: 10 },
+            ),
+        ]
+    } else if policy == Policy::Lean {
         // Direct lookup baseline pays for neither a journal nor a verifier.
         let plain = |next: &str, next_args| Terminator::Yield {
             call: WorldCall::ReadBinary,
@@ -232,7 +345,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                             | Policy::Settled
                             | Policy::Cached
                             | Policy::Recover => Op::Div(81, 80),
-                            Policy::Inspect => Op::ConstU32(0),
+                            Policy::Inspect | Policy::BareVerify => Op::ConstU32(0),
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
                     ),
@@ -561,7 +674,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                 let buy = n > 0
                     && match policy {
                         Policy::Lean | Policy::Search => false,
-                        Policy::Inspect => true,
+                        Policy::Inspect | Policy::BareVerify => true,
                         Policy::Ledger
                         | Policy::Marginal
                         | Policy::Settled
@@ -650,11 +763,13 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     }
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
-        Some(Value::Bytes(if policy == Policy::Lean {
-            vec![]
-        } else {
-            journal
-        }))
+        Some(Value::Bytes(
+            if matches!(policy, Policy::Lean | Policy::BareVerify) {
+                vec![]
+            } else {
+                journal
+            }
+        ))
     );
     assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a, 0);
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
@@ -774,6 +889,25 @@ fn ledger_recovery() {
                 recover.total(),
                 recover.path
             );
+        }
+    }
+}
+
+#[test]
+fn ledger_controls() {
+    for fee in [8, 40, 120] {
+        for cycle in [false, true] {
+            let orders: Vec<u8> = (0..20)
+                .map(|n| if cycle { (n / 3).min(5) } else { 1 })
+                .collect();
+            let totals = [
+                Policy::Lean,
+                Policy::BareVerify,
+                Policy::Cached,
+                Policy::Recover,
+            ]
+            .map(|p| batch(p, 64, fee, &orders).total());
+            println!("CONTROL fee={fee} cycle={cycle} costs={totals:?}");
         }
     }
 }
