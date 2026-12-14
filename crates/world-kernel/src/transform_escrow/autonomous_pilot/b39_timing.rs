@@ -401,6 +401,9 @@ fn timing_space() {
 // Memory = four observed balance bins (late M/R, early M/R), age, next mode.
 // Only the deployed arm gets a new observation. Zero denotes an untried arm.
 fn learner(policy: Policy, pooled: bool) -> Program {
+    balance_root(policy, pooled, false)
+}
+fn balance_root(policy: Policy, pooled: bool, freeze: bool) -> Program {
     let mut root = timed(policy, false);
     let blocks = &mut root.functions[0].blocks;
     blocks.retain(|q| q.id != "plan");
@@ -493,29 +496,58 @@ fn learner(policy: Policy, pooled: bool) -> Program {
             false_args: vec![3, 18],
         },
     });
+    if freeze {
+        // Codes 2/3 switch to a lean M/R program. Only "better" has both
+        // measured outcomes for the current context.
+        let q = blocks.iter_mut().find(|q| q.id == "better").unwrap();
+        q.instructions
+            .extend([i(20, Op::ConstU32(2 + mode)), i(21, Op::ConstU32(3 - mode))]);
+        if let Terminator::Branch {
+            true_args,
+            false_args,
+            ..
+        } = &mut q.terminator
+        {
+            true_args[1] = 21;
+            false_args[1] = 20;
+        }
+    }
     root.validate().unwrap();
     root
 }
 
 fn learn_chain(positions: &[u8], pooled: bool) -> (String, i64, Vec<i64>) {
+    balance_series(positions, pooled, false)
+}
+
+fn balance_series(positions: &[u8], pooled: bool, freeze: bool) -> (String, i64, Vec<i64>) {
     let mut profits = Vec::new();
     let mut memory = vec![0u8; 6];
     let mut path = String::new();
     let mut net = 0;
     for &pos in positions {
         let current = memory[5];
-        let p = if current == 0 {
-            Policy::Marginal
-        } else {
-            Policy::Recheck
+        let p = match current {
+            0 | 2 => Policy::Marginal,
+            1 | 3 => Policy::Recheck,
+            _ => panic!("invalid mode"),
         };
+        if current >= 2 {
+            assert!(freeze);
+            let r = paid_batch(p, 64, 8, &orders(pos), 120);
+            let profit = 2880 - r.total() as i64;
+            path.push(if current == 2 { 'm' } else { 'r' });
+            profits.push(profit);
+            net += profit;
+            continue;
+        }
         let (r, out) = execute_batch(
             p,
             64,
             8,
             &orders(pos),
             120,
-            learner(p, pooled),
+            balance_root(p, pooled, freeze),
             Some(&memory),
         );
         let balance = r.measured.unwrap();
@@ -534,6 +566,9 @@ fn learn_chain(positions: &[u8], pooled: bool) -> (String, i64, Vec<i64>) {
         } else {
             current
         };
+        if freeze && other != 0 {
+            memory[5] += 2;
+        }
         assert_eq!(out, memory);
         memory = out;
         path.push(if current == 0 { 'M' } else { 'R' });
@@ -542,7 +577,7 @@ fn learn_chain(positions: &[u8], pooled: bool) -> (String, i64, Vec<i64>) {
         profits.push(profit);
         println!("BALANCE pooled={pooled} pos={pos} mode={p:?} measured={balance} net={profit} memory={memory:?}");
     }
-    println!("LEARN pooled={pooled} path={path} net={net}");
+    println!("LEARN freeze={freeze} pooled={pooled} path={path} net={net}");
     (path, net, profits)
 }
 
@@ -564,5 +599,20 @@ fn timing_balance() {
             "POOLED first={a} path={path} mixed={mixed} gain={}",
             net - baseline
         );
+    }
+}
+
+#[test]
+fn timing_deploy() {
+    for (tape, expected) in [
+        ([4; 8], "MRrrrrrr"),
+        ([23; 8], "MRmmmmmm"),
+        ([23, 23, 4, 4, 4, 4, 4, 4], "MRmmmmmm"),
+        ([4, 4, 23, 23, 23, 23, 23, 23], "MRrrrrrr"),
+        ([23, 4, 4, 4, 4, 4, 4, 4], "MRMrrrrr"),
+    ] {
+        let (path, net, profits) = balance_series(&tape, false, true);
+        assert_eq!(path, expected);
+        println!("DEPLOY tape={tape:?} path={path} net={net} profits={profits:?}");
     }
 }
