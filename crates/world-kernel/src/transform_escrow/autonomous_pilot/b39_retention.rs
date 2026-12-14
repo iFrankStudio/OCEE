@@ -259,3 +259,76 @@ fn retention_unknown() {
         }
     }
 }
+fn paid_sampler(table: Option<&[u8]>) -> f64 {
+    let root = compact_sampler(table);
+    let fees = [0, 1].map(|x| charge(root.clone(), 2, x).1);
+    assert_eq!(fees[0], fees[1]);
+    fees[0] as f64
+}
+
+fn forecast(p: f64) -> (Schedule, Report) {
+    let (initial, nodes) = plan_risk(235., p * 0.1);
+    let mut schedule = Schedule {
+        table: vec![0, 1],
+        phases: vec![],
+    };
+    schedule.encode(&nodes, initial.id);
+    let mut report = Report::default();
+    forward(
+        &nodes,
+        initial.id,
+        Path {
+            prob: [1.; 4],
+            before: 0,
+            after: 0,
+        },
+        &mut report,
+    );
+    (schedule, report)
+}
+
+fn count_laws() -> [Law; 4] {
+    let law = symbol_law();
+    let hit = [0, 1].map(|i| law[2..5].iter().map(|x| x[i]).sum());
+    HAZARDS.map(|h| counts(hit, h, 64))
+}
+
+fn reprice(report: &Report, fee: f64) -> [f64; 2] {
+    [0., 0.1].map(|e| mixture(report.value, e) + (235. - fee) * mixture(report.purchases, e))
+}
+
+#[test]
+fn retention_prices() {
+    let dist = average(&count_laws());
+    let base = paid_sampler(None);
+    let mut fees = std::collections::BTreeMap::new();
+    let mut candidates = Vec::new();
+    for (k, p) in dist.iter().chain(std::iter::once(&[0.5, 0.5])).enumerate() {
+        let belief = p[1] / (p[0] + p[1]);
+        let (sched, report) = forecast(belief);
+        let size = sched.phases.len();
+        let fee = *fees
+            .entry(size)
+            .or_insert_with(|| 3. * base + paid_sampler(Some(&sched.table)));
+        let v = reprice(&report, fee);
+        println!("CAND k={k} p={belief} nodes={size} fee={fee} v={v:?}");
+        candidates.push(v);
+    }
+    let cold = candidates.pop().unwrap();
+    let raw = benefit(&dist, &candidates, cold);
+    candidates.push(cold);
+    let best = |m: [f64; 2]| {
+        candidates
+            .iter()
+            .map(|v| m[0] * v[0] + m[1] * v[1])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let no_memory = best([0.5, 0.5]);
+    let personalized = dist.iter().copied().map(best).sum::<f64>();
+    assert!(personalized + 1e-7 >= no_memory);
+    println!(
+        "PAID_HISTORY fees={fees:?} direct={raw} base={} constant={no_memory} marginal={}",
+        (cold[0] + cold[1]) / 2.,
+        personalized - no_memory
+    );
+}
