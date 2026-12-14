@@ -591,6 +591,7 @@ fn priced_clock(signal: [f64; 2], payoff: [f64; 2], prior: f64) {
         let earliest = (first <= 256).then_some(first);
         println!("PLAN19 hazard={hazard} first={earliest:?} plain={plain:.5?} timed={timed:.5?} chosen={chosen:.5}");
         if hazard == 0.005 {
+            uncertain_horizon(signal, payoff, prior, plain, hazard);
             let (target, n, cut) = plain;
             let [a, b] = tails_for(n, signal)[cut];
             let initial = PRICES.iter().find(|p| p.0 == n).unwrap().1;
@@ -618,4 +619,59 @@ fn priced_clock(signal: [f64; 2], payoff: [f64; 2], prior: f64) {
             println!("WINDOW19 first={interval:?} last={end}");
         }
     }
+}
+
+fn uncertain_horizon(
+    signal: [f64; 2],
+    payoff: [f64; 2],
+    prior: f64,
+    plain: (f64, usize, usize),
+    hazard: f64,
+) {
+    let menus = PRICES.map(|(n, fee)| (n, fee, tails_for(n, signal)));
+    let mut lost = [None; 2];
+    for d in 0..=255 {
+        let lengths = [256 - d, 256 + d];
+        let exposures = lengths.map(|t| (1. - (1. - hazard).powi(t)) / hazard);
+        let mut frozen = None;
+        let mut blind = (0., 0, 0);
+        let mut informed = [0_f64; 2];
+        for (n, fee, tails) in &menus {
+            for (cut, &[a, b]) in tails.iter().enumerate() {
+                let gains = [0, 1].map(|j| {
+                    let live = exposures[j];
+                    -live * (a * payoff[0] + b * payoff[1])
+                        - (lengths[j] as f64 - live) * (a + b) * prior
+                        - fee
+                });
+                let mean = (gains[0] + gains[1]) / 2.;
+                if (*n, cut) == (plain.1, plain.2) {
+                    frozen = Some(mean);
+                }
+                if mean > blind.0 {
+                    blind = (mean, *n, cut);
+                }
+                for j in 0..2 {
+                    informed[j] = informed[j].max(gains[j]);
+                }
+            }
+        }
+        let frozen = frozen.unwrap();
+        let informed_mean = (informed[0] + informed[1]) / 2.;
+        assert!(frozen <= blind.0 + 1e-8 && blind.0 <= informed_mean + 1e-8);
+        if d == 0 {
+            assert!((frozen - plain.0).abs() < 1e-8 && (informed_mean - frozen).abs() < 1e-8);
+        }
+        for (i, gain) in [frozen, blind.0].into_iter().enumerate() {
+            if gain <= 0. {
+                lost[i].get_or_insert(d);
+            } else {
+                assert!(lost[i].is_none());
+            }
+        }
+        if matches!(d, 0 | 64 | 96 | 112 | 120 | 128 | 160 | 192 | 255) {
+            println!("SPREAD19 d={d} frozen={frozen:.5} blind={blind:.5?} informed={informed:.5?} price={:.5}",informed_mean-blind.0);
+        }
+    }
+    println!("LOSS19 first={lost:?}");
 }
