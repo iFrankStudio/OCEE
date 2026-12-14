@@ -8,7 +8,7 @@ struct Plan {
     gain: f64,
 }
 
-fn plan(cost: f64) -> Plan {
+fn plan(cost: f64, compact: bool) -> Plan {
     let mut values = [[0.0; 17]; 17];
     let mut actions = [[0; 17]; 17];
     for n in (0..=16).rev() {
@@ -27,7 +27,11 @@ fn plan(cost: f64) -> Plan {
             }
         }
     }
-    let mut edges = vec![0, 0, 1, 1];
+    let mut edges = if compact {
+        vec![0, 1]
+    } else {
+        vec![0, 0, 1, 1]
+    };
     for n in 0..16 {
         for j in 0..=n {
             if actions[n][j] != 2 {
@@ -37,14 +41,27 @@ fn plan(cost: f64) -> Plan {
                 actions[n][j] = 0;
                 continue;
             }
-            actions[n][j] = u8::try_from(edges.len() / 2).unwrap();
-            edges.extend([0; 14]);
+            let stride = if compact { 5 } else { 14 };
+            actions[n][j] = u8::try_from(if compact {
+                edges.len()
+            } else {
+                edges.len() / 2
+            })
+            .unwrap();
+            edges.resize(edges.len() + stride, 0);
+            assert!(edges.len() <= if compact { 256 } else { 512 });
         }
     }
     for n in 0..16 {
         for j in 0..=n {
             let b = actions[n][j];
             if b < 2 {
+                continue;
+            }
+            if compact {
+                for h in 0..5 {
+                    edges[usize::from(b) + h] = actions[n + 1][j + usize::from(h % 2 == 0)];
+                }
                 continue;
             }
             let transitions = [
@@ -109,7 +126,7 @@ fn transition(ps: &[Program; 2], state: u8, high: usize) -> u8 {
 
 #[test]
 fn sampling_stop() {
-    let p = plan(1064.);
+    let p = plan(1064., false);
     assert!((p.gain - 2354.859699).abs() < 1e-5);
     let root = sampler(&p.edges);
     let ps = [8, 120].map(|fee| isolated(root.clone(), fee));
@@ -159,4 +176,82 @@ fn sampling_stop() {
         }
         assert_eq!(state, u8::from(tape == "CCCH"));
     }
+}
+fn compact_sampler(table: Option<&[u8]>) -> Program {
+    let mut p = sampler(table.unwrap_or(&[0]));
+    let block = p.functions[0].blocks.last_mut().unwrap();
+    let ops = &mut block.instructions;
+    ops.retain(|i| i.id != 14);
+    ops.iter_mut().find(|i| i.id == 15).unwrap().op = Op::Add(13, 11);
+    if table.is_none() {
+        ops.retain(|i| i.id != 16 && i.id != 17);
+        ops.iter_mut().find(|i| i.id == 18).unwrap().op = Op::PackByte(15);
+    }
+    p.validate().unwrap();
+    p
+}
+
+fn check_compact(cost: f64, rounds: usize) -> i64 {
+    let p = plan(cost, true);
+    let roots = [compact_sampler(None), compact_sampler(Some(&p.edges))];
+    let ps = roots
+        .each_ref()
+        .map(|root| [8, 120].map(|fee| isolated(root.clone(), fee)));
+    for n in 0..16 {
+        for j in 0..=n {
+            let start = p.actions[n][j];
+            if start < 2 {
+                continue;
+            }
+            for mask in 0..16usize {
+                let mut state = start;
+                for i in 0..4 {
+                    state = transition(&ps[usize::from(i == 3)], state, (mask >> i) & 1);
+                }
+                let same = usize::from(mask.count_ones() % 2 == 0);
+                assert_eq!(state, p.actions[n + 1][j + same]);
+            }
+        }
+    }
+    let mut price = None;
+    for tape in ["CCCH", "CHCH"] {
+        let mut state = p.actions[0][0];
+        for n in 1..=rounds {
+            let mut paid = 0;
+            for (i, s) in tape.bytes().enumerate() {
+                let x = usize::from(s == b'H');
+                let slot = usize::from(i == 3);
+                let (r, out) = execute_batch(
+                    Policy::Calibrate,
+                    64,
+                    [8, 120][x],
+                    &orders(4),
+                    120,
+                    roots[slot].clone(),
+                    Some(&[state]),
+                );
+                assert_eq!(out, [transition(&ps[slot], state, x)]);
+                state = out[0];
+                paid += r.total() as i64 - [2431, 4080][x];
+            }
+            println!(
+                "COMPACT_PAIR tape={tape} n={n} state={state} paid={paid} bytes={} value={}",
+                p.edges.len(),
+                p.gain
+            );
+            assert_eq!(*price.get_or_insert(paid), paid);
+            if state < 2 {
+                break;
+            }
+        }
+        if rounds == 16 {
+            assert_eq!(state, u8::from(tape == "CCCH"));
+        }
+    }
+    price.unwrap()
+}
+
+#[test]
+fn sampling_compact() {
+    check_compact(548., 1);
 }
