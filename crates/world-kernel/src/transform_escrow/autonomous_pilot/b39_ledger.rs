@@ -663,6 +663,10 @@ impl Batch {
 }
 
 fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
+    paid_batch(policy, rows, fee, values, 300)
+}
+
+fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> Batch {
     let mut sources = vec![];
     let mut orders = vec![];
     for (n, &value) in values.iter().enumerate() {
@@ -683,7 +687,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
             nonce: [n as u8 + 1; 16],
             tag: 3,
             version: sources.len() as u64,
-            price: 300,
+            price,
         });
     }
     let cfg = Config {
@@ -693,7 +697,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         ..Config::default()
     };
     let mut w =
-        World::with_committed_table_escrow(cfg, sources, orders, values.len() as u64 * 300, fee)
+        World::with_committed_table_escrow(cfg, sources, orders, values.len() as u64 * price, fee)
             .unwrap();
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let root = trader(policy, values.len() as u32);
@@ -755,7 +759,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     bytes,
                     &[vec![n as u8 + 1; 16], vec![values[n]; 29]].concat()
                 );
-                assert_eq!(t.a_credited, 300);
+                assert_eq!(t.a_credited, price);
                 if n == 0 {
                     sample = t.vm_gas_charged;
                 }
@@ -823,7 +827,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     'H'
                 });
                 journal.extend(u16::try_from(subtotal).unwrap().to_le_bytes());
-                journal.extend(300u16.to_le_bytes());
+                journal.extend(u16::try_from(price).unwrap().to_le_bytes());
                 costs.push(subtotal);
                 subtotal = 0;
             }
@@ -832,7 +836,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         }
         assert_eq!(
             w.state.nodes[&NodeId::A].gas_available + setup + costs.iter().sum::<u64>() + subtotal,
-            3000 + 300 * costs.len() as u64
+            3000 + price * costs.len() as u64
         );
         if w.state.organisms[&ORGANISM_ID]
             .vm_continuation
@@ -879,7 +883,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         tail: subtotal,
         path,
     };
-    println!("LEDGER policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} sample={sample} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
+    println!("LEDGER price={price} policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} sample={sample} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
     result
 }
 
@@ -1038,6 +1042,28 @@ fn ledger_transfer() {
                 let matched = runs.map(|r| r.total());
                 println!("MATCHED rows={rows} fee={fee} burst={burst} costs={matched:?}");
                 println!("TRANSFER rows={rows} fee={fee} burst={burst} costs={totals:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ledger_payback() {
+    for fee in [8, 40] {
+        for policy in [
+            Policy::Lean,
+            Policy::BareVerify,
+            Policy::Calibrate,
+            Policy::Marginal,
+            Policy::Ledger,
+        ] {
+            for n in [4, 8, 12, 16, 20, 24] {
+                let r = paid_batch(policy, 64, fee, &vec![7; n], 120);
+                println!(
+                    "PAYBACK policy={policy:?} fee={fee} n={n} net={} last={}",
+                    120 * n as i64 - r.total() as i64,
+                    120 - *r.costs.last().unwrap() as i64
+                );
             }
         }
     }
