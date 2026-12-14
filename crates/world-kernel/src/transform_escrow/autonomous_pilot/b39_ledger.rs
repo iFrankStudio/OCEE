@@ -1133,4 +1133,25 @@ fn ledger_recheck() {
         assert!(before < 0 && at >= 0);
         println!("DELAY policy={p:?} n={n} before={before} at={at}");
     }
+
+    for position in 2..=24 {
+        let mut orders = [7; 24];
+        orders[position - 1..].fill(8);
+        let old = paid_batch(Policy::Marginal, 64, 8, &orders, 120);
+        let new = paid_batch(Policy::Recheck, 64, 8, &orders, 120);
+        let suffix = &new.path[position - 1..];
+        assert_eq!(
+            suffix,
+            if position == 24 {
+                "M".into()
+            } else {
+                format!("MS{}", "H".repeat(23 - position))
+            }
+        );
+        println!(
+            "TIMING position={position} old={} new={}",
+            2880 - old.total() as i64,
+            2880 - new.total() as i64
+        );
+    }
 }

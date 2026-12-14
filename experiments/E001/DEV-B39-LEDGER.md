@@ -86,3 +86,35 @@ Select-String '^(BOUNDARY|CONTROL|MATCHED|TRANSFER|test result)' $log | ForEach-
 ## 10m 压缩账本的失配恢复
 
 复用 10f 失配标记与相邻重复信号，但只记录 10c 的两路读费，比较 Recheck 与 Marginal。买方每单支付 120 A，64 行验证费 8，24 单稳定、第四单改变一次和周期变化。预期一次变化回本改善，周期变化仍可能亏损。补测第四单变化后 BareVerify 第 8/9 单、Calibrate 第 12/13 单是否跨零。沿用 10l 九项的独立复算口径，新增测试单独记录。
+
+## 10n 变化位置穷举
+
+保持 10m 的 24 单、付款 120、验证费 8。对第 2 至 24 单的每个位置逐一安排唯一变化，比较 Marginal 和 Recheck 实际净收益及恢复是否回本。预计接近末尾时额外恢复程序来不及收回成本。核对末单失配和倒数第二单失配。位置等权仅用于敏感性分析。分别复跑 10l 主组、10m/n 联合组，按原生世界数核对覆盖。
+
+复跑 10m/n 用上面的栈设置与目录。使用单独日志避免把重复的第 4 单条件混入 10l 的核算。
+
+```powershell
+cargo test --offline --locked -p ocee-world-kernel --lib ledger_recheck -- --nocapture *> experiments/E001/local/B39-10n.log
+if($LASTEXITCODE -ne 0){throw 'Recovery regression failed'}
+$log='experiments/E001/local/B39-10n.log'
+$timing=foreach($line in Get-Content $log){
+    if($line -match '^TIMING position=(\d+) old=(-?\d+) new=(-?\d+)'){
+        [pscustomobject]@{position=[int]$Matches[1]; marginal=[int]$Matches[2]; recheck=[int]$Matches[3]; gain=[int]$Matches[3]-[int]$Matches[2]}
+    }
+}
+if(($timing.position -join ',') -ne ((2..24) -join ',')){throw 'Incomplete timing sweep'}
+$timing | Export-Csv experiments/E001/local/B39-10n-timing.csv -NoTypeInformation -Encoding utf8
+$timing | Format-Table
+```
+
+## 成本口径速查
+
+| 策略 | 个体实际采用的历史 | 主要限制 |
+| --- | --- | --- |
+| Lean / BareVerify | 直接查表 / 保留上一答案并始终验证 | 无学习，适合比较真实部署费用 |
+| Ledger | 报价至结算的所有动作与计算费，保留实际收入 | 记账与长日志的成本延续到下一单 |
+| Marginal / Recheck | 两路读收据的实际扣费，后者可在失配后复购 | 未计读后计算 |
+| Settled / Cached / Recover | 再计提交动作的 VM 成本，后两组会复用命中支出 | 缓存适用于本实验的固定费率与固定尺寸 |
+| Calibrate | 首单提交的 VM 扣费和实付验证费 | 代理估值忽略失配风险，初次验证后费率固定 |
+
+回本有两种不同含义。10c 在相同付款下与 Lean 比较总支出，测出何时抵消相对部署成本。10k 起从买方真实转账扣除全部费用，检查批末余额能否达到启动余额。所有批次以完整资金启动，未证明更低预算也能完成首笔交易。
