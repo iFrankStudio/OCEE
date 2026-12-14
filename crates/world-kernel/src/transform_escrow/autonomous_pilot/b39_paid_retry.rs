@@ -440,6 +440,18 @@ fn trade(
     repair: bool,
     checked: bool,
 ) -> ResultBook {
+    schedule(policy, prices, rows, startup, repair, checked, None)
+}
+
+fn schedule(
+    policy: Policy,
+    prices: [u64; 6],
+    rows: Option<u8>,
+    startup: u64,
+    repair: bool,
+    checked: bool,
+    next: Option<u8>,
+) -> ResultBook {
     let mut p = participant(policy, checked);
     if rows.is_some() {
         let q = p.functions[0]
@@ -459,8 +471,8 @@ fn trade(
     }
     let count = rows.unwrap_or(16);
     let hash = p.content_hash().unwrap();
-    let source = TableSource {
-        version: 7,
+    let source = |version, count: u8| TableSource {
+        version,
         bytes: (0..count)
             .flat_map(|k| {
                 let tag = k.wrapping_mul(5) % count;
@@ -470,13 +482,17 @@ fn trade(
             })
             .collect(),
     };
+    let mut sources = vec![source(7, count)];
+    if let Some(n) = next {
+        sources.push(source(8, n));
+    }
     let orders = prices
         .iter()
         .enumerate()
         .map(|(k, &price)| TableDemand {
             nonce: [k as u8 + 1; 16],
             tag: (k * 7 % 16) as u8,
-            version: 7,
+            version: if next.is_some() && k > 0 { 8 } else { 7 },
             price,
         })
         .collect::<Vec<_>>();
@@ -492,7 +508,7 @@ fn trade(
     } else {
         World::with_committed_table_escrow
     };
-    let mut w = buyer(cfg, vec![source], orders.clone(), 6000, 8).unwrap();
+    let mut w = buyer(cfg, sources, orders.clone(), 6000, 8).unwrap();
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let mut fees = 0;
     let mut credits = 0;
@@ -603,7 +619,7 @@ fn trade(
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
     assert_eq!(w.audit, replay.audit);
     let left = w.state.nodes[&NodeId::A].gas_available;
-    println!("PAID startup={startup} repair={repair} rows={count} policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
+    println!("PAID startup={startup} repair={repair} rows={count} next={next:?} policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
     ResultBook {
         paid,
         left,
@@ -716,6 +732,33 @@ fn paid_retry_forecast() {
                 } else {
                     1
                 }
+            );
+        }
+    }
+}
+
+#[test]
+fn paid_retry_size_reversal() {
+    for (size, funds, other) in [(16, 992, 64), (64, 1064, 16)] {
+        for next in [None, Some(other)] {
+            let play = |policy| {
+                schedule(
+                    policy,
+                    [5, 600, 600, 600, 600, 600],
+                    Some(size),
+                    funds,
+                    true,
+                    true,
+                    next,
+                )
+            };
+            let mean = play(Policy::Mean);
+            let forecast = play(Policy::Forecast);
+            assert_eq!(forecast.balances[2], 270);
+            assert_eq!(mean.paid, 6);
+            assert_eq!(
+                forecast.paid,
+                if size == 16 && next.is_none() { 6 } else { 1 }
             );
         }
     }
