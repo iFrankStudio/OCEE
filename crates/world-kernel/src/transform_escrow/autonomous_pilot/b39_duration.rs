@@ -445,3 +445,114 @@ fn duration_bound() {
     let break_even = (cheapest + best - 1) / best;
     println!("LIMIT best={best} cost={cheapest} batches={break_even}");
 }
+
+// Record the price from an actual inspection. Deliver the last receipt
+// through both hit and fallback paths, then use the same transition estimator.
+fn price_root() -> Program {
+    let mut p = trader(Policy::BareVerify, 24);
+    let blocks = &mut p.functions[0].blocks;
+    let i = |id, op| Instruction { id, op };
+    for q in blocks.iter_mut() {
+        match q.id.as_str() {
+            "start" => {
+                q.instructions.push(i(88, Op::ConstU32(0)));
+                b39_visit_edges(q, |_, a| a.insert(1, 88));
+            }
+            "round" => {
+                q.params.insert(
+                    1,
+                    Param {
+                        id: 88,
+                        ty: Type::U32,
+                    },
+                );
+                if let Terminator::RepeatBounded { done_args, .. } = &mut q.terminator {
+                    done_args.push(88);
+                }
+            }
+            "choose" => b39_visit_edges(q, |target, a| {
+                if target == "source" {
+                    a.insert(0, 15)
+                }
+            }),
+            "inspect" => {
+                if let Terminator::Yield { call, .. } = &mut q.terminator {
+                    *call = WorldCall::ReadMetered;
+                }
+            }
+            "verify" => {
+                q.instructions.iter_mut().find(|i| i.id == 13).unwrap().op = Op::ConstU32(49);
+                q.instructions
+                    .extend([i(17, Op::ConstU32(1)), i(88, Op::ByteAt(2, 17))]);
+                b39_visit_edges(q, |_, a| a.insert(0, 88));
+            }
+            "source" | "lookup" | "emit" => {
+                q.params.insert(
+                    0,
+                    Param {
+                        id: 88,
+                        ty: Type::U32,
+                    },
+                );
+                b39_visit_edges(q, |target, a| a.insert(usize::from(target == "round"), 88));
+            }
+            "done" => {
+                q.params.push(Param {
+                    id: 88,
+                    ty: Type::U32,
+                });
+                q.instructions.push(i(11, literal(b"/self/in")));
+                q.terminator = Terminator::Yield {
+                    call: WorldCall::ReadBinary,
+                    args: vec![11],
+                    next: "plan".into(),
+                    next_args: vec![88, 10],
+                };
+            }
+            _ => {}
+        }
+    }
+    let mut estimator = monitor(Policy::Marginal, Rule::Track);
+    let tail = &mut estimator.functions[0].blocks;
+    let start = tail.iter().position(|q| q.id == "plan").unwrap();
+    tail[start].instructions[0].op = Op::ConstU32(16);
+    blocks.extend(tail.drain(start..));
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn duration_price() {
+    let root = price_root();
+    let mut memory = COLD.to_vec();
+    let mut raw = [0; 2];
+    for (k, fee) in [8, 120].into_iter().enumerate() {
+        let orders = orders(4);
+        let lean = paid_batch(Policy::Lean, 64, fee, &orders, 120).total();
+        raw[k] = paid_batch(Policy::BareVerify, 64, fee, &orders, 120).total();
+        println!("QUOTE fee={fee} lean={lean} verify={}", raw[k]);
+    }
+    for (n, &fee) in [8, 8, 8, 120, 120, 120, 120, 8, 120].iter().enumerate() {
+        let pos = if n == 8 { 24 } else { 4 };
+        let (r, out) = execute_batch(
+            Policy::BareVerify,
+            64,
+            fee,
+            &orders(pos),
+            120,
+            root.clone(),
+            Some(&memory),
+        );
+        let high = usize::from(fee == 120);
+        assert_eq!(out[7] as usize, high);
+        if n == 7 {
+            assert_eq!(out, [2, 1, 1, 3, 0, 2, 3, 0, 0]);
+        }
+        println!(
+            "SENSE fee={fee} pos={pos} net={} overhead={} memory={out:?}",
+            2880 - r.total() as i64,
+            r.total() - raw[high]
+        );
+        memory = out;
+    }
+}
