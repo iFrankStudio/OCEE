@@ -889,19 +889,26 @@ fn asymmetric_accuracy(n: usize, q: f64, delta: f64) -> f64 {
         .sum()
 }
 
+fn best_counter(obs: &Channels) -> (f64, f64) {
+    let offset = |q| binary_offset(&obs[0], q).min(binary_offset(&obs[1], q));
+    let (_, q, delta) = (1..1000)
+        .map(|i| {
+            let q = i as f64 / 1000.;
+            let a = offset(q);
+            (a * a / (q * (1. - q)), q, a)
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap();
+
+    (q, delta)
+}
+
 #[test]
 fn retention_rare() {
     for d in 0..3 {
         let obs = observation_channels(d);
         let offset = |q| binary_offset(&obs[0], q).min(binary_offset(&obs[1], q));
-        let (_, q, delta) = (1..1000)
-            .map(|i| {
-                let q = i as f64 / 1000.;
-                let a = offset(q);
-                (a * a / (q * (1. - q)), q, a)
-            })
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap();
+        let (q, delta) = best_counter(&obs);
         let score = |n| asymmetric_accuracy(n, q, delta);
         for n in [64, 4096, 16384, 65536, 262144] {
             let base = count_accuracy(n, offset(0.5));
@@ -927,6 +934,19 @@ fn retention_rare() {
     }
 }
 
+fn transfer_gain(n: usize, q: f64, shift: f64, a: f64, b: f64) -> f64 {
+    let prior = (0.5 * (a + b)).max(0.);
+    let lo = count_law(n, q - shift);
+    let hi = count_law(n, q + shift);
+    let expected = count_law(n, q)
+        .iter()
+        .enumerate()
+        .map(|(i, iid)| (0.25 * (lo[i] + hi[i]) * a + 0.5 * iid * b).max(0.))
+        .sum::<f64>();
+
+    expected - prior
+}
+
 #[test]
 fn retention_transfer_value() {
     let v = alternatives();
@@ -938,16 +958,7 @@ fn retention_transfer_value() {
     let obs = observation_channels(1);
     let q = 0.94;
     let delta = binary_offset(&obs[0], q).min(binary_offset(&obs[1], q));
-    let value = |n, shift: f64| {
-        let lo = count_law(n, q - shift);
-        let hi = count_law(n, q + shift);
-        let expected = count_law(n, q)
-            .iter()
-            .enumerate()
-            .map(|(i, iid)| (0.25 * (lo[i] + hi[i]) * a + 0.5 * iid * b).max(0.))
-            .sum::<f64>();
-        expected - prior
-    };
+    let value = |n, shift| transfer_gain(n, q, shift, a, b);
     assert!(value(64, 0.).abs() < 1e-9);
     println!("TRANSFER stable={a} iid={b} prior={prior} ceiling={ceiling}");
     assert!(a + b > 0.);
@@ -1001,7 +1012,7 @@ fn retention_transfer_value() {
 
 // forward visits different then same. Replay that order on the tagged table
 // to recover the program selected by each individual purchase history.
-fn receipt_channels(detail: usize) -> Channels {
+fn receipt_channels(detail: usize, noise: Option<f64>) -> Channels {
     fn visit(tags: &[u8], state: u8, leaves: &mut Vec<usize>) {
         let index = usize::from(state);
         if index >= tags.len() {
@@ -1028,11 +1039,21 @@ fn receipt_channels(detail: usize) -> Channels {
                 1 => (path.before + path.after) as usize,
                 _ => i,
             };
-            let row = groups.entry((dest, on, key)).or_insert([0.; 2]);
-            for k in 0..2 {
-                let w = mixture(path.prob, k as f64 * 0.1);
-                row[k] += w;
-                check[id][k] += w;
+
+            let split = on && noise.is_some();
+            for bit in 0..=usize::from(split) {
+                let mut prob = path.prob;
+                if let Some(e) = noise.filter(|_| on) {
+                    for (h, w) in prob.iter_mut().enumerate() {
+                        *w *= if h % 2 == bit { 1. - e } else { e };
+                    }
+                }
+                let row = groups.entry((dest, on, (key, bit))).or_insert([0.; 2]);
+                for k in 0..2 {
+                    let w = mixture(prob, k as f64 * 0.1);
+                    row[k] += w;
+                    check[id][k] += w;
+                }
             }
         }
         for (a, b) in check.iter().zip(law_for(p)) {
@@ -1052,7 +1073,7 @@ fn retention_receipts() {
     let stable = Process::Rate(0.);
     let mut previous = [0.5; 2];
     for d in 0..3 {
-        let obs = receipt_channels(d);
+        let obs = receipt_channels(d, None);
         for (j, n) in [64, 4096].into_iter().enumerate() {
             let upper = 0.5 + 0.25 * (inner(&obs, stable, stable, n) - 1.).sqrt();
             assert!(upper + 1e-9 >= previous[j]);
@@ -1095,7 +1116,7 @@ fn retention_receipt_price() {
     let mean = a + b;
     assert!(mean > 0. && b < 0.);
     for d in 0..3 {
-        let obs = receipt_channels(d);
+        let obs = receipt_channels(d, None);
         let var = stable_variance(&obs);
         let s = Process::Rate(0.);
         assert!((var(64) + 1. - inner(&obs, s, s, 64)).abs() < 1e-9);
@@ -1116,5 +1137,28 @@ fn retention_receipt_price() {
             cap(lo),
             cap(hi)
         );
+    }
+}
+
+#[test]
+fn retention_receipt_settlement() {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    let mean = a + b;
+    let base = stable_variance(&observation_channels(1));
+    for e in [0., 0.1, 0.25, 0.5] {
+        let obs = receipt_channels(0, Some(e));
+        let (q, delta) = best_counter(&obs);
+        let var = stable_variance(&obs);
+        for n in [64, 1024, 4096, 16384] {
+            if e == 0.5 {
+                assert!((base(n) - var(n)).abs() < 1e-8);
+            }
+            let upper = (((mean * mean + a * a * var(n)).sqrt() - mean) / 4.).min(-b / 2.);
+            let lower = transfer_gain(n, q, delta, a, b);
+            assert!(lower >= -1e-9 && lower <= upper + 1e-9);
+            println!("SETTLE e={e} n={n} q={q} lower={lower:.6} upper={upper:.6}");
+        }
     }
 }
