@@ -185,7 +185,7 @@ enum Race {
 #[test]
 fn s29_b39_depth_handoff_native_vm_pair_retry() {
     measure_publisher(
-        false,
+        Mode::Guess,
         &[
             (0, Race::None),
             (0, Race::Once),
@@ -198,7 +198,7 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
 #[test]
 fn s29_b39_depth_handoff_native_versioned_pair_retry() {
     measure_publisher(
-        true,
+        Mode::Live,
         &[
             (0, Race::None),
             (0, Race::Burst),
@@ -214,21 +214,127 @@ fn s29_b39_depth_handoff_native_versioned_pair_retry() {
 
 #[test]
 fn s29_b39_depth_handoff_native_pair_version_aba() {
-    measure_publisher(false, &[(0, Race::Aba)]);
-    measure_publisher(true, &[(0, Race::Aba), (7, Race::SameBytes)]);
+    measure_publisher(Mode::Guess, &[(0, Race::Aba)]);
+    measure_publisher(Mode::Live, &[(0, Race::Aba), (7, Race::SameBytes)]);
 }
 
 #[test]
 fn s29_b39_depth_handoff_native_superseded_publication() {
-    measure_publisher(true, &[(0, Race::ReplaceRule), (0, Race::ReplaceData)]);
+    measure_publisher(
+        Mode::Live,
+        &[(0, Race::ReplaceRule), (0, Race::ReplaceData)],
+    );
 }
 
-fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
+// Bind the actual write operand to the success branch. A conflict drops it;
+// only the acknowledgement of a successful attempt can start the batch.
+fn committed_root(mut p: Program) -> Program {
+    let blocks = &mut p.functions[0].blocks;
+    for q in blocks.iter_mut() {
+        match q.id.as_str() {
+            "put0" | "put1" => {
+                let Terminator::Yield {
+                    args, next_args, ..
+                } = &mut q.terminator
+                else {
+                    unreachable!()
+                };
+                next_args.push(args[1]);
+            }
+            "ack0" | "ack1" => {
+                q.params.insert(
+                    0,
+                    Param {
+                        id: 93,
+                        ty: Type::Bytes,
+                    },
+                );
+                let Terminator::Branch { true_args, .. } = &mut q.terminator else {
+                    unreachable!()
+                };
+                *true_args = vec![93];
+            }
+            "entry" => {
+                // The first split expects a success status followed by the record.
+                q.instructions = vec![
+                    Instruction {
+                        id: 10,
+                        op: literal(&[0]),
+                    },
+                    Instruction {
+                        id: 11,
+                        op: Op::Concat(10, 0),
+                    },
+                ];
+                q.terminator = Terminator::Jump {
+                    target: "initial_size".into(),
+                    args: vec![11],
+                };
+            }
+            "prod_first_decode" => {
+                let Terminator::Branch { if_true, .. } = &mut q.terminator else {
+                    unreachable!()
+                };
+                assert_eq!(if_true, "prod_reread");
+                *if_true = "prod_second_exec".into();
+            }
+            _ => {}
+        }
+    }
+    // Prune the obsolete reread/repair path from the installed program.
+    let mut pending = vec![blocks[0].id.clone()];
+    let mut live = std::collections::BTreeSet::new();
+    while let Some(id) = pending.pop() {
+        if !live.insert(id.clone()) {
+            continue;
+        }
+        let q = blocks.iter().find(|q| q.id == id).unwrap();
+        match &q.terminator {
+            Terminator::Jump { target, .. } => pending.push(target.clone()),
+            Terminator::Yield { next, .. } => pending.push(next.clone()),
+            Terminator::Branch {
+                if_true, if_false, ..
+            } => pending.extend([if_true.clone(), if_false.clone()]),
+            Terminator::Return { .. } => {}
+            _ => unreachable!("committed execution has no loops"),
+        }
+    }
+    blocks.retain(|q| live.contains(&q.id));
+    p.validate().expect("B39 committed pair production");
+    p
+}
+
+enum Mode {
+    Guess,
+    Live,
+    Committed,
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_committed_pair() {
+    measure_publisher(
+        Mode::Committed,
+        &[
+            (0, Race::None),
+            (0, Race::Once),
+            (7, Race::Burst),
+            (7, Race::OtherRule),
+            (7, Race::Twice),
+            (0, Race::ReplaceRule),
+            (0, Race::ReplaceData),
+        ],
+    );
+}
+
+fn measure_publisher(mode: Mode, cases: &[(u64, Race)]) {
+    let metadata = !matches!(mode, Mode::Guess);
+    let bound = matches!(mode, Mode::Committed);
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let root = publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
         metadata,
     );
+    let root = if bound { committed_root(root) } else { root };
     for &(base, race) in cases {
         let mut t = Trial::install(root.clone(), tool.clone(), true);
         let mut data = original_input();
@@ -261,6 +367,7 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
             }
             match action {
                 Some(Action::Read { key, .. }) => {
+                    assert!(!bound || !published);
                     if metadata && !published {
                         assert_eq!(key, META);
                         observed = t.w.state.objects[PAIR].version;
@@ -348,14 +455,26 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
                     assert!(published);
                     assert_eq!(program_hash, t.tool);
                     let offset = offsets.len() * 96;
-                    assert_eq!(reads, writes + offsets.len() + 1);
+                    assert_eq!(
+                        reads,
+                        if bound {
+                            writes
+                        } else {
+                            writes + offsets.len() + 1
+                        }
+                    );
+                    let (rule, data) = if bound {
+                        (Rule::First, &seen)
+                    } else {
+                        (rule, &data)
+                    };
                     let mut expected = rule.descriptor();
                     expected.push(offset as u8);
                     expected.extend(&data[..offset + 96]);
                     assert_eq!(input, expected);
                     assert_eq!(
                         serde_json::from_slice::<Value>(&result.payload).unwrap(),
-                        Value::Bytes(rule.outputs(&data, offset, 12))
+                        Value::Bytes(rule.outputs(data, offset, 12))
                     );
                     offsets.push(offset);
                 }
@@ -379,9 +498,10 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
             Race::Aba if !metadata => (2, 2, 2, false, 2),
             Race::Burst | Race::Aba => (4, 2, 1, true, 3),
         };
+        let production_reads_saved = if published && bound { 2 } else { 0 };
         assert_eq!(
             (
-                reads,
+                reads + production_reads_saved,
                 writes,
                 conflicts,
                 published,
@@ -392,24 +512,24 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
         assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
         if published {
             assert_eq!(offsets, [0, 96]);
-            let produced = rule.outputs(&data, 0, 24);
+            let latest = rule.outputs(&data, 0, 24);
             let intended = Rule::First.outputs(&seen, 0, 24);
-            let mismatches = produced
+            let mismatches = latest
                 .chunks_exact(2)
                 .zip(intended.chunks_exact(2))
                 .filter(|(a, b)| a != b)
                 .count();
             if matches!(race, Race::ReplaceRule | Race::ReplaceData) {
-                assert!(mismatches > 0);
-                println!("B39_SUPERSEDED race={race:?} mismatches={mismatches}");
+                assert_eq!(mismatches, 24);
+                println!("B39_SUPERSEDED bound={bound} race={race:?} mismatches={mismatches}");
             } else {
                 assert_eq!(mismatches, 0);
             }
-            t.check(produced);
+            t.check(if bound { intended } else { latest });
         } else {
             assert!(offsets.is_empty());
             t.check(vec![]);
         }
-        println!("B39_VM_RETRY metadata={metadata} base={base} history_A={history} race={race:?} conflicts={conflicts} failed_vm_A={failure_vm} committed={published} total_A={} step={}",t.fees,t.w.state.step);
+        println!("B39_VM_RETRY bound={bound} metadata={metadata} base={base} history_A={history} race={race:?} conflicts={conflicts} failed_vm_A={failure_vm} committed={published} total_A={} step={}",t.fees,t.w.state.step);
     }
 }
