@@ -4541,3 +4541,75 @@ fn cohort_policy_delays() {
         }
     }
 }
+
+// Distinguish repeated reads from deliveries. After the first publication,
+// a stationary two-state process controls all 59 remaining attempts.
+fn burst_value(rows: &[Flow24], p: f64, rho: f64, retry: bool) -> f64 {
+    let mut live = [[0.; 2]; 61];
+    live[1] = [1. - p, p];
+    let mut done = [0.; 61];
+    let mut repeats = 0.;
+    for _ in 1..60 {
+        let mut next = [[0.; 2]; 61];
+        for n in 1..60 {
+            let [ok, late] = live[n];
+            let eligible = rows[n].groups - rows[n - 1].groups;
+            repeats += late * eligible;
+            let fail = p * (1. - rho);
+            let persist = fail + rho;
+            next[n + 1][0] += ok * (1. - fail);
+            next[n + 1][1] += ok * fail;
+            if retry {
+                next[n][0] += late * (1. - persist);
+                next[n][1] += late * persist;
+            } else {
+                done[n] += late;
+            }
+        }
+        live = next;
+    }
+    for n in 1..=60 {
+        done[n] += live[n][0] + live[n][1];
+    }
+    assert!((done.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let (fixed, stale) = if retry { (225., 7.) } else { (224., 6.) };
+    let mut gain = -repeats * stale;
+    for (i, row) in rows.iter().enumerate() {
+        gain += done[i + 1]
+            * (row.gross
+                - fixed * row.entered
+                - (14. + 7. * first) * row.groups
+                - 2. * (row.entered - row.finished));
+    }
+    gain
+}
+
+#[test]
+fn cohort_policy_burst() {
+    let samples = [0., 0.0005].map(|f| stream_flow(&Pause::new(f)));
+    let value = |p, rho, retry| {
+        samples
+            .iter()
+            .map(|rows| {
+                let net = burst_value(rows, p, rho, retry);
+                if rho == 0. {
+                    let (setup, fee) = if retry { (209., 7.) } else { (208., 6.) };
+                    let reference = delayed_value(rows, retry, p, setup, fee);
+                    assert!((net - reference).abs() < 1e-7);
+                }
+                net / 2.
+            })
+            .sum::<f64>()
+    };
+    for rho in [0., 0.5, 0.9, 0.99] {
+        for p in [0.001, 0.005, 0.01, 0.05, 0.1] {
+            let stop = value(p, rho, false);
+            let retry = value(p, rho, true);
+            println!(
+                "BURST24 rho={rho} p={p} stop={stop:.6} retry={retry:.6} best={:.6}",
+                stop.max(retry).max(0.)
+            );
+        }
+    }
+}
