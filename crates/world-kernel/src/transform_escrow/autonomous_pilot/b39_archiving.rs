@@ -476,7 +476,6 @@ impl Return {
 }
 
 pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
-    let draw = &stages[0].likelihood;
     for (mode, fees) in [
         ("short", [114., 96., 96., 137.]),
         ("frozen", [114., 96., 96., 137.]),
@@ -484,81 +483,112 @@ pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
         ("free", [114., 96., 96., 137.]),
         ("priced", [114., 137., 137., 137.]),
     ] {
-        let mut future: Vec<Vec<Return>> = vec![];
-        for (idx, stage) in stages.iter().enumerate().rev() {
-            let mut current = vec![];
-            let mut keep = vec![];
-            for (k, &rule) in stage.rule.iter().enumerate() {
-                let action = stage.actions[k];
-                let mut stop = vec![];
-                let mut extend = vec![];
-                let mut diff = 0.;
-                for (i, prob) in draw.iter().enumerate() {
-                    let p = i as f64 / 100.;
-                    let mut end = Return {
-                        net: mix(rule[action as usize], p) - mix(base, p) - fees[idx],
+        solve(stages, base, mode, fees, true);
+    }
+    let measured = [114., 125., 131., 137.];
+    let fit = |extra: f64, trace| solve(stages, base, "actual", measured.map(|x| x + extra), trace);
+    for fraction in [0., 0.02, 0.05, 0.08, 0.09, 0.10, 1.] {
+        let extra = 1375. * fraction;
+        let locked = solve(stages, base, "locked", measured.map(|x| x + extra), false);
+        let best = fit(extra, true);
+        assert!(best + 1e-7 >= locked && best + 1e-6 >= 131.659156 - extra);
+        println!(
+            "SHARE frac={fraction} locked={locked:.6} net={best:.6} chosen={:.6}",
+            best.max(0.)
+        );
+    }
+    let (mut lo, mut hi) = (0., 1375.);
+    for _ in 0..25 {
+        let mid = (lo + hi) / 2.;
+        if fit(mid, false) > 0. {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    assert!(fit(lo, false) > 0. && fit(hi, false) <= 0.);
+    println!("CAP18 lo={lo} hi={hi} fraction={}", lo / 1375.);
+}
+const LOCKED: [&[usize]; 3] = [&[15, 16, 18, 19], &[31, 32, 35], &[]];
+fn solve(stages: &[Stage], base: [f64; 2], mode: &str, fees: [f64; 4], trace: bool) -> f64 {
+    let draw = &stages[0].likelihood;
+    let mut future: Vec<Vec<Return>> = vec![];
+    for (idx, stage) in stages.iter().enumerate().rev() {
+        let mut current = vec![];
+        let mut keep = vec![];
+        for (k, &rule) in stage.rule.iter().enumerate() {
+            let action = stage.actions[k];
+            let mut stop = vec![];
+            let mut extend = vec![];
+            let mut diff = 0.;
+            for (i, prob) in draw.iter().enumerate() {
+                let p = i as f64 / 100.;
+                let mut end = Return {
+                    net: mix(rule[action as usize], p) - mix(base, p) - fees[idx],
+                    rounds: 1.,
+                    ..Return::default()
+                };
+                if action == 1 {
+                    end.buy = 1.;
+                    if advantage(rule, p) < 0. {
+                        end.wrong = 1.;
+                    }
+                }
+                stop.push(end);
+                if !future.is_empty() {
+                    let mut next = Return {
+                        net: -fees[idx],
                         rounds: 1.,
                         ..Return::default()
                     };
-                    if action == 1 {
-                        end.buy = 1.;
-                        if advantage(rule, p) < 0. {
-                            end.wrong = 1.;
-                        }
+                    for (j, &w) in prob.iter().enumerate() {
+                        next.add(w, future[k + j][i]);
                     }
-                    stop.push(end);
-                    if !future.is_empty() {
-                        let mut next = Return {
-                            net: -fees[idx],
-                            rounds: 1.,
-                            ..Return::default()
-                        };
-                        for (j, &w) in prob.iter().enumerate() {
-                            next.add(w, future[k + j][i]);
-                        }
-                        diff += stage.likelihood[i][k] * (next.net - end.net);
-                        extend.push(next);
-                    }
-                }
-                let renew = idx < 3
-                    && match mode {
-                        "short" => false,
-                        "frozen" => idx > 0 || REPRICED.contains(&k),
-                        "commit" => idx > 0 || diff > 0.,
-                        _ => diff > 0.,
-                    };
-                if renew {
-                    keep.push(k);
-                }
-                current.push(if renew { extend } else { stop });
-            }
-            if idx == 0 || (idx < 3 && matches!(mode, "free" | "priced")) {
-                println!("KEEP mode={mode} stage={idx} ids={keep:?}");
-            }
-            future = current;
-        }
-        let mut ends = [Return::default(); 2];
-        for (i, dist) in draw.iter().enumerate() {
-            let p = i as f64 / 100.;
-            for (s, w) in ends.iter_mut().zip([2. * (1. - p), 2. * p]) {
-                for (k, &prob) in dist.iter().enumerate() {
-                    s.add(w * prob / 101., future[k][i]);
+                    diff += stage.likelihood[i][k] * (next.net - end.net);
+                    extend.push(next);
                 }
             }
+            let renew = idx < 3
+                && match mode {
+                    "short" => false,
+                    "locked" => LOCKED[idx].contains(&k),
+                    "frozen" => idx > 0 || REPRICED.contains(&k),
+                    "commit" => idx > 0 || diff > 0.,
+                    _ => diff > 0.,
+                };
+            if renew {
+                keep.push(k);
+            }
+            current.push(if renew { extend } else { stop });
         }
-        let net = (ends[0].net + ends[1].net) / 2.;
-        let depth = (ends[0].rounds + ends[1].rounds) / 2.;
-        if mode == "short" {
-            assert!((net - 131.659156).abs() < 1e-5);
+        if trace && idx < 3 {
+            println!("KEEP mode={mode} stage={idx} ids={keep:?}");
         }
+        future = current;
+    }
+    let mut ends = [Return::default(); 2];
+    for (i, dist) in draw.iter().enumerate() {
+        let p = i as f64 / 100.;
+        for (s, w) in ends.iter_mut().zip([2. * (1. - p), 2. * p]) {
+            for (k, &prob) in dist.iter().enumerate() {
+                s.add(w * prob / 101., future[k][i]);
+            }
+        }
+    }
+    let net = (ends[0].net + ends[1].net) / 2.;
+    let depth = (ends[0].rounds + ends[1].rounds) / 2.;
+    if mode == "short" {
+        assert!((net - 131.659156).abs() < 1e-5);
+    }
+    if trace {
         println!(
             "STOP18 mode={mode} net={net:.5} depth={depth:.5} ends={:.5?} harm={:.5?}",
             ends.map(|s| s.net),
             ends.map(|s| s.wrong / s.buy)
         );
     }
+    net
 }
-
 fn stage_gate(stage: usize, extend: &[usize]) -> Vec<u8> {
     let range = [17..=17, 33..=34, 48..=51][stage].clone();
     (0..=32 * (stage + 1))
@@ -632,7 +662,7 @@ fn test_stages(gates: [&[usize]; 3], paths: &[&[usize]]) -> [i64; 3] {
 #[test]
 fn archive_stages_native() {
     let costs = test_stages(
-        [&[15, 16, 18, 19], &[31, 32, 35], &[]],
+        LOCKED,
         &[&[15, 31, 48], &[16, 32, 52], &[18, 33], &[19, 36]],
     );
     println!("STAGED18 costs={costs:?}");
