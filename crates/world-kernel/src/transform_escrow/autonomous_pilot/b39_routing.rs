@@ -1984,3 +1984,147 @@ fn cohort_policy_break_even() {
         );
     }
 }
+
+// One calendar slot elapses even when the previous publication is reread.
+// Index the hidden market at the next unread group for FIFO, or at the
+// current group for latest-only. Lag is never visible to the reader.
+#[derive(Clone, Copy, PartialEq)]
+enum Feed {
+    Fifo,
+    Latest,
+}
+
+fn calendar_value(env: &Pause, p: f64, rho: f64, retry: bool, feed: Feed) -> f64 {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let mut net = 0.;
+    for initial in 0..2 {
+        let mut live = vec![[[[0.; 2]; 32]; 2]; 1];
+        live[0][0][0][initial] = 1.;
+        let mut finished = 0.;
+        for age in 1..=60 {
+            // Weight costs by eligibility and rewards by remaining horizon.
+            let mut eligible = 0.;
+            let mut value = [0.; 2];
+            for r in age..env.stop.len() {
+                let weight = env.stop[r][initial];
+                eligible += weight;
+                for j in 0..2 {
+                    value[j] += weight * env.future[r - age][j];
+                }
+            }
+            if age == 1 {
+                net -= eligible * if retry { 225. } else { 224. };
+            }
+            let mut next = vec![[[[0.; 2]; 32]; 2]; if feed == Feed::Latest { 1 } else { age + 1 }];
+            let mut active = 0.;
+            for (lag, states) in live.iter().enumerate() {
+                let reward = env.after(value, lag + 1);
+                for prev in 0..2 {
+                    let late = match age {
+                        1 => 0.,
+                        2 => p,
+                        _ => p * (1. - rho) + rho * prev as f64,
+                    };
+                    for i in 0..32 {
+                        for j in 0..2 {
+                            let w = states[prev][i][j];
+                            if w == 0. {
+                                continue;
+                            }
+                            let ok = w * (1. - late);
+                            let old = w * late;
+                            net -= eligible
+                                * (ok * (14. + 7. * first) + old * if retry { 7. } else { 8. });
+                            if retry {
+                                if feed == Feed::Latest {
+                                    next[0][1][i][j] += old * (1. - env.flip);
+                                    next[0][1][i][1 - j] += old * env.flip;
+                                } else {
+                                    next[lag + 1][1][i][j] += old;
+                                }
+                            } else {
+                                finished += old;
+                            }
+                            let hit = ok * both[j];
+                            let miss = ok * (first - both[j]);
+                            let fresh = &mut next[lag][0];
+                            fresh[i][j] += ok * (1. - first);
+                            if i < 24 {
+                                fresh[i + 8][j] += hit;
+                            } else {
+                                net += hit * reward[j];
+                                finished += hit;
+                            }
+                            if i % 8 < 7 {
+                                fresh[i + 1][j] += miss;
+                            } else {
+                                finished += miss;
+                            }
+                        }
+                    }
+                }
+            }
+            for stages in &mut next {
+                for pair in &mut stages[0] {
+                    *pair = change(*pair, env.flip);
+                }
+                active += stages.iter().flatten().flatten().sum::<f64>();
+            }
+            assert!((active + finished - 1.).abs() < 1e-9);
+            let expires = if age == 60 {
+                eligible
+            } else {
+                env.stop[age][initial]
+            };
+            net -= 2. * expires * active;
+            live = next;
+        }
+    }
+    net
+}
+
+#[test]
+fn cohort_policy_calendar() {
+    let envs = [0., 0.0005].map(Pause::new);
+    for rho in [0., 0.99] {
+        for p in [0., 0.01, 0.05, 0.09, 0.1, 0.25, 1.] {
+            let mut values = [0.; 4];
+            for env in &envs {
+                let rows = stream_flow(env);
+                let paused = burst_value(&rows, p, rho, true);
+                let fifo = calendar_value(env, p, rho, true, Feed::Fifo);
+                let latest = calendar_value(env, p, rho, true, Feed::Latest);
+                let stop = calendar_value(env, p, rho, false, Feed::Latest);
+                assert!((stop - burst_value(&rows, p, rho, false)).abs() < 1e-7);
+                if p == 0. {
+                    assert!((fifo - paused).abs() < 1e-7);
+                }
+                if env.flip == 0. || p == 0. {
+                    assert!((fifo - latest).abs() < 1e-7);
+                }
+                if p == 1. {
+                    let cost = env
+                        .stop
+                        .iter()
+                        .enumerate()
+                        .skip(1)
+                        .map(|(r, w)| {
+                            (w[0] + w[1])
+                                * (225.
+                                    + 14.
+                                    + 7. * (1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.)
+                                    + 7. * (r.min(60) - 1) as f64
+                                    + 2.)
+                        })
+                        .sum::<f64>();
+                    assert!((fifo + cost).abs() < 1e-7 && (latest + cost).abs() < 1e-7);
+                }
+                for (total, v) in values.iter_mut().zip([paused, fifo, latest, stop]) {
+                    *total += v / 2.;
+                }
+            }
+            println!("CAL25 rho={rho} p={p} paused/fifo/latest/stop={values:.7?}");
+        }
+    }
+}
