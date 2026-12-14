@@ -40,6 +40,9 @@ pub(super) fn legacy(
         })
         .collect();
     experiment(options, blind, fee, expected);
+    if fee == SHARED_UPDATE {
+        price_native(options, blind);
+    }
     for h in SWITCH {
         let mut active = vec![[0.5, 0.5]];
         let (mut net, mut checks, mut frozen) = (0., 0., 0.);
@@ -580,4 +583,110 @@ fn history_recheck() {
         }
     }
     assert_eq!(state, 0);
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Route {
+    start: usize,
+    pause: Option<usize>,
+    fallback: usize,
+}
+
+impl Route {
+    // Indices are half the VM byte. For permanent use state 5 is absorbing.
+    fn visits(self, h: f64) -> Vec<[f64; 2]> {
+        let len = 5 + self.pause.unwrap_or(1);
+        let mut total = vec![[0.; 2]; len];
+        let mut mass = total.clone();
+        mass[self.start] = [0.5, 0.5];
+        for _ in 0..64 {
+            let mut next = vec![[0.; 2]; len];
+            for i in 0..len {
+                for j in 0..2 {
+                    let w = mass[i][j];
+                    total[i][j] += w;
+                    if i == 0 || i > 4 {
+                        let to = if i == 0 || self.pause.is_none() {
+                            i
+                        } else {
+                            i - 1
+                        };
+                        next[to][j] += w;
+                    } else {
+                        let success = if i == 4 { len - 1 } else { i + 1 };
+                        let failure = if i == 4 { self.fallback } else { 0 };
+                        next[success][j] += w * RATES[j];
+                        next[failure][j] += w * (1. - RATES[j]);
+                    }
+                }
+            }
+            mass = next.into_iter().map(|pair| change(pair, h)).collect();
+        }
+        assert!((total.iter().flatten().sum::<f64>() - 64.).abs() < 1e-7);
+        total
+    }
+
+    fn evaluate(self, options: &[OptionPay], blind: f64) -> [[f64; 2]; 2] {
+        let visits = HAZARDS.map(|h| self.visits(h));
+        let mut nets = [[0.; 2]; 2];
+        for i in 1..visits[0].len() {
+            let good = visits[0][i][1] + visits[1][i][1];
+            let mass = good + visits[0][i][0] + visits[1][i][0];
+            if mass == 0. {
+                continue;
+            }
+            let reward = realized(options, blind, accuracy(good / mass));
+            for (tariff, verify) in [25., 72.].into_iter().enumerate() {
+                let extra = if i <= 4 {
+                    verify
+                } else if self.pause.is_some() {
+                    16.
+                } else {
+                    0.
+                };
+                for j in 0..2 {
+                    for r in 0..2 {
+                        nets[tariff][j] += visits[j][i][r] * (reward[r] - extra);
+                    }
+                }
+            }
+        }
+        nets
+    }
+}
+
+fn price_native(options: &[OptionPay], blind: f64) {
+    let original = Route {
+        start: 1,
+        pause: Some(3),
+        fallback: 2,
+    };
+    println!("RAW20 ends={:.4?}", original.evaluate(options, blind));
+    let mut best = [[(f64::NEG_INFINITY, original, [0.; 2]); 2]; 2];
+    for start in 1..=4 {
+        for fallback in 0..=3 {
+            for pause in (0..=32).map(Some).chain([None]) {
+                let route = Route {
+                    start,
+                    pause,
+                    fallback,
+                };
+                for (tariff, ends) in route.evaluate(options, blind).into_iter().enumerate() {
+                    let mean = (ends[0] + ends[1]) / 2.;
+                    let record = &mut best[tariff][usize::from(pause.is_none())];
+                    if mean > record.0 {
+                        *record = (mean, route, ends);
+                    }
+                }
+            }
+        }
+    }
+    for (j, plans) in best.iter().enumerate() {
+        for (mean, route, ends) in plans {
+            println!(
+                "NATIVE20 tariff={j} mean={mean:.5} route={route:?} ends={ends:.4?} chosen={:.5}",
+                mean.max(0.)
+            );
+        }
+    }
 }
