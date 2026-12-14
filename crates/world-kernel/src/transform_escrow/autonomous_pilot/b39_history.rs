@@ -151,6 +151,7 @@ pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
             assert_eq!(k <= cut, a * payoff[0] + b * payoff[1] > 0.);
         }
     }
+    frontier(signal, payoff, fixed[0]);
     let mut last = [0.; 2];
     for tasks in 1usize..=256 {
         let t = tasks as f64;
@@ -276,29 +277,8 @@ fn history_packed() {
 
 // If the type was redrawn, refusing a task forgoes its unconditional payoff.
 fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
-    let mut skip = [0.; 2];
-    let mut tails = vec![[0.; 2]; n + 1];
-    let mut combinations = 1.;
-    for k in 0..=n {
-        for (j, p) in signal.iter().enumerate() {
-            let mass = combinations * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.;
-            if k > cut {
-                skip[j] += mass;
-            }
-            tails[k][j] = mass;
-        }
-        combinations *= (n - k) as f64 / (k + 1) as f64;
-    }
-    // tails[k] holds joint refusal probabilities for an entry cutoff k.
-    let mut sum = [0.; 2];
-    for row in tails.iter_mut().rev() {
-        let mass = *row;
-        *row = sum;
-        for j in 0..2 {
-            sum[j] += mass[j];
-        }
-    }
-    assert!(sum.iter().all(|w| (w - 0.5).abs() < 1e-8));
+    let tails = tails_for(n, signal);
+    let skip = tails[cut];
     let fresh = -(skip[0] * payoff[0] + skip[1] * payoff[1]);
     let stale = -(skip[0] + skip[1]) * fixed[0];
     assert!((fresh - (fixed[n] - fixed[0])).abs() < 1e-8);
@@ -358,6 +338,7 @@ fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f
 fn history_unroll() {
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
     for (n, cut) in [(32, 3), (64, 5), (96, 8), (128, 11)] {
+        let mut cheapest = u64::MAX;
         for width in [1, 2, 4, 8] {
             let root = decision(n, cut, width);
             let vm = isolated(root.clone(), 120);
@@ -387,6 +368,7 @@ fn history_unroll() {
                     assert_eq!(batch.path, raw.path);
                     assert_eq!(batch.costs, raw.costs);
                     assert_eq!(out, expected);
+                    cheapest = cheapest.min(batch.total() - raw.total());
                     println!(
                         "WIDTH19 n={n} width={width} k={k} setup={} tail={} total={}",
                         batch.setup - raw.setup,
@@ -396,5 +378,82 @@ fn history_unroll() {
                 }
             }
         }
+        assert!(PRICES.contains(&(n, cheapest as f64)));
     }
+}
+const PRICES: [(usize, f64); 4] = [(32, 445.), (64, 744.), (96, 1027.), (128, 1310.)];
+fn tails_for(n: usize, signal: [f64; 2]) -> Vec<[f64; 2]> {
+    let mut tails = vec![[0.; 2]; n + 1];
+    let mut combinations = 1.;
+    for k in 0..=n {
+        for (j, p) in signal.iter().enumerate() {
+            let mass = combinations * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.;
+
+            tails[k][j] = mass;
+        }
+        combinations *= (n - k) as f64 / (k + 1) as f64;
+    }
+    // tails[k] holds joint refusal probabilities for an entry cutoff k.
+    let mut sum = [0.; 2];
+    for row in tails.iter_mut().rev() {
+        let mass = *row;
+        *row = sum;
+        for j in 0..2 {
+            sum[j] += mass[j];
+        }
+    }
+    assert!(sum.iter().all(|w| (w - 0.5).abs() < 1e-8));
+    tails
+}
+// Return the first profitable length of reuse and the best plan for up to 256 tasks.
+// Tuple fields are total gain, pairs, entry cutoff and number of uses.
+fn frontier(signal: [f64; 2], payoff: [f64; 2], prior: f64) {
+    let plans = PRICES.map(|(n, fee)| (n, fee, tails_for(n, signal)));
+    let solve = |hazard: f64| {
+        let mut best = (0., 0, 0, 0);
+        let mut first = None;
+        let mut survival = 1.;
+        let mut exposure = 0.;
+        for t in 1..=256 {
+            exposure += survival;
+            survival *= 1. - hazard;
+            for (n, fee, tails) in &plans {
+                for (cut, &[a, b]) in tails.iter().enumerate() {
+                    let fresh = -(a * payoff[0] + b * payoff[1]);
+                    let stale = -(a + b) * prior;
+                    let gain =
+                        exposure * fresh + (t as f64 - exposure) * stale - fee - (t - 1) as f64;
+                    if gain > best.0 {
+                        best = (gain, *n, cut, t);
+                        first.get_or_insert((t, *n, cut));
+                    }
+                }
+            }
+        }
+        (first, best)
+    };
+    let mut previous = f64::INFINITY;
+    for hazard in [0., 0.001, 0.0025, 0.005, 0.006, 0.01, 1.] {
+        let (first, best) = solve(hazard);
+        assert!(best.0 <= previous + 1e-8);
+        previous = best.0;
+        if hazard == 0. {
+            assert_eq!(best.3, 256);
+        }
+        if hazard == 1. {
+            assert!(first.is_none());
+        }
+        println!("JOINT19 hazard={hazard} first={first:?} best={best:.6?}");
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..32 {
+        let mid = (lo + hi) / 2.;
+        if solve(mid).0.is_some() {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    assert!(solve(lo).0.is_some() && solve(hi).0.is_none());
+    println!("LIMIT19 lo={lo:.10} hi={hi:.10} best={:.8?}", solve(lo).1);
 }

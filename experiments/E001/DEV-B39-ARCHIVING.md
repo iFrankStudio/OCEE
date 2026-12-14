@@ -139,3 +139,12 @@ $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E00
 ## 19h 长度与展开宽度
 
 基线 e9d1ffe。保留 19g 四档宽度和原生决定，增加 32/64/96 对，分别以 ≤3/5/8 作为定价表，均核对临界两侧。原始计数对只传所需长度。按长度选最低实测总价，后续模型再联合优化任务数、进入门槛和类型重抽率。运行 history_unroll 并核账。
+
+## 19i 联合选择和重抽风险上限
+
+基线 4557cd9。使用 19h 实测最低费用，检查原生实价仍匹配。19d 原状态传递已必需时每次再加 1 A，任务期限外部指定且免费。枚举四个长度、各档所有计数门槛和 1 至 256 个任务，记录最早回本 (任务数, 对数, 门槛) 与最大累计净增 (A, 对数, 门槛, 任务数)。每步独立重抽率取 0、0.1%、0.25%、0.5%、0.6%、1%、100%，并二分求仍可正收益的上界。信号在高失效率类型下更常见，故任一拒绝尾部的条件收益优势随重抽率非增。只代表给定信号与模型内的最优。复跑如下，按 18p 核账脚本换日志名和批次、笔数为 88、2112。
+
+~~~powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --offline --locked -p ocee-world-kernel --lib -- history:: sequence_reprice --nocapture --test-threads=3 *> experiments/E001/local/B39-19i.log
+~~~
