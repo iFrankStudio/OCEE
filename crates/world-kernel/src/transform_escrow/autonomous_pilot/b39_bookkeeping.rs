@@ -293,8 +293,11 @@ fn decision_vm(table: &[u8]) -> Program {
 }
 
 fn stop_table(l: i16, u: i16) -> Vec<u8> {
+    weighted(l, u, 4)
+}
+fn weighted(l: i16, u: i16, penalty: i16) -> Vec<u8> {
     (-l + 1..u)
-        .flat_map(|s| [code(s - 4, l, u), code(s + 1, l, u)])
+        .flat_map(|s| [code(s - penalty, l, u), code(s + 1, l, u)])
         .collect()
 }
 
@@ -303,7 +306,7 @@ fn contract_policy_meter() {
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
     let (flag, base) = native(&raw, end_program(false), 120, &[10]);
     assert_eq!(flag, [1]);
-    for (l, u) in LIMITS {
+    for ((l, u), tariff) in LIMITS.into_iter().zip(TARIFFS) {
         let table = stop_table(l, u);
         let root = decision_vm(&table);
         let vm = isolated(root.clone(), 120);
@@ -340,10 +343,105 @@ fn contract_policy_meter() {
             }
         }
         let paid = price.unwrap();
+        assert_eq!((paid, base), (tariff, 44));
         println!(
             "METER21 l={l} u={u} bytes={} base={base} paid={paid} extra={}",
             table.len(),
             paid - base
         );
+    }
+}
+
+const TARIFFS: [i64; 4] = [71, 72, 74, 75];
+
+#[derive(Default, Clone, Copy, Debug)]
+struct Outcome {
+    gross: f64,
+    records: f64,
+    switched: f64,
+}
+impl Outcome {
+    fn net(self, price: i64) -> f64 {
+        self.gross - price as f64 * self.records
+    }
+}
+
+// Active byte codes index the same transition table executed by the VM.
+fn stopped(table: &[u8], initial: u8, h: f64) -> [Outcome; 2] {
+    let keep = table.len() / 2;
+    let switch = keep + 1;
+    let mut mass = vec![[0.; 2]; keep + 2];
+    let mut next = mass.clone();
+    mass[initial as usize / 2] = [0.5, 0.5];
+    let mut result = [Outcome::default(); 2];
+    let mut score = Outcome::default();
+    for t in 1..=256 {
+        next.fill([0.; 2]);
+        for (i, w) in mass.iter().enumerate() {
+            if i >= keep {
+                for j in 0..2 {
+                    if i == switch {
+                        score.gross += w[j] * advantage(1, j);
+                    }
+                    next[i][j] += w[j];
+                }
+            } else {
+                score.records += w[0] + w[1];
+                for flag in 0..=1 {
+                    let dest = match table[2 * i + flag] {
+                        KEEP => keep,
+                        SWITCH_RULE => switch,
+                        id => id as usize / 2,
+                    };
+                    for j in 0..2 {
+                        let p = EXIT_PROBS[0][j];
+                        next[dest][j] += w[j] * if flag == 1 { p } else { 1. - p };
+                    }
+                }
+            }
+        }
+        for pair in &mut next {
+            *pair = change(*pair, h);
+        }
+        std::mem::swap(&mut mass, &mut next);
+        if t == 128 || t == 256 {
+            assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-8);
+            score.switched = mass[switch].iter().sum();
+            result[t / 128 - 1] = score;
+        }
+    }
+    result
+}
+
+#[test]
+fn contract_policy_native_value() {
+    for h in SPEEDS {
+        let mut best = [[(f64::NEG_INFINITY, (0, 0, 0), Outcome::default()); 2]; 2];
+        let mut original = [[f64::NEG_INFINITY; 2]; 2];
+        for ((lo, up), price) in LIMITS.into_iter().zip(TARIFFS) {
+            for l in 1..lo + up {
+                let u = lo + up - l;
+                for penalty in 2..=7 {
+                    let results = stopped(&weighted(l, u, penalty), code(0, l, u), h);
+                    for (j, out) in results.into_iter().enumerate() {
+                        for (k, cost) in [price - 44, price].into_iter().enumerate() {
+                            let net = out.net(cost);
+                            if (lo, up, 4) == (l, u, penalty) {
+                                original[j][k] = original[j][k].max(net);
+                            }
+                            if net > best[j][k].0 {
+                                best[j][k] = (net, (l, u, penalty), out);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (j, row) in best.iter().enumerate() {
+            for (k, (net, rule, out)) in row.iter().enumerate() {
+                assert!(*net >= original[j][k]);
+                println!("STOP21 h={h} t={} tariff={k} original={:.4} best={net:.4} rule={rule:?} reads={:.4} switch={:.5} chosen={:.4}",128*(j+1),original[j][k],out.records,out.switched,net.max(0.));
+            }
+        }
     }
 }
