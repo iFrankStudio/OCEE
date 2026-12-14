@@ -2793,3 +2793,94 @@ fn cohort_policy_transfer25() {
         println!("LEARN25 n={n} mean={avg:.7} by_drift={gain:.6?} choices={chosen:.6?}");
     }
 }
+
+struct Budget25 {
+    likelihood: [Vec<f64>; 4],
+    returns: [[f64; 3]; 4],
+    cost: f64,
+}
+
+#[derive(Default)]
+struct Plan25 {
+    net: f64,
+    batches: f64,
+    fixed: [f64; 4],
+    // Conditional on the true training parameter, for forward audit.
+    realized: [f64; 4],
+}
+
+impl Budget25 {
+    // w contains joint probabilities, so sibling values add directly.
+    fn plan(&self, w: [f64; 4], left: usize) -> Plan25 {
+        let mut out = Plan25::default();
+        for a in 1..3 {
+            let v = (0..4).map(|j| w[j] * self.returns[j][a]).sum::<f64>();
+            if v > out.net {
+                out.net = v;
+                out.realized = self.returns.map(|row| row[a]);
+            }
+        }
+        out.fixed[0] = out.net;
+        if left == 0 {
+            return out;
+        }
+        let mass = w.iter().sum::<f64>();
+        let mut buy = -mass * self.cost;
+        let mut batches = mass;
+        let mut realized = [-self.cost; 4];
+        for c in 0..8 {
+            let probs = [0, 1, 2, 3].map(|j| self.likelihood[j][c]);
+            let child = self.plan([0, 1, 2, 3].map(|j| w[j] * probs[j]), left - 1);
+            buy += child.net;
+            batches += child.batches;
+            for j in 0..4 {
+                realized[j] += probs[j] * child.realized[j];
+            }
+            for i in 1..=left {
+                out.fixed[i] += child.fixed[i - 1];
+            }
+        }
+        for i in 1..=left {
+            out.fixed[i] -= mass * self.cost;
+        }
+        if buy > out.net {
+            out.net = buy;
+            out.batches = batches;
+            out.realized = realized;
+        }
+        assert!(out.fixed[..=left].iter().all(|&v| v <= out.net + 1e-9));
+        assert!((out.net - (0..4).map(|j| w[j] * out.realized[j]).sum::<f64>()).abs() < 1e-8);
+        out
+    }
+}
+
+#[test]
+fn cohort_policy_budget25() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let drift = [0., 0.001, 0.01, 0.05];
+    let (write, read) = price25();
+    let pay = drift.map(|d| transfer_pay25(&study, entry, d, read));
+    let avg = [0, 1, 2].map(|a| pay.iter().map(|row| row[a] / 4.).sum::<f64>());
+    let likelihood = drift.map(|d| changes25(&study, entry, d, 8));
+    for retain in [1., 0.9, 0.5, 0.] {
+        for n in [32., 128., 512.] {
+            let returns =
+                pay.map(|row| [0, 1, 2].map(|a| n * (retain * row[a] + (1. - retain) * avg[a])));
+            for fee in [read, read + write] {
+                let study = Budget25 {
+                    likelihood: likelihood.clone(),
+                    returns,
+                    cost: 8. * fee,
+                };
+                let plan = study.plan([0.25; 4], 3);
+                assert!(plan.batches <= 3. + 1e-9);
+                if retain == 0. {
+                    assert_eq!(plan.batches, 0.);
+                }
+                let fixed = plan.fixed.iter().copied().fold(0., f64::max);
+                println!("BUDGET25 retain={retain} n={n} fee={fee} fixed={fixed:.4} adaptive={:.4} batches={:.4} by_train={:.3?}",plan.net,plan.batches,plan.realized);
+            }
+        }
+    }
+}
