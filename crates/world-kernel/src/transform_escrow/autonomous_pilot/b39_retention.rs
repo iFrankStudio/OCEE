@@ -457,6 +457,14 @@ fn feedback_start(
     (gain, used, changes)
 }
 
+fn retained_ids(p: f64) -> Vec<usize> {
+    if p == 0.5 {
+        vec![3]
+    } else {
+        vec![3, 4, 2, 1, 12, 5, 6, 7, 8, 10, 11, 13, 15]
+    }
+}
+
 fn signal_program(p: f64, v: [[f64; 2]; 2], retain: bool) -> (Schedule, u8, Vec<u8>, [f64; 2]) {
     let (schedule, start, mut tags, actions) = terminal_table_for(p * 0.1);
     let edges: Vec<_> = (2..tags.len())
@@ -471,10 +479,8 @@ fn signal_program(p: f64, v: [[f64; 2]; 2], retain: bool) -> (Schedule, u8, Vec<
         .collect();
     let ids = if !retain {
         selection(&latest(&law), v).0
-    } else if p == 0.5 {
-        vec![3]
     } else {
-        vec![3, 4, 2, 1, 12, 5, 6, 7, 8, 10, 11, 13, 15]
+        retained_ids(p)
     };
     let switch = [0, 1].map(|k| ids.iter().map(|&i| law[i][k]).sum());
     let size = tags.len();
@@ -723,5 +729,90 @@ fn retention_pairs() {
             .min_by(|a, b| regret(a.1).total_cmp(&regret(b.1)))
             .unwrap();
         println!("PAIRS fee={fee} n={} oracle={oracle:?} best={best:?} worst_regret={} robust={safe:?} robust_regret={}",rows.len(),regret(best.1),regret(safe.1));
+    }
+}
+type Channels = [Vec<(usize, [f64; 2])>; 2];
+
+fn observation_channels(detail: usize) -> Channels {
+    [0.5, alternative_belief()].map(|p| {
+        let ids = retained_ids(p);
+        let law = law_for(p);
+        let actions = terminal_table_for(0.1 * p).3;
+        let mut groups = std::collections::BTreeMap::new();
+        for (i, obs) in law.iter().enumerate() {
+            let dest = usize::from(ids.contains(&i));
+            let label = match detail {
+                0 => 0,
+                1 => usize::from(actions[i]),
+                _ => i,
+            };
+            let g = groups.entry((dest, label)).or_insert([0.; 2]);
+            for k in 0..2 {
+                g[k] += obs[k];
+            }
+        }
+        groups.into_iter().map(|((dest, _), g)| (dest, g)).collect()
+    })
+}
+
+#[derive(Clone, Copy)]
+enum Process {
+    Rate(f64),
+    Block(usize),
+}
+impl Process {
+    fn prob(self, t: usize, current: usize, next: usize) -> f64 {
+        match self {
+            Self::Rate(_) if t == 0 => 0.5,
+            Self::Rate(h) => {
+                if current == next {
+                    1. - h
+                } else {
+                    h
+                }
+            }
+            Self::Block(start) => f64::from(u8::from(next == (start + t / 32) % 2)),
+        }
+    }
+}
+
+fn inner(obs: &Channels, a: Process, b: Process, n: usize) -> f64 {
+    let mut mass = [[0.; 4]; 2];
+    mass[0][0] = 1.;
+    for t in 0..n {
+        let mut next = [[0.; 4]; 2];
+        for program in 0..2 {
+            for i in 0..4 {
+                let w: f64 = (0..4)
+                    .map(|k| mass[program][k] * a.prob(t, k / 2, i / 2) * b.prob(t, k % 2, i % 2))
+                    .sum();
+                for &(dest, p) in &obs[program] {
+                    next[dest][i] += w * p[i / 2] * p[i % 2] * 2. / (p[0] + p[1]);
+                }
+            }
+        }
+        mass = next;
+    }
+    mass.iter().flatten().sum()
+}
+
+#[test]
+fn retention_observability() {
+    use Process::*;
+    for d in 0..3 {
+        let obs = observation_channels(d);
+        for (label, a, b) in [
+            ("fast", Rate(0.), Rate(0.1)),
+            ("iid", Rate(0.), Rate(0.5)),
+            ("order", Block(0), Block(1)),
+        ] {
+            assert!((inner(&obs, a, Rate(0.5), 64) - 1.).abs() < 1e-9);
+            let l2 = inner(&obs, a, a, 64) + inner(&obs, b, b, 64) - 2. * inner(&obs, a, b, 64);
+            assert!(l2 >= -1e-9);
+            println!(
+                "OBSERVE detail={d} case={label} upper={}",
+                (0.5 + 0.25 * l2.max(0.).sqrt()).min(1.)
+            );
+        }
     }
 }
