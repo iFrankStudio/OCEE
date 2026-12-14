@@ -1570,8 +1570,16 @@ fn sequence_adaptive() {
 
 #[test]
 fn sequence_split() {
+    check_split(false);
+    check_split(true);
+}
+
+const REPRICED: [usize; 3] = [16, 18, 19];
+
+fn check_split(repriced: bool) {
     let gate: Vec<u8> = (0..=32)
         .map(|k| match k {
+            _ if repriced && REPRICED.contains(&k) => 2,
             16 | 18 => 2,
             17 => 1,
             _ => 0,
@@ -1622,19 +1630,24 @@ fn sequence_split() {
             for b in (0..k).chain(32..32 + j) {
                 tape[b / 8] |= 1 << (b % 8);
             }
-            let fee = [
-                (15, 96),
-                (16, 47),
-                (16, 48),
-                (17, 0),
-                (17, 96),
-                (18, 50),
-                (18, 51),
-                (19, 0),
-            ]
-            .iter()
-            .position(|&pair| pair == (k, j))
-            .map(|i| [8, 120][i % 2]);
+            let cases: &[(usize, usize)] = if repriced {
+                &[(19, 44), (19, 45), (19, 49), (19, 50), (20, 44)]
+            } else {
+                &[
+                    (15, 96),
+                    (16, 47),
+                    (16, 48),
+                    (17, 0),
+                    (17, 96),
+                    (18, 50),
+                    (18, 51),
+                    (19, 0),
+                ]
+            };
+            let fee = cases
+                .iter()
+                .position(|&pair| pair == (k, j))
+                .map(|i| [8, 120][i % 2]);
             let first = run(0, &tape[..4], fee);
             assert_eq!(first, [k as u8, gate[k]]);
             if first[1] == 2 {
@@ -1644,7 +1657,11 @@ fn sequence_split() {
             }
         }
     }
-    println!("SPLIT costs={:?}", costs.map(Option::unwrap));
+    assert_eq!(costs, [Some(158), Some(279)]);
+    println!(
+        "SPLIT repriced={repriced} costs={:?}",
+        costs.map(Option::unwrap)
+    );
 }
 
 fn compare_archive_costs(rows: &[[Segment; 2]]) {
@@ -1701,6 +1718,11 @@ fn compare_archive_costs(rows: &[[Segment; 2]]) {
             println!("ROUTE limits={limit:.6?} average={average:.6}");
         }
         if name == "repriced" {
+            assert_eq!(ids, REPRICED);
+            println!(
+                "BREAK17 cost={}",
+                (2. * mean - direct[0] - direct[1]) / (renew[0] + renew[1])
+            );
             assert!(mean + 1e-8 >= frozen);
         }
         println!("COST17 name={name} mean={mean:.6} ends={net:.6?} renew={renew:.6?} harm={rates:.6?} ids={ids:?}");
