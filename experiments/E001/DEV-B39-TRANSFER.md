@@ -9,3 +9,33 @@
 ## 13b 同类市场与迁移失效
 
 两次两批训练，第三市场三批留出。枚举 128 条价格组合，每个市场独立以等概率 C/H 开始，训练和留出的对称翻转概率分别为 q、r。比较始终携带、每市清零、仅带最近市场（两次训练均支付，第二次按冷启动执行）。同时记录新市场首笔之后预测下一批低价的 Brier 均方误差、部署净值和三市合计，加入每市无记忆试价基线。假设相关环境下预测改善，但计量开销可能抵消收益。价格权重只在离线汇总使用。
+
+## 13c 监测回本条件
+
+用 13b 的全迁移臂逐条分拆七批净值。对无记忆试价，每次监测少 266 A，跳过高价赚 423 A、跳过低价亏 1226 A。由每条路径全期净值反推前两市场漏购类型，与最后市场的实付路径结合核对。若全期最优差仍为负，推导跨过盈亏平衡点的必要跳过比例。后续需延长市场，比较连续高价和转低冲击。
+
+```powershell
+$result=foreach($line in Get-Content experiments/E001/local/B39-13b.log){
+    if($line -notmatch '^HOLD tape=(\w+) arm=0 .* path=(\S+) net=(-?\d+) full=(-?\d+)'){continue}
+    $t=$Matches[1]
+    $path=$Matches[2]
+    $net=[int]$Matches[3]
+    $full=[int]$Matches[4]
+    $train=732-1649*($t.Substring(0,4).Replace('C','').Length)
+    $delta=$full-$net-$train
+    if($delta -notin 0,689,-960){throw 'Training discrepancy'}
+    $h=[int]($delta -eq 689)
+    $c=[int]($delta -eq -960)
+    foreach($i in 0..2){
+        if($path[$i] -eq '-'){
+            if($t[$i+4] -eq 'H'){$h++}else{$c++}
+        }elseif($path[$i] -ne $t[$i+4]){throw 'Receipt mismatch'}
+    }
+    $gain=$full-(3143-1649*$t.Replace('C','').Length)
+    if($gain -ne 689*$h-960*$c-1862){throw 'Accounting error'}
+    [pscustomobject]@{tape=$t;h=$h;c=$c;gain=$gain;lean=$full+5439}
+}
+if($result.Count -ne 128){throw 'Missing rows'}
+$result | Where-Object gain -gt 0
+$result | Where-Object { $_.gain -gt 0 -and $_.lean -gt 0 } | Measure-Object
+```
