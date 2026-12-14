@@ -2690,3 +2690,106 @@ fn cohort_policy_purchase25() {
         println!("BUY25 drift={drift} write={write} read={read} blind={extra:.6} increments={gains:.7?} rates={rates:.6?} thresholds={thresholds:?} always_write={:.6}",extra+gains[1]-write);
     }
 }
+
+// Number of observed changes, not the hidden mode or gap sequence.
+// Integrate over unknown gaps before emitting the next observed flag.
+fn changes25(study: &DelayStudy, entry: f64, drift: f64, n: usize) -> Vec<f64> {
+    if n == 0 {
+        return vec![1.];
+    }
+    let flip = (1. - gap25(entry, drift)) / 2.;
+    let late = study.signal[0].map(|q| q / entry);
+    let mut live = vec![[[0.; 2]; 2]; n];
+    let mut next = live.clone();
+    let mut mean = 0.;
+    for j in 0..2 {
+        live[0][0][j] = (1. - late[j]) / 2.;
+        live[0][1][j] = late[j] / 2.;
+        let q = change(late, flip)[j];
+        mean += (late[j] * (1. - q) + (1. - late[j]) * q) / 2.;
+    }
+    for t in 1..n {
+        next[..=t].fill([[0.; 2]; 2]);
+        for c in 0..t {
+            for old in 0..2 {
+                let w = change(live[c][old], flip);
+                for j in 0..2 {
+                    next[c + old][0][j] += w[j] * (1. - late[j]);
+                    next[c + 1 - old][1][j] += w[j] * late[j];
+                }
+            }
+        }
+        std::mem::swap(&mut live, &mut next);
+    }
+    let dist: Vec<f64> = live.iter().map(|v| v.iter().flatten().sum()).collect();
+    assert!((dist.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    let actual = dist
+        .iter()
+        .enumerate()
+        .map(|(i, q)| i as f64 * q)
+        .sum::<f64>();
+    assert!((actual - mean * (n - 1) as f64).abs() < 1e-7);
+    dist
+}
+
+fn transfer_pay25(study: &DelayStudy, entry: f64, drift: f64, fee: f64) -> [f64; 3] {
+    let full = recent25(entry, drift, 4096);
+    let plain = clean25(study, entry, 3, full, full);
+    let mut paid = 0.;
+    for (s, w) in streak_mass25(study, entry, drift, 8)
+        .into_iter()
+        .enumerate()
+        .skip(4)
+    {
+        let [a, b] = recent25(
+            entry,
+            drift,
+            match s {
+                4 => 43,
+                5 => 45,
+                _ => 46,
+            },
+        );
+        let active = [w[0] * a + w[1] * b, w[1] * a + w[0] * b];
+        for j in 0..2 {
+            paid += active[j] * (study.payoff[j][1] - study.payoff[j][2]) / entry - w[j] * fee;
+        }
+    }
+    [0., plain, paid]
+}
+
+#[test]
+fn cohort_policy_transfer25() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let drift = [0., 0.001, 0.01, 0.05];
+    let fee = price25().1;
+    let pay = drift.map(|d| transfer_pay25(&study, entry, d, fee));
+    let upper = pay
+        .iter()
+        .map(|row| row.iter().copied().fold(0., f64::max) / 4.)
+        .sum::<f64>();
+    println!("ARM25 upper={upper:.6} pay={pay:.6?}");
+    for n in [0, 8, 32, 128, 512, 1024] {
+        let dist = drift.map(|d| changes25(&study, entry, d, n));
+        let mut gain = [0.; 4];
+        let mut chosen = [0.; 3];
+        for c in 0..dist[0].len() {
+            let mut best = (0., 0);
+            for a in 1..3 {
+                let v = (0..4).map(|j| dist[j][c] * pay[j][a]).sum::<f64>();
+                if v > best.0 {
+                    best = (v, a);
+                }
+            }
+            for j in 0..4 {
+                gain[j] += dist[j][c] * pay[j][best.1];
+                chosen[best.1] += dist[j][c] / 4.;
+            }
+        }
+        let avg = gain.iter().sum::<f64>() / 4.;
+        assert!(avg >= -1e-9 && avg <= upper + 1e-9);
+        assert!((chosen.iter().sum::<f64>() - 1.).abs() < 1e-9);
+        println!("LEARN25 n={n} mean={avg:.7} by_drift={gain:.6?} choices={chosen:.6?}");
+    }
+}
