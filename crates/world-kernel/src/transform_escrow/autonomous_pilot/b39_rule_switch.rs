@@ -581,3 +581,6 @@ fn s29_b39_depth_handoff_native_torn_rule_snapshot() {
         );
     }
 }
+
+#[path = "b39_rule_pair.rs"]
+mod pair;
