@@ -2249,3 +2249,111 @@ fn cohort_policy_probe() {
         }
     }
 }
+
+fn bookends(h: f64) -> [f64; 4] {
+    let p = EXIT_PROBS[0];
+    let mean = (p[0] + p[1]) / 2.;
+    let both = mean * mean + (p[0] - p[1]).powi(2) * (1. - 2. * h).powi(255) / 4.;
+    let joint = [1. - 2. * mean + both, mean - both, mean - both, both];
+    assert!((joint.iter().sum::<f64>() - 1.).abs() < 1e-10);
+    assert!((joint[1] + joint[3] - mean).abs() < 1e-10);
+    joint
+}
+
+// Aggregate first-stop dates before decoding the count. The decision
+// sees neither the calendar date nor the group-level switching rate.
+fn count_rewards(env: &Pause, n: usize, signals: [f64; 2]) -> Vec<f64> {
+    let mut rewards = vec![0.; n + 1];
+    for initial in 0..2 {
+        let mut mass = vec![[0.; 2]; n + 1];
+        mass[0][initial] = 1.;
+        for t in 0..n {
+            for k in (0..=t + 1).rev() {
+                mass[k] = change(
+                    [0, 1].map(|j| {
+                        let hit = if k > 0 {
+                            mass[k - 1][j] * signals[j]
+                        } else {
+                            0.
+                        };
+                        hit + mass[k][j] * (1. - signals[j])
+                    }),
+                    env.flip,
+                );
+            }
+        }
+        assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-9);
+        for j in 0..2 {
+            let weight = env
+                .stop
+                .iter()
+                .enumerate()
+                .skip(n)
+                .map(|(r, w)| w[initial] * env.future[r - n][j])
+                .sum::<f64>();
+            for k in 0..=n {
+                rewards[k] += mass[k][j] * weight;
+            }
+        }
+    }
+    rewards
+}
+
+#[test]
+fn cohort_policy_passive() {
+    let dist = [0.0005, 0.0025].map(bookends);
+    println!("ENDS23 dist={dist:.8?}");
+    let stable = Pause::new(0.);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let envs = [&stable, &moving];
+        let gain = |n, p| {
+            let mut a = count_rewards(&stable, n, p);
+            let b = count_rewards(&moving, n, p);
+            for (x, y) in a.iter_mut().zip(b) {
+                *x = (*x + y) / 2.;
+            }
+            a
+        };
+        let raw = (0..4)
+            .map(|i| gain(1, dist.map(|p| p[i]))[1].max(0.))
+            .sum::<f64>();
+        for (label, signal, fee) in [
+            (
+                "miss",
+                dist.map(|p| p[0]),
+                13. + 16. * (dist[0][0] + dist[0][1]),
+            ),
+            ("same", dist.map(|p| p[0] + p[3]), 29.),
+        ] {
+            let mut best = (f64::NEG_INFINITY, 0, 0.);
+            let mut info = 0_f64;
+            let mut all = f64::NEG_INFINITY;
+            for n in [1, 2, 4, 8, 16, 32, 64, 128] {
+                let values = gain(n, signal);
+                let groups = envs
+                    .iter()
+                    .map(|env| {
+                        env.stop
+                            .iter()
+                            .enumerate()
+                            .map(|(r, w)| r.min(n) as f64 * (w[0] + w[1]))
+                            .sum::<f64>()
+                            / 2.
+                    })
+                    .sum::<f64>();
+                let oracle = values.iter().map(|x| x.max(0.)).sum::<f64>();
+                let direct = values.iter().sum::<f64>().max(0.);
+                if n == 1 {
+                    assert!(oracle <= raw + 1e-8);
+                }
+                info = info.max(oracle - direct);
+                all = all.max(values[n] - groups * fee);
+                if oracle - groups * fee > best.0 {
+                    best = (oracle - groups * fee, n, direct);
+                }
+            }
+            println!("ENDS23 flip={flip} label={label} full_one={raw:.5} best={best:.5?} all={all:.5} max_info={info:.5}");
+        }
+    }
+}
