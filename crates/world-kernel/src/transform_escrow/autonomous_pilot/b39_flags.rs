@@ -920,3 +920,47 @@ fn cohort_policy_prefix26() {
         println!("PICK26 n={n} best={best:.6?} deploy={:.6}", best.0.max(0.));
     }
 }
+
+#[test]
+fn cohort_policy_gate26() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let (a, b) = report_cost26(true);
+    let upstream = 8 * (a + b) as u64;
+    let reader = Reader26 {
+        name: "gate",
+        build: loop_flags,
+        encode: flag_trace,
+        marginal: 119,
+        upstream,
+    };
+    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    for n in [512, 1024, 4096, 16384] {
+        let mut budget = budget26(n, (119 + upstream) as f64);
+        let mut best = (0., 0, budget.returns, 0.);
+        let mut oracle: f64 = 0.;
+        let mut direct: f64 = 0.;
+        for arm in &arms {
+            budget.returns =
+                [0., 0.001, 0.01, 0.05].map(|d| [0., arm.value(&study, entry, d, n).0, 0.]);
+            let plan = budget.plan([0.25; 4], 3);
+            let upper = budget
+                .returns
+                .iter()
+                .map(|v| v[1].max(0.) / 4.)
+                .sum::<f64>();
+            assert!(plan.net <= upper + 1e-7 && plan.net >= plan.fixed[0] - 1e-7);
+            oracle = oracle.max(upper);
+            direct = direct.max(plan.fixed[0]);
+            if plan.net > best.0 {
+                best = (plan.net, arm.k, budget.returns, plan.batches);
+            }
+        }
+        let mut net = best.0;
+        if best.3 > 0. {
+            budget.returns = best.2;
+            net = reader.evaluate(&budget, n);
+        }
+        println!("GATE26 n={n} k={} oracle={oracle:.5} direct={direct:.5} batches={:.5} before={:.5} chosen={:.5}",best.1,best.3,best.0,net.max(direct));
+    }
+}
