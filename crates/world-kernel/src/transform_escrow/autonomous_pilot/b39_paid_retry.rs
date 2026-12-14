@@ -13,6 +13,7 @@ enum Policy {
     Early,
     TwoLoss,
     Mean,
+    Forecast,
 }
 
 // Register 80 is the previous paid balance, 81 the learned retry bit.
@@ -73,7 +74,11 @@ fn participant(policy: Policy, checked: bool) -> Program {
     learn.push(i(
         16,
         match policy {
-            Policy::Experience | Policy::Early | Policy::TwoLoss | Policy::Mean => Op::Div(15, 80),
+            Policy::Experience
+            | Policy::Early
+            | Policy::TwoLoss
+            | Policy::Mean
+            | Policy::Forecast => Op::Div(15, 80),
             Policy::Always => Op::ConstU32(1),
             Policy::Never => Op::ConstU32(0),
         },
@@ -292,7 +297,10 @@ fn participant(policy: Policy, checked: bool) -> Program {
             ));
         }
     }
-    if matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean) {
+    if matches!(
+        policy,
+        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast
+    ) {
         let blocks = &mut p.functions[0].blocks;
         for q in blocks.iter_mut() {
             match q.id.as_str() {
@@ -314,12 +322,13 @@ fn participant(policy: Policy, checked: bool) -> Program {
                 "learn" => {
                     q.params.insert(0, u(81));
                     q.instructions.push(i(17, Op::ConstU32(0)));
-                    let loss = if matches!(policy, Policy::TwoLoss | Policy::Mean) {
-                        q.instructions.push(i(18, Op::Add(81, 16)));
-                        18
-                    } else {
-                        16
-                    };
+                    let loss =
+                        if matches!(policy, Policy::TwoLoss | Policy::Mean | Policy::Forecast) {
+                            q.instructions.push(i(18, Op::Add(81, 16)));
+                            18
+                        } else {
+                            16
+                        };
                     q.instructions.push(i(19, Op::EqU32(loss, 17)));
                     q.terminator = Terminator::Branch {
                         condition: 19,
@@ -328,7 +337,7 @@ fn participant(policy: Policy, checked: bool) -> Program {
                         if_false: "round".into(),
                         // For Mean, 80 remains the initial balance. The exploration
                         // bit 81 is cleared after the first paid observation.
-                        false_args: if policy == Policy::Mean {
+                        false_args: if matches!(policy, Policy::Mean | Policy::Forecast) {
                             vec![80, 17]
                         } else {
                             vec![15, 16]
@@ -338,6 +347,66 @@ fn participant(policy: Policy, checked: bool) -> Program {
                 _ => {}
             }
         }
+    }
+    if policy == Policy::Forecast {
+        // Register 84 is the most recent start balance, then the predicted
+        // admission cost. No price or row count is passed to the decision.
+        let blocks = &mut p.functions[0].blocks;
+        for q in blocks.iter_mut() {
+            match q.id.as_str() {
+                "start" | "exit" | "done" => continue,
+                "initial" => {
+                    let Terminator::Jump { args, .. } = &mut q.terminator else {
+                        unreachable!()
+                    };
+                    args.insert(0, 15);
+                    continue;
+                }
+                "funds" => {
+                    q.instructions.extend([
+                        i(85, Op::Sub(84, 15)),
+                        i(86, Op::ConstU32(144)),
+                        i(87, Op::Add(85, 86)),
+                    ]);
+                }
+                "learn" => {
+                    let Terminator::Branch {
+                        if_false,
+                        false_args,
+                        ..
+                    } = &mut q.terminator
+                    else {
+                        unreachable!()
+                    };
+                    *if_false = "forecast".into();
+                    false_args.insert(0, 15);
+                }
+                _ => {}
+            }
+            q.params.insert(0, u(84));
+            let carry = if q.id == "funds" { 87 } else { 84 };
+            b39_visit_edges(q, |name, args| {
+                if name != "exit" && name != "done" {
+                    args.insert(0, carry)
+                }
+            });
+        }
+        blocks.push(block(
+            "forecast",
+            vec![u(84), u(15), u(80), u(81)],
+            vec![
+                i(1, Op::Div(15, 84)),
+                i(2, Op::ConstU32(0)),
+                i(3, Op::EqU32(1, 2)),
+            ],
+            Terminator::Branch {
+                condition: 3,
+                if_true: "exit".into(),
+                true_args: vec![],
+                if_false: "round".into(),
+                false_args: vec![15, 80, 81],
+            },
+        ));
     }
     p.validate().unwrap();
     p
@@ -360,6 +429,7 @@ struct ResultBook {
     fees: u64,
     credits: u64,
     conflicts: usize,
+    balances: Vec<u64>,
 }
 
 fn trade(
@@ -511,7 +581,10 @@ fn trade(
             break;
         }
     }
-    let early = matches!(policy, Policy::Early | Policy::TwoLoss | Policy::Mean);
+    let early = matches!(
+        policy,
+        Policy::Early | Policy::TwoLoss | Policy::Mean | Policy::Forecast
+    );
     let denied = balances.last().is_some_and(|&n| n < 128) && balances.len() == 2 * paid + 2;
     assert_eq!(
         conflicts,
@@ -538,6 +611,7 @@ fn trade(
         fees,
         credits,
         conflicts,
+        balances,
     }
 }
 
@@ -610,4 +684,39 @@ fn paid_retry_liquidity() {
     assert_eq!((rich.paid, rich.credits), (6, 3005));
     assert!(rich.fees > 850);
     assert_eq!((unpaid.paid, unpaid.credits, unpaid.conflicts), (0, 0, 1));
+}
+
+#[test]
+fn paid_retry_forecast() {
+    for rows in [16, 64] {
+        for policy in [Policy::Mean, Policy::Forecast] {
+            let play = |start, first| {
+                trade(
+                    policy,
+                    [first, 600, 600, 600, 600, 600],
+                    Some(rows),
+                    start,
+                    true,
+                    true,
+                )
+            };
+            let rich = play(3000, 600);
+            assert_eq!(rich.paid, 6);
+            let calibration = play(3000, 5);
+            let start = 3000 + 270 - calibration.balances[2];
+            let edge = play(start, 5);
+            assert_eq!(edge.balances[2], 270);
+            assert_eq!(edge.paid, if rows == 16 { 6 } else { 1 });
+            assert_eq!(
+                edge.conflicts,
+                if rows == 16 {
+                    6
+                } else if policy == Policy::Mean {
+                    2
+                } else {
+                    1
+                }
+            );
+        }
+    }
 }
