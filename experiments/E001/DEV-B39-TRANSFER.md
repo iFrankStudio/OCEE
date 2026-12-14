@@ -161,3 +161,44 @@ foreach($k in 1,2){
 ```
 
 输出为历史类型 k、市场对数、买入的一致计数取值个数（从零开始连续）、条件增益、完美类型信息上界、按条件平均值折算的次数。次数是静态比值，不是同一个体必然回本的期限，实际观察到该条件的频率还受市场类型影响。
+
+## 13i 要不要再花 1064 A 买一对记录
+
+延续 13h。考虑在开始部署前购买至多 16 对样本，部署时冻结校准结果。未来任务数 N=100、1000、2000、5000、10000，分别评估两种训练设计，各任务给定三个市场都从 C 开始。只在出现 13g 记录时改变原决策，其他路径收益差为零；各任务独立抽参数但个体类型固定。因此终点价值为 N×max(0,(1−p)LsDs+pLrDr)，p 为历史推导出的重抽概率。继续价值等于两个后继状态的加权价值减 1064。逆推每个状态是否买入，并和预先固定 0 至 16 对的最优方案比较。检查预算、信息上界和期望花费。离线规划，计算与资金占用成本未计，模型不允许部署后继续学习。
+
+```powershell
+foreach($k in 1,2){
+    if($k -eq 1){$ls=1/3;$lr=1/3;$ds=-194.3;$dr=327.5}
+    else{$ls=6/35;$lr=7/45;$ds=-422-17/27;$dr=94.85}
+    foreach($tasks in 100,1000,2000,5000,10000){
+        $v=@{};$cnt=@{};$best=0.0;$bestN=0
+        for($n=16;$n -ge 0;$n--){
+            $fixed=-1064.0*$n
+            $choose=1.0
+            foreach($j in 0..$n){
+                $s=0.5*$choose*[math]::Pow(2,$j)/[math]::Pow(3,$n)
+                $r=0.5*$choose/[math]::Pow(2,$n)
+                $p=$r/($r+$s)
+                $stop=$tasks*[math]::Max(0.0,(1-$p)*$ls*$ds+$p*$lr*$dr)
+                $fixed+=($r+$s)*$stop
+                $idx=20*$n+$j
+                $v[$idx]=$stop;$cnt[$idx]=0.0
+                if($n -lt 16){
+                    $match=(1-$p)*2/3+$p/2
+                    $buy=$match*$v[($idx+21)]+(1-$match)*$v[($idx+20)]-1064
+                    if($buy -gt $stop){
+                        $v[$idx]=$buy
+                        $cnt[$idx]=1+$match*$cnt[($idx+21)]+(1-$match)*$cnt[($idx+20)]
+                    }
+                }
+                $choose*=($n-$j)/($j+1)
+            }
+            if($fixed -gt $best){$best=$fixed;$bestN=$n}
+        }
+        if($cnt[0] -gt 16 -or $v[0]+1e-7 -lt $best -or $v[0]+1064*$cnt[0] -gt 0.5*$tasks*$lr*$dr+1e-7){throw 'Policy bound'}
+        Write-Host $k $tasks $bestN ($best-$fixed) $cnt[0] ($v[0]-$fixed)
+    }
+}
+```
+
+输出为 k、任务数、最优固定对数、固定方案净增益、按结果停止的期望对数及净增益。
