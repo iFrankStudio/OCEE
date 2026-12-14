@@ -108,3 +108,40 @@ $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E00
 ## 12m 恢复时是否仍要强制购买相邻样本
 
 只改变 12j 试价程序的配对奖励，保持指令种类、成本、暂停、先验和计数不变。充分条件为下一批预期增益为正，取消间隔后无条件多买一批的规则。假设持续高价能少付，但高价转低时可能错失恢复，且更新的相邻转移减少。HHHHHHHH、HHHHHCCC 各跑两臂共 32 批，核对隔离 VM 的路径、余额与末次记忆。穷举 256 条八批路径，统计净差和有效相邻样本。
+
+## 12n 恢复后第二笔观测的跨批价值
+
+基线 4436aa1。复用 12m 日志，锁定个体在第五批看到 HH--H 的状态，前两次高价给出 HH=1，间隔期间不计数。假设单步不值得买但三批可能值得。枚举余下三批全部八种情况，核对隐藏两批的四种取值均不改变相同未来下的收益差。只用可见记录，比较固定平滑转移矩阵（H→C 为 1/3，C→H 为 1/2）、逐步更新的预测分布以及对称翻转敏感性。计算配对减放弃配对的期望净差，无新增原生运行，不向 VM 传未来信息。
+
+令 p=P(C|H)，r=P(H|C)。配对后下一批 C 时，若再下一批 C，三批差为 +1920，否则 +271。配对后下一批 H 时，若末批 C，三批差 −1649，否则持平。总期望为 p[1920−1649(2−3p+p²+pr)]。固定矩阵直接代入，更新模型对 p~Beta(1,2)、r~Beta(1,1) 独立积分。后者只使用连续样本，故意忽略间隔两端对转移率的附加约束。以下逐路径积分更新的是假设中的环境路径权重，个体的计数仅使用实付样本。
+
+```powershell
+$cases=foreach($line in Get-Content experiments/E001/local/B39-12m.log){
+    if($line -notmatch '^PAIR tape=HH([CH]{2})H([CH]{3}) forced=HH--H\S+ free=HH--H\S+ delta=(-?\d+)'){continue}
+    [pscustomobject]@{hidden=$Matches[1];suffix=$Matches[2];gain=-[int]$Matches[3]}
+}
+$groups=$cases | Group-Object suffix
+if($groups.Count -ne 8){throw 'Missing suffix'}
+foreach($model in 'fixed','updated','0.1','0.5','0.75','1'){
+    $total=0.0
+    $mass=0.0
+    foreach($g in $groups){
+        if(($g.Group.hidden | Sort-Object -Unique).Count -ne 4 -or $g.Count -ne 4 -or ($g.Group.gain | Sort-Object -Unique).Count -ne 1){throw 'Hidden dependence'}
+        $weights=@{HH=2;HC=1;CC=1;CH=1}
+        $prev='H'
+        $w=1.0
+        foreach($s in $g.Name.ToCharArray()){
+            $key=$prev+$s
+            if($model -in 'fixed','updated'){
+                $w*=$weights[$key]/($weights[$prev+'C']+$weights[$prev+'H'])
+                if($model -eq 'updated'){$weights[$key]++}
+            }elseif($prev -eq $s){$w*=1-[double]$model}else{$w*=[double]$model}
+            $prev=[string]$s
+        }
+        $mass+=$w
+        $total+=$w*$g.Group[0].gain
+    }
+    if([math]::Abs($mass-1) -gt 1e-9){throw 'Bad weights'}
+    Write-Host $model $total
+}
+```
