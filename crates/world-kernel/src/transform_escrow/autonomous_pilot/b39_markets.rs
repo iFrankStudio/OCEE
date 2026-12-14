@@ -663,6 +663,18 @@ fn market_price_ablation() {
 }
 
 fn price_panel(strategies: &[Strategy]) {
+    run_panel(
+        strategies,
+        &[
+            ("low", [1; 8], [8; 8]),
+            ("high", [1; 8], [120; 8]),
+            ("return", [1; 8], [8, 8, 120, 120, 8, 8, 8, 8]),
+            ("moving", TAPES[1].1, [8; 8]),
+        ],
+    );
+}
+
+fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [u64; N])]) {
     let mut cold = None;
     let mut size = None;
     for &strategy in strategies {
@@ -672,12 +684,7 @@ fn price_panel(strategies: &[Strategy]) {
             let len = root.canonical_bytes().len();
             assert_eq!(*size.get_or_insert(len), len);
         }
-        for (name, tape, fees) in [
-            ("low", [1; 8], [8; 8]),
-            ("high", [1; 8], [120; 8]),
-            ("return", [1; 8], [8, 8, 120, 120, 8, 8, 8, 8]),
-            ("moving", TAPES[1].1, [8; 8]),
-        ] {
+        for &(name, tape, fees) in panel {
             let mut history = vec![];
             let mut total = 0;
             let mut path = String::new();
@@ -701,7 +708,8 @@ fn price_panel(strategies: &[Strategy]) {
                 } else {
                     n - c
                 };
-                let buy = k * weight > n || (refresh && n > 0 && n % 3 == 0);
+                let buy = strategy != Strategy::Search && k * weight > n
+                    || (refresh && n > 0 && n % 3 == 0);
                 let r = visit(&root, n as u8, v, &history, fees[n]);
                 assert_eq!(r.inspect, buy);
                 if matched && n == 0 {
@@ -712,7 +720,7 @@ fn price_panel(strategies: &[Strategy]) {
                 } else if strategy == Strategy::Decay {
                     last = (last + 8) / 2;
                 }
-                if strategy == Strategy::Compact {
+                if matches!(strategy, Strategy::Search | Strategy::Compact) {
                     assert_eq!(r.memory.len(), 31);
                 } else {
                     assert_eq!(r.memory[31..], [last as u8]);
@@ -728,8 +736,48 @@ fn price_panel(strategies: &[Strategy]) {
                 history = r.memory;
             }
             println!(
-                "B39_PRICE strategy={strategy:?} tape={name} path={path} cost={total} credits=4800"
+                "B39_PRICE strategy={strategy:?} tape={name} path={path} cost={total} credits={}",
+                600 * N
             );
         }
     }
+}
+
+#[test]
+fn market_mixed() {
+    let fees = [12, 12, 96, 96, 96, 20, 20, 20, 64, 64, 12, 12];
+    let panel = [
+        ("rare", "00001001000"),
+        ("often", "11110110111"),
+        ("rise", "00000111111"),
+        ("fall", "11111000000"),
+    ]
+    .map(|(name, bits)| {
+        let mut tape = [1u8; 12];
+        let mut scores = [0.0; 2];
+        for (t, y) in bits.bytes().enumerate() {
+            let changed = y - b'0';
+            for (score, start) in scores.iter_mut().zip([0, t.saturating_sub(3)]) {
+                let c = tape[start..=t].windows(2).filter(|p| p[0] != p[1]).count();
+                let prediction = (c + 1) as f64 / (t - start + 2) as f64;
+                *score += (prediction - f64::from(changed)).powi(2);
+            }
+            tape[t + 1] = tape[t] + changed;
+        }
+        println!(
+            "B39_SCORE tape={name} full={:.5} recent={:.5}",
+            scores[0] / 11.0,
+            scores[1] / 11.0
+        );
+        (name, tape, fees)
+    });
+    run_panel(
+        &[
+            Strategy::Search,
+            Strategy::Compact,
+            Strategy::Adaptive,
+            Strategy::Decay,
+        ],
+        &panel,
+    );
 }
