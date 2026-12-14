@@ -11,7 +11,17 @@ fn prior(t: &Trial) -> Counts {
     t.memory[..4].try_into().unwrap()
 }
 
-fn market(tape: &str, mut counts: Counts, native: bool, programs: &[Program; 2]) -> Trial {
+fn market(tape: &str, counts: Counts, native: bool, programs: &[Program; 2]) -> Trial {
+    monitored(tape, counts, native, programs, None)
+}
+
+fn monitored(
+    tape: &str,
+    mut counts: Counts,
+    native: bool,
+    programs: &[Program; 2],
+    audit: Option<&[Program; 2]>,
+) -> Trial {
     assert!(counts.iter().map(|&n| n as usize).sum::<usize>() + tape.len() <= 24);
     let mut memory = boundary(counts);
     let mut path = String::new();
@@ -39,10 +49,17 @@ fn market(tape: &str, mut counts: Counts, native: bool, programs: &[Program; 2])
             prev = None;
             continue;
         }
+        // Entry and continuation programs are fixed before observing any receipt.
+        let resume = if path.is_empty() { None } else { audit };
+        let mode = if resume.is_some() {
+            Pairing::Always
+        } else {
+            Pairing::Never
+        };
         let mut input = vec![0];
         input.extend(&memory);
         let (Value::Bytes(raw), _) =
-            ocee_organism_vm::run_isolated(&programs[x], input, 10000).unwrap()
+            ocee_organism_vm::run_isolated(&resume.unwrap_or(programs)[x], input, 10000).unwrap()
         else {
             panic!("missing decision")
         };
@@ -54,7 +71,7 @@ fn market(tape: &str, mut counts: Counts, native: bool, programs: &[Program; 2])
                 fee,
                 &orders(4),
                 120,
-                renewal_probe(true, Pairing::Never),
+                renewal_probe(true, mode),
                 Some(&memory),
             );
             assert_eq!(actual, out);
@@ -67,7 +84,8 @@ fn market(tape: &str, mut counts: Counts, native: bool, programs: &[Program; 2])
         let [cc, ch, hc, hh] = counts;
         let dc = (cc + ch + 2) / (ch + 1);
         let dh = (hh + hc + 2) / (hc + 1);
-        let buy = 960 * (1 + i32::from(counts[2 * x])) > 689 * (1 + i32::from(counts[2 * x + 1]));
+        let buy = (resume.is_some() && prev.is_none())
+            || 960 * (1 + i32::from(counts[2 * x])) > 689 * (1 + i32::from(counts[2 * x + 1]));
         let wait = if buy {
             0
         } else if x == 1 {
@@ -246,4 +264,34 @@ fn transfer_phase() {
             println!("PHASE tape={tape} keep={keep} result={actual:?}");
         }
     }
+}
+#[test]
+fn transfer_blind_spot() {
+    let ps = probes();
+    let audit = [8, 120].map(|fee| isolated(renewal_probe(true, Pairing::Always), fee));
+    let train = market("CH", [0; 4], false, &ps);
+    let c = prior(&market("CH", prior(&train), false, &ps));
+    let mut seen = None;
+    let mut sum = 0;
+    for mask in 0..8 {
+        let mut tape = String::new();
+        for bit in 0..3 {
+            tape.push('C');
+            tape.push(if mask & (1 << bit) == 0 { 'C' } else { 'H' });
+        }
+        let native = mask == 0 || mask == 7;
+        let base = market(&tape, c, native, &ps);
+        let paired = monitored(&tape, c, native, &ps, Some(&audit));
+        let observation = (base.path, base.net, base.memory);
+        assert_eq!(seen.get_or_insert(observation.clone()), &observation);
+        sum += paired.net - base.net;
+        println!(
+            "BLIND tape={tape} path={} net={} paired={} delta={}",
+            observation.0,
+            base.net,
+            paired.path,
+            paired.net - base.net
+        );
+    }
+    println!("BLIND_SUM delta={sum}");
 }
