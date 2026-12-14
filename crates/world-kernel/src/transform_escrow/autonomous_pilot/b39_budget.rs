@@ -51,6 +51,28 @@ fn gate(p: &mut Program, from: &str, target: &str, reserve: u32) {
             false_args: vec![0],
         },
     });
+    if from == "base1" {
+        let pair = || {
+            vec![
+                b(100),
+                Param {
+                    id: 101,
+                    ty: Type::U32,
+                },
+            ]
+        };
+        let [sensor, decision] = blocks.last_chunk_mut::<2>().unwrap();
+        sensor.params = pair();
+        let Terminator::Yield { next_args, .. } = &mut sensor.terminator else {
+            unreachable!()
+        };
+        *next_args = vec![100, 101];
+        decision.params.splice(0..0, pair());
+        let Terminator::Branch { false_args, .. } = &mut decision.terminator else {
+            unreachable!()
+        };
+        *false_args = vec![100, 101];
+    }
     p.validate().unwrap();
 }
 
@@ -72,13 +94,20 @@ fn run(budget: u64, reserve: Option<u32>) -> Run {
     experiment(budget, reserve, None)
 }
 fn experiment(budget: u64, reserve: Option<u32>, fill: Option<u8>) -> Run {
+    measure(budget, reserve, fill, false)
+}
+fn measure(budget: u64, reserve: Option<u32>, fill: Option<u8>, late: bool) -> Run {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
         true,
     ));
     if let Some(limit) = reserve {
-        gate(&mut p, "retry", "get1", limit);
+        if late {
+            gate(&mut p, "base1", "put1", limit);
+        } else {
+            gate(&mut p, "retry", "get1", limit);
+        }
     }
     let mut t = Trial::with_budget(p, tool, true, budget);
     let mut data = original_input();
@@ -106,7 +135,10 @@ fn experiment(budget: u64, reserve: Option<u32>, fill: Option<u8>) -> Run {
         }
         match action {
             Some(Action::Read { key, .. }) if key == STATUS => {
-                assert_eq!((reads, conflicts, balance), (1, 1, None));
+                assert_eq!(
+                    (reads, conflicts, balance),
+                    (if late { 2 } else { 1 }, 1, None)
+                );
                 let left = serde_json::from_slice::<serde_json::Value>(&step.payload).unwrap()
                     ["a_available"]
                     .as_u64()
@@ -178,7 +210,7 @@ fn experiment(budget: u64, reserve: Option<u32>, fill: Option<u8>) -> Run {
         packet(if published { Rule::First } else { old }, &data)
     );
     assert_eq!(t.w.snapshot_json(), t.replay.snapshot_json());
-    println!("B39_BUDGET fill={fill:?} budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
+    println!("B39_BUDGET late={late} fill={fill:?} budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
     Run {
         outcome,
         paid: t.fees,
@@ -225,4 +257,18 @@ fn budget_transfer() {
             }
         );
     }
+}
+
+#[test]
+fn budget_after_reread() {
+    let mut costs = vec![];
+    for fill in [None, Some(0), Some(255)] {
+        let high = measure(5000, Some(1900), fill, true);
+        assert_eq!(high.outcome, Outcome::Complete);
+        costs.push(high.paid + high.balance.unwrap() - 5000);
+    }
+    println!("B39_LATE costs={costs:?}");
+    assert!(costs.iter().max().unwrap() - costs.iter().min().unwrap() < 75);
+    let low = measure(3000, Some(1900), None, true);
+    assert_eq!(low.outcome, Outcome::Exit);
 }
