@@ -238,3 +238,83 @@ fn staleness_information() {
         println!("FULL_EVIDENCE n={n} lower={lower} upper={upper}");
     }
 }
+
+// Posterior over the current type after observing n matching pairs
+// before the possible shift, and i fresh pairs of which s matched.
+fn refresh(n: i32, j: u8) -> (f64, Vec<u8>) {
+    let old = 1. / (1. + (4f64 / 3.).powi(n));
+    let prior = old + (1. - 2. * old) * risk(j);
+    let mut v = [[0.; 5]; 5];
+    let mut state = [[0u8; 5]; 5];
+    let mut table = vec![0, 1];
+    for i in (0..=4).rev() {
+        for s in 0..=i {
+            let p =
+                prior / (prior + (1. - prior) * 2f64.powi(s as i32) * (2f64 / 3.).powi(i as i32));
+            let deploy = (1. - p) * 117500. - p * 77120000. / 90.;
+            v[i][s] = deploy.max(0.);
+            state[i][s] = u8::from(deploy > 0.);
+            if i == 4 {
+                continue;
+            }
+            let m = 2. / 3. - p / 6.;
+            let buy = m * v[i + 1][s + 1] + (1. - m) * v[i + 1][s] - 244.;
+            if buy > v[i][s] {
+                state[i][s] = table.len() as u8;
+                for h in 0..5 {
+                    table.push(state[i + 1][s + usize::from(h % 2 == 0)]);
+                }
+                v[i][s] = buy;
+            }
+        }
+    }
+    table[0] = state[0][0];
+    (v[0][0], table)
+}
+
+fn replay_refresh(table: &[u8]) -> Vec<(usize, u8)> {
+    let ps = [compact_sampler(None), compact_sampler(Some(table))]
+        .map(|p| [8, 120].map(|x| isolated(p.clone(), x)));
+    for start in (2..table.len()).step_by(5) {
+        for mask in 0..16usize {
+            let mut state = start as u8;
+            for i in 0..4 {
+                state = transition(&ps[usize::from(i == 3)], state, (mask >> i) & 1);
+            }
+            assert_eq!(state, table[start + (mask.count_ones() as usize) % 2]);
+        }
+    }
+    (0..16)
+        .map(|mask| {
+            let mut state = table[0];
+            let mut pairs = 0;
+            while state >= 2 {
+                assert!(pairs < 4);
+                let matches = mask & (1 << pairs) != 0;
+                for (i, x) in [0, usize::from(matches), 0, 1].into_iter().enumerate() {
+                    state = transition(&ps[usize::from(i == 3)], state, x);
+                }
+                pairs += 1;
+            }
+            (pairs, state)
+        })
+        .collect()
+}
+
+#[test]
+fn staleness_refresh() {
+    let baseline = replay_refresh(&refresh(9, 0).1);
+    for j in [0, 8, 16] {
+        let (value, table) = refresh(9, j);
+        assert_eq!(replay_refresh(&table), baseline);
+        println!("REFRESH j={j} value={value} policy={baseline:?}");
+    }
+    for n in 0..=16 {
+        let a = replay_refresh(&refresh(n, 0).1);
+        let b = replay_refresh(&refresh(n, 16).1);
+        let changes = a.iter().zip(&b).filter(|(x, y)| x != y).count();
+        if changes > 0 {
+            println!("SENSITIVE n={n} changes={changes}");
+        }
+    }
+}
