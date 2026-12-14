@@ -495,3 +495,140 @@ fn cohort_policy_flexible26() {
         );
     }
 }
+
+impl Flex26 {
+    // Internal pointers address the length prefix. Terminal bytes
+    // never enter the resize block.
+    fn encode(&self, table: &mut Vec<u8>, offsets: &mut Vec<u8>) -> u8 {
+        if self.children.is_empty() {
+            return 248 + self.action;
+        }
+        let mut row = vec![(self.children.len() - 1) as u8];
+        for child in &self.children {
+            row.push(child.encode(table, offsets));
+        }
+        for &offset in offsets.iter() {
+            if table[offset as usize..].starts_with(&row) {
+                return offset;
+            }
+        }
+        assert!(table.len() < 248 && table.len() + row.len() <= 256);
+        let offset = table.len() as u8;
+        offsets.push(offset);
+        table.extend(row);
+        offset
+    }
+}
+
+fn resize26(table: &[u8], start: u8) -> Program {
+    let mut root = loop_flags(table, start + 1);
+    let blocks = &mut root.functions[0].blocks;
+    let mut size = blocks.iter().find(|b| b.id == "route").unwrap().clone();
+    size.id = "size".into();
+    size.instructions = vec![
+        Instruction {
+            id: 12,
+            op: Op::ByteAt(8, 9),
+        },
+        Instruction {
+            id: 13,
+            op: Op::Add(9, 2),
+        },
+    ];
+    size.terminator = Terminator::Jump {
+        target: "head".into(),
+        args: vec![1, 2, 3, 12, 5, 6, 7, 8, 13, 10],
+    };
+    for b in blocks.iter_mut() {
+        if b.id == "entry" {
+            b.instructions[3].op = Op::ConstU32(table[start as usize] as u32);
+        }
+        if b.id == "route" {
+            let Terminator::Branch { if_true, .. } = &mut b.terminator else {
+                unreachable!()
+            };
+            *if_true = "size".into();
+        }
+    }
+    blocks.push(size);
+    root.validate().unwrap();
+    root
+}
+
+#[derive(Default)]
+struct Paths26 {
+    seen: [[bool; 9]; 4],
+    leaves: usize,
+    fixed: Option<u64>,
+}
+
+impl Paths26 {
+    fn replay(
+        &mut self,
+        tree: &Flex26,
+        root: &Program,
+        table: &[u8],
+        offset: u8,
+        path: &mut Vec<(usize, u8)>,
+    ) {
+        if tree.children.is_empty() {
+            self.leaves += 1;
+            assert_eq!(offset, 248 + tree.action);
+            let depth = path.len();
+            let last = path.last().unwrap().0;
+            if self.seen[depth][last] {
+                return;
+            }
+            self.seen[depth][last] = true;
+            let mut trace = vec![];
+            for &(k, c) in path.iter() {
+                let x = 0x55u8 >> (7 - c);
+                trace.extend_from_slice(&flag_trace(&[x])[..k]);
+            }
+            let (setup, run) = run_delayed(root.clone(), false, &trace, offset);
+            let fee = 15 * trace.len() as u64 - depth as u64 + 3 * (depth as u64 - 1);
+            let fixed = setup + run + 3 * trace.len() as u64 - fee;
+            assert_eq!(*self.fixed.get_or_insert(fixed), fixed);
+            return;
+        }
+        let k = tree.children.len();
+        assert_eq!(table[offset as usize] as usize + 1, k);
+        for (c, child) in tree.children.iter().enumerate() {
+            path.push((k, c as u8));
+            self.replay(child, root, table, table[offset as usize + 1 + c], path);
+            path.pop();
+        }
+    }
+}
+
+#[test]
+fn cohort_policy_route26() {
+    let baseline = Reader26 {
+        name: "eight",
+        build: loop_flags,
+        encode: flag_trace,
+        marginal: 119,
+        upstream: 0,
+    };
+    for n in [384, 512, 640, 1024] {
+        let options = alternatives26(n);
+        let tree = flexible26(&options, [0.25; 4], 3, 3.);
+        let mut audit = Audit26 {
+            mass: 0.,
+            net: 0.,
+            sizes: [0.; 9],
+        };
+        audit.visit(&tree, &options, [0.25; 4], 0., 3.);
+        assert!((audit.net - tree.value).abs() < 1e-7);
+        let mut table = vec![];
+        let start = tree.encode(&mut table, &mut vec![]);
+        let root = resize26(&table, start);
+        let mut paths = Paths26::default();
+        paths.replay(&tree, &root, &table, start, &mut vec![]);
+        let eight = baseline.evaluate(&options[6], n);
+        let fixed = paths.fixed.unwrap();
+        let adaptive = tree.value - fixed as f64;
+        let samples = paths.seen.iter().flatten().filter(|&&x| x).count();
+        println!("ROUTE26 n={n} paths={} native={samples} bytes={} fixed={fixed} adaptive={adaptive:.6} eight={eight:.6} delta={:.6}",paths.leaves,table.len(),adaptive-eight);
+    }
+}
