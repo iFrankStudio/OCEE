@@ -559,6 +559,7 @@ fn contract_policy_clock() {
         assert!(remaining > 0);
         let (out, paid) = native(&raw, timer.clone(), 120, &[x, remaining]);
         assert_eq!(out, [u8::from(x == 10), remaining - 1]);
+        assert_eq!((base, paid), (44, 60));
         remaining = out[1];
         println!(
             "CLOCK21 remaining={remaining} base={base} paid={paid} extra={}",
@@ -574,4 +575,54 @@ fn contract_policy_clock() {
     );
     assert_eq!(out, [1, code(1, 2, 14)]);
     assert_eq!(price, 72);
+}
+
+// A permanently frozen rule needs no clock. A pause keeps the option to act.
+fn delayed(graph: &[Node], h: f64, fee: f64, clock: f64, horizon: usize) -> Vec<f64> {
+    let size = graph.len() - 1;
+    let mut prev = vec![0.; size + 1];
+    let mut next = prev.clone();
+    let mut locked = [0.; 2];
+    let mut bounds = Vec::new();
+    for _ in 0..horizon {
+        locked = change(locked, h);
+        for j in 0..2 {
+            locked[j] += advantage(1, j);
+        }
+        for (i, node) in graph.iter().enumerate() {
+            let q = i as f64 / size as f64;
+            let freeze = ((1. - q) * locked[0] + q * locked[1]).max(0.);
+            let pause = node.gains[1].max(0.) + node.idle.value(&prev) - clock;
+            let mut best = freeze.max(pause);
+            for r in 0..2 {
+                let [(a, x), (b, y)] = node.observed[r];
+                best = best.max(node.gains[r] - fee + a * x.value(&prev) + b * y.value(&prev));
+            }
+            next[i] = best;
+        }
+        bounds.push(next[size / 2]);
+        std::mem::swap(&mut next, &mut prev);
+    }
+    bounds
+}
+
+#[test]
+fn contract_policy_delay() {
+    for h in [0.0005, 0.001, 0.0025, 0.005] {
+        let graph = nodes(h, 4096);
+        let fee = 28.;
+        let prices = [0., 1., 4., 16., f64::INFINITY];
+        let series = prices.map(|price| delayed(&graph, h, fee, price, 512));
+        let free = plan21(&graph, fee, 512);
+        for t in 1..=512 {
+            assert!((series[0][t - 1] - free.bounds[t - 1]).abs() < 1e-6);
+            assert!(series
+                .windows(2)
+                .all(|pair| pair[0][t - 1] + 1e-7 >= pair[1][t - 1]));
+            if matches!(t, 128 | 256 | 512) {
+                let values = series.each_ref().map(|s| s[t - 1]);
+                println!("PAUSE21 h={h} t={t} upper={values:.5?}");
+            }
+        }
+    }
 }
