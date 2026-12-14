@@ -225,3 +225,35 @@ fn history_cache() {
         }
     }
 }
+
+#[test]
+fn history_packed() {
+    let plain = batch_program(&[1, 0], 1, false);
+    let packed = batch_program(&[2, 3, 0, 1], 1, false);
+    let vm = isolated(packed.clone(), 120);
+    for s in 0..4 {
+        assert_eq!(isolated_bytes(&vm, &[s]), [s ^ 2]);
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut price = None;
+    for k in [10, 11] {
+        let tape: Vec<u8> = (0..128)
+            .flat_map(|i| [0, if i < k { 8 } else { 7 }])
+            .collect();
+        let (mut state, first) = native(&raw, choose(128, 10), 120, &tape);
+        let bit = u8::from(k <= 10);
+        assert_eq!(state, [bit]);
+        let mut daily = vec![0];
+        for step in 1..=2 {
+            let (new, regular) = native(&raw, plain.clone(), 120, &daily);
+            let (both, combined) = native(&raw, packed.clone(), 120, &state);
+            assert_eq!(new, [daily[0] ^ 1]);
+            assert_eq!(both, [new[0] * 2 + bit]);
+            let extra = combined - regular;
+            assert_eq!(*price.get_or_insert(extra), extra);
+            println!("PACK19 k={k} step={step} state={both:?} first={first} regular={regular} combined={combined} extra={extra}");
+            daily = new;
+            state = both;
+        }
+    }
+}
