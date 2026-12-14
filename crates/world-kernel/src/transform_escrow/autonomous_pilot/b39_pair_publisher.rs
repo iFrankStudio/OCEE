@@ -176,6 +176,8 @@ enum Race {
     Twice,
     OtherRule,
     Burst,
+    Aba,
+    SameBytes,
 }
 
 #[test]
@@ -208,6 +210,12 @@ fn s29_b39_depth_handoff_native_versioned_pair_retry() {
     );
 }
 
+#[test]
+fn s29_b39_depth_handoff_native_pair_version_aba() {
+    measure_publisher(false, &[(0, Race::Aba)]);
+    measure_publisher(true, &[(0, Race::Aba), (7, Race::SameBytes)]);
+}
+
 fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let root = publisher(
@@ -235,6 +243,7 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
         let mut seen = vec![];
         let mut observed = base;
         while t.w.state.step < 32 {
+            let before = t.w.state.objects[PAIR].version;
             let result = t.w.tick_autonomous(ORGANISM_ID);
             assert_eq!(result, t.replay.tick_autonomous(ORGANISM_ID));
             assert_eq!(result.a_credited, 0);
@@ -263,13 +272,19 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
                         if matches!(race, Race::Twice)
                             || (reads == 1 && !matches!(race, Race::None))
                         {
-                            data[0] = if reads == 1 { 99 } else { 123 };
+                            if !matches!(race, Race::SameBytes) {
+                                data[0] = if reads == 1 { 99 } else { 123 };
+                            }
                             if matches!(race, Race::OtherRule) {
                                 rule = Rule::Last;
                             }
                             t.write(PAIR, packet(rule, &data));
-                            if matches!(race, Race::Burst) {
-                                data[0] = 137;
+                            if matches!(race, Race::Burst | Race::Aba) {
+                                data[0] = if matches!(race, Race::Aba) {
+                                    seen[0]
+                                } else {
+                                    137
+                                };
                                 t.write(PAIR, packet(rule, &data));
                             }
                         }
@@ -289,13 +304,18 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
                     );
                     assert_eq!(bytes, packet(Rule::First, &seen));
                     writes += 1;
-                    if seen != data {
+                    if expected_version != Some(before) {
+                        if matches!(race, Race::Aba | Race::SameBytes) {
+                            assert_eq!(packet(rule, &seen), t.w.state.objects[PAIR].bytes);
+                        }
+                        assert_eq!(t.w.state.objects[PAIR].version, before);
                         assert_eq!(result.code, Code::Conflict);
                         assert_eq!(result.gas_charged, 0);
                         failure_vm += result.vm_gas_charged;
                         conflicts += 1;
                     } else {
                         assert_eq!(result.code, Code::Ok);
+                        assert_eq!(t.w.state.objects[PAIR].version, before + 1);
                         published = true;
                         rule = Rule::First;
                     }
@@ -333,10 +353,11 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
         }
         let expected = match race {
             Race::None => (3, 1, 0, true, 1),
-            Race::Once => (4, 2, 1, true, 2),
+            Race::Once | Race::SameBytes => (4, 2, 1, true, 2),
             Race::Twice => (2, 2, 2, false, 2),
             Race::OtherRule => (2, 1, 1, false, 1),
-            Race::Burst => (4, 2, 1, true, 3),
+            Race::Aba if !metadata => (2, 2, 2, false, 2),
+            Race::Burst | Race::Aba => (4, 2, 1, true, 3),
         };
         assert_eq!(
             (
