@@ -706,7 +706,9 @@ fn after_forecast(options: &[OptionPay], accuracy: f64) -> [(f64, usize, usize);
 }
 
 fn forecast_price(options: &[OptionPay], blind: f64, perfect: f64) {
-    learn_quality(options, blind);
+    for update in [0., SHARED_UPDATE, STANDALONE_UPDATE] {
+        learn_quality(options, blind, update);
+    }
     let incremental = |accuracy: f64| {
         let [short, long] = after_forecast(options, accuracy);
         (short.0 + long.0) / 2. - blind - IMPORT
@@ -736,10 +738,10 @@ fn forecast_price(options: &[OptionPay], blind: f64, perfect: f64) {
 
 // The horizon counts independent contracts with the same forecaster.
 // One purchased forecast supplies one correctness observation after settlement.
-fn learn_quality(options: &[OptionPay], blind: f64) {
+fn learn_quality(options: &[OptionPay], blind: f64, update: f64) {
     let reward = |p| {
         let [a, b] = after_forecast(options, p);
-        (a.0 + b.0) / 2. - blind - IMPORT
+        (a.0 + b.0) / 2. - blind - IMPORT - update
     };
     let rates = [0.6_f64, 0.95];
     let oracle = rates.map(|p| reward(p).max(0.) / 2.).iter().sum::<f64>();
@@ -777,8 +779,80 @@ fn learn_quality(options: &[OptionPay], blind: f64) {
             first.get_or_insert(horizon);
         }
         if horizon.is_power_of_two() || first == Some(horizon) {
-            println!("TRIAL19 horizon={horizon} immediate={immediate:.5} net={net:.5} reads={reads:.5} oracle={upper:.5}");
+            println!("TRIAL19 update={update} horizon={horizon} immediate={immediate:.5} net={net:.5} reads={reads:.5} oracle={upper:.5}");
         }
     }
-    println!("FIRST19 trial={first:?}");
+    println!("FIRST19 update={update} trial={first:?}");
+}
+
+const SHARED_UPDATE: f64 = 24.;
+const STANDALONE_UPDATE: f64 = 71.;
+fn feedback(remember: bool) -> Program {
+    let mut root = arithmetic(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let mut body = vec![
+        ins(10, Op::ConstU32(1)),
+        ins(11, Op::ConstU32(2)),
+        ins(12, Op::ByteAt(2, 10)),
+        ins(13, Op::ByteAt(2, 11)),
+        ins(14, Op::Xor(12, 13)),
+        ins(15, Op::PackByte(14)),
+    ];
+    if remember {
+        body.extend([
+            ins(20, Op::ConstU32(3)),
+            ins(21, Op::ConstU32(4)),
+            ins(22, Op::ByteAt(2, 20)),
+            ins(23, Op::ByteAt(2, 21)),
+            ins(24, Op::Add(22, 14)),
+            ins(25, Op::Add(23, 10)),
+            ins(26, Op::PackByte(24)),
+            ins(27, Op::PackByte(25)),
+            ins(19, Op::Concat4(3, 15, 26, 27)),
+        ]);
+    } else {
+        body.push(ins(19, Op::Concat(3, 15)));
+    }
+    plan.instructions = body;
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_feedback() {
+    let root = feedback(true);
+    let vm = isolated(root.clone(), 120);
+    for n in 0..64 {
+        for errors in 0..=n {
+            for actual in [0, 1] {
+                assert_eq!(
+                    isolated_bytes(&vm, &[0, actual, errors, n]),
+                    [actual, errors + actual, n + 1]
+                );
+            }
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut memory = [0, 0];
+    for (guess, actual) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        let (old, base) = native(&raw, feedback(false), 120, &[guess, actual]);
+        let (out, paid) = native(
+            &raw,
+            root.clone(),
+            120,
+            &[guess, actual, memory[0], memory[1]],
+        );
+        assert_eq!(old, [guess ^ actual]);
+        assert_eq!(out, [old[0], memory[0] + old[0], memory[1] + 1]);
+        assert_eq!(paid as f64, STANDALONE_UPDATE);
+        assert_eq!((paid - base) as f64, SHARED_UPDATE);
+        memory.copy_from_slice(&out[1..]);
+        println!("FEEDBACK19 guess={guess} actual={actual} state={memory:?} base={base} paid={paid} extra={}",paid-base);
+    }
+    assert_eq!(memory, [2, 4]);
 }
