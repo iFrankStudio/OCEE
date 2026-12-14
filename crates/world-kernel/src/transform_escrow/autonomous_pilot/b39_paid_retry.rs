@@ -915,3 +915,40 @@ fn paid_retry_inspection_window() {
     let down = play(Probe, 1094, Some(16), 5);
     assert_eq!(down.paid, 2);
 }
+
+#[test]
+fn paid_retry_mixture() {
+    use Policy::*;
+    for tail in [320, 450, 800] {
+        let outcomes = [Forecast, Probe, Shadow].map(|policy| {
+            let play = |next| {
+                schedule(
+                    policy,
+                    [5, tail, tail, tail, tail, tail],
+                    Some(64),
+                    1094,
+                    true,
+                    true,
+                    next,
+                )
+            };
+            let stable = play(None);
+            let shifted = play(Some(16));
+            assert_eq!(stable.hash, shifted.hash);
+            (stable.left, shifted.left)
+        });
+        for shrinks in 1..=3 {
+            // Four independent end balances, not a single transferable bankroll.
+            let totals =
+                outcomes.map(|(stable, shifted)| stable * (4 - shrinks) + shifted * shrinks);
+            println!(
+                "MIXTURE tail={tail} shrinks={shrinks} forecast={} probe={} shadow={}",
+                totals[0], totals[1], totals[2]
+            );
+            if tail >= 450 {
+                let best = if shrinks < 3 { 1 } else { 2 };
+                assert_eq!(totals[best], *totals.iter().max().unwrap());
+            }
+        }
+    }
+}
