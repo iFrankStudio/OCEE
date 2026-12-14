@@ -19,6 +19,7 @@ enum Strategy {
     NoRefresh,
     Frozen,
     Blind,
+    Decay,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -302,7 +303,7 @@ fn market_root(strategy: Strategy) -> Program {
             branch(13, "inspect", carry(), "source", carry()),
         ));
     }
-    if refresh || strategy == Strategy::Adaptive {
+    if refresh || matches!(strategy, Strategy::Adaptive | Strategy::Decay) {
         // Thread the last paid price through the VM. Only verify sees a new receipt.
         for q in &mut blocks {
             match q.id.as_str() {
@@ -370,7 +371,26 @@ fn market_root(strategy: Strategy) -> Program {
                 }
                 _ => {}
             }
-            b39_visit_edges(q, |_, args| args.insert(0, price));
+            let decay = strategy == Strategy::Decay && q.id == "decide";
+            if decay {
+                q.instructions.extend([
+                    i(21, Op::ConstU32(8)),
+                    i(22, Op::Add(90, 21)),
+                    i(23, Op::ConstU32(2)),
+                    i(24, Op::Div(22, 23)),
+                ]);
+            }
+            // Only a voluntary skip ages the estimate. A miss keeps its receipt.
+            b39_visit_edges(q, |target, args| {
+                args.insert(
+                    0,
+                    if decay && target == "source" {
+                        24
+                    } else {
+                        price
+                    },
+                )
+            });
         }
     }
     let root = Program {
@@ -624,7 +644,12 @@ fn market_probability_boundary() {
 
 #[test]
 fn market_price() {
-    price_panel(&[Strategy::Compact, Strategy::Adaptive, Strategy::Refresh]);
+    price_panel(&[
+        Strategy::Compact,
+        Strategy::Adaptive,
+        Strategy::Refresh,
+        Strategy::Decay,
+    ]);
 }
 
 #[test]
@@ -684,6 +709,8 @@ fn price_panel(strategies: &[Strategy]) {
                 }
                 if buy {
                     last = fees[n] as usize;
+                } else if strategy == Strategy::Decay {
+                    last = (last + 8) / 2;
                 }
                 if strategy == Strategy::Compact {
                     assert_eq!(r.memory.len(), 31);
