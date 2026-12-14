@@ -1293,3 +1293,37 @@ fn contract_policy_compact() {
         println!("COMPACT21 t={} rule={rule:?} nodes={} depth={depth} fee={fee} reserve={} net={net:.4} endpoints={outcomes:.4?} table={table:?}",128*(j+1),start/2+1,fee*depth as i64);
     }
 }
+
+#[test]
+fn contract_policy_longest() {
+    let (table, depth) = compact(&timed_table(14, 7, 2, 17).0);
+    let start = (table.len() - 2) as u8;
+    assert_eq!((depth, start), (17, 44));
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let root = decision_vm(&table);
+    let mut id = start;
+    let mut left = 527;
+    for d in 1..17 {
+        let x = if d == 8 { 1 } else { 10 };
+        let (out, cost) = native(&raw, root.clone(), 120, &[x, id]);
+        assert_eq!(cost, 75);
+        left -= cost - 44;
+        id = out[1];
+        assert!(id < KEEP && left >= 31);
+    }
+    for (x, target, retry) in [(1, KEEP, 2), (10, SWITCH_RULE, 10)] {
+        let (out, cost) = native(&raw, root.clone(), 120, &[x, id]);
+        assert_eq!(out[1], target);
+        assert_eq!(left - (cost - 44), 0);
+        let action = if out[1] == KEEP { 2 } else { 10 };
+        let (result, debit) = native(&raw, settlement(&event_table(10, action)), 120, &[0, 1, 0]);
+        assert_eq!(result, [1, retry]);
+        assert_eq!(debit, 72);
+    }
+    let [low, high] = [0.0005, 0.0025].map(|h| stopped(&table, start, h)[1]);
+    let prior = -high.net(31) / (low.net(31) - high.net(31));
+    let records = (low.records + high.records) / 2.;
+    let net = |fee| (low.net(fee) + high.net(fee)) / 2.;
+    assert!(net(31) > 0. && net(75) < 0.);
+    println!("LONG21 prior={prior:.6} mean={records:.6} cost={:.5} margin={:.6} independent={:.5} switch={:.6}",31.*records,net(31)/records,net(75),(low.switched+high.switched)/2.);
+}
