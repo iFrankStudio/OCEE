@@ -1107,4 +1107,57 @@ fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
         }
         dist = next;
     }
+    paid_history(signal, payoff, last);
+}
+
+fn paid_history(signal: [f64; 2], payoff: [f64; 2], free: f64) {
+    let mut fixed = Vec::new();
+    let mut dist = vec![[0.5, 0.5]];
+    let value = |w: [f64; 2]| (w[0] * payoff[0] + w[1] * payoff[1]).max(0.);
+    for n in 0..=128 {
+        fixed.push(dist.iter().copied().map(value).sum::<f64>());
+        let mut next = vec![[0.; 2]; n + 2];
+        for (k, mass) in dist.iter().enumerate() {
+            for j in 0..2 {
+                next[k][j] += mass[j] * (1. - signal[j]);
+                next[k + 1][j] += mass[j] * signal[j];
+            }
+        }
+        dist = next;
+    }
+    let mut previous = (free, 128.);
+    for fee in [0., 0.1, 0.2, 0.25, 0.5, 1., 113.] {
+        let mut best = (fixed[0], 0);
+        let mut future: Vec<(f64, f64)> = vec![];
+        for n in (0..=128).rev() {
+            let net = fixed[n] - fee * n as f64;
+            if net >= best.0 {
+                best = (net, n);
+            }
+            let mut current = vec![];
+            for k in 0..=n {
+                // Joint weights for one ordered history, not all permutations.
+                let w = signal.map(|s| 0.5 * s.powi(k as i32) * (1. - s).powi((n - k) as i32));
+                let mass = w[0] + w[1];
+                let stop = value(w);
+                let mut choice = (stop, 0.);
+                if !future.is_empty() {
+                    let read = future[k].0 + future[k + 1].0 - fee * mass;
+                    if read > stop {
+                        choice = (read, mass + future[k].1 + future[k + 1].1);
+                    }
+                }
+                current.push(choice);
+            }
+            future = current;
+        }
+        let (net, reads) = future[0];
+        assert!(net + 1e-8 >= best.0 && net <= previous.0 + 1e-8);
+        assert!(reads <= previous.1 + 1e-8);
+        if fee == 0. {
+            assert!((net - free).abs() < 1e-8);
+        }
+        previous = (net, reads);
+        println!("PAID18 fee={fee} fixed={best:.5?} net={net:.5} reads={reads:.4}");
+    }
 }
