@@ -1188,3 +1188,58 @@ fn history_recheck_bulk() {
         println!("BULK20 n={n} cut={cut} gain={gain:.6} fee={fee} first={first} net64={:.5} net128={:.5} per_record={:.5}",extra(64),extra(128),extra(128)/n as f64);
     }
 }
+
+fn archive_end() -> Program {
+    let mut root = end_program(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    plan.instructions.pop();
+    // Drop the one-byte sampler prefix, preserving the newest state first.
+    plan.instructions.extend([
+        ins(20, Op::Len(2)),
+        ins(21, Op::Sub(20, 10)),
+        ins(22, Op::Slice(2, 10, 21)),
+        ins(23, Op::Concat(14, 22)),
+        ins(19, Op::Concat(3, 23)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_recheck_archive() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (flag, base) = native(&raw, end_program(false), 120, &[10]);
+    assert_eq!(flag, [1]);
+    let root = archive_end();
+    let mut archive = vec![];
+    let mut cost = 0;
+    for n in 1..=32 {
+        let state = if matches!(n, 6 | 12 | 18 | 24 | 32) {
+            1
+        } else {
+            10
+        };
+        let mut input = vec![state];
+        input.extend_from_slice(&archive);
+        let (out, charge) = native(&raw, root.clone(), 120, &input);
+        assert_eq!(out[0], u8::from(state == 10));
+        assert_eq!(&out[1..], input);
+        archive = out[1..].to_vec();
+        cost += charge;
+        if n == 24 || n == 32 {
+            let (cut, gain) = bulk_rule(n);
+            let (choice, read) = native(&raw, bulk_reader(n, cut), 120, &archive);
+            assert_eq!(choice, [u8::from(n == 32)]);
+            for shared in [false, true] {
+                let debit = cost + read - if shared { base * n as i64 } else { 0 };
+                let first = n + (debit as f64 / gain).floor() as usize + 1;
+                println!("ARCH20 n={n} shared={shared} base={base} cost={cost} read={read} debit={debit} first={first} net128={:.4} net256={:.4}",(128-n) as f64*gain-debit as f64,(256-n) as f64*gain-debit as f64);
+            }
+        }
+    }
+}
