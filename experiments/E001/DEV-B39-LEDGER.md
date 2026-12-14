@@ -52,12 +52,12 @@
 
 ## 复跑与核算
 
-在仓库根目录用 PowerShell 执行。完整模块的九个实验分别检查计费完整性、重装摊销、压缩、读后计算、复用、失配恢复、固定策略、跨条件决策与实际盈利。仅运行实验模块，不触发远端工作流。
+在仓库根目录用 PowerShell 执行。10l 的九个实验分别检查计费完整性、重装摊销、压缩、读后计算、复用、失配恢复、固定策略、跨条件决策与实际盈利。仅运行实验模块，不触发远端工作流。
 
 ```powershell
 $env:RUST_MIN_STACK='16777216'
 New-Item -ItemType Directory -Force experiments/E001/local | Out-Null
-cargo test --offline --locked -p ocee-world-kernel --lib b39_ledger -- --nocapture --test-threads=3 *> experiments/E001/local/B39-10l.log
+cargo test --offline --locked -p ocee-world-kernel --lib b39_ledger -- --nocapture --test-threads=3 --skip ledger_recheck *> experiments/E001/local/B39-10l.log
 if($LASTEXITCODE -ne 0){throw 'Ledger regression failed'}
 $log='experiments/E001/local/B39-10l.log'
 $summary=foreach($line in Get-Content $log){
@@ -82,3 +82,7 @@ Select-String '^(BOUNDARY|CONTROL|MATCHED|TRANSFER|test result)' $log | ForEach-
 路径 S 为直接查表，H 为验证后命中，M 为验证失配后查表。每行是一次世界运行，会有相同配置的重复对照。并行日志行的先后不表示分组。CONTROL 按 Lean、BareVerify、Cached、Recover、Calibrate 排列，TRANSFER 按 Lean、BareVerify、Calibrate，MATCHED 按 Matched、Commit、Quit。BOUNDARY 的 before 和 at 是相邻批长的稳定净额，changed 与 end 为第四单发生变化时的对应批长和 24 单净额。
 
 总费包含安装 setup、逐单 costs、退出 tail。direct 和 checked 是审计器给不同策略保留的参考数；全账本从 VM 返回每单支出与收款，压缩策略只返回两路估值。固定策略和校准策略由行动路径检验，不把审计器解读当成个体可见信息。当前买方固定单价、固定验证费、相同标签、行数不变，结果不代表个体已经能预知未来价格或任务量。
+
+## 10m 压缩账本的失配恢复
+
+复用 10f 失配标记与相邻重复信号，但只记录 10c 的两路读费，比较 Recheck 与 Marginal。买方每单支付 120 A，64 行验证费 8，24 单稳定、第四单改变一次和周期变化。预期一次变化回本改善，周期变化仍可能亏损。补测第四单变化后 BareVerify 第 8/9 单、Calibrate 第 12/13 单是否跨零。沿用 10l 九项的独立复算口径，新增测试单独记录。

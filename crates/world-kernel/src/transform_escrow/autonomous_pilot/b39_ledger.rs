@@ -12,6 +12,7 @@ enum Policy {
     Ledger,
     Lean,
     Marginal,
+    Recheck,
     Settled,
     Cached,
     Recover,
@@ -107,7 +108,7 @@ fn trader(policy: Policy, count: u32) -> Program {
     ]);
     let marginal = matches!(
         policy,
-        Policy::Marginal | Policy::Settled | Policy::Cached | Policy::Recover
+        Policy::Marginal | Policy::Recheck | Policy::Settled | Policy::Cached | Policy::Recover
     );
     if marginal {
         offer.drain(..5);
@@ -349,6 +350,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                         match policy {
                             Policy::Ledger
                             | Policy::Marginal
+                            | Policy::Recheck
                             | Policy::Settled
                             | Policy::Cached
                             | Policy::Recover => Op::Div(81, 80),
@@ -534,7 +536,7 @@ fn trader(policy: Policy, count: u32) -> Program {
             ),
         ));
     }
-    if policy == Policy::Recover {
+    if matches!(policy, Policy::Recover | Policy::Recheck) {
         // In the compact program the journal slot is free. Mark actual misses
         // so an expensive but correct inspection never triggers a retry.
         let q = blocks.iter_mut().find(|q| q.id == "verify").unwrap();
@@ -772,6 +774,7 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
                         Policy::Inspect | Policy::BareVerify => true,
                         Policy::Ledger
                         | Policy::Marginal
+                        | Policy::Recheck
                         | Policy::Settled
                         | Policy::Cached
                         | Policy::Recover => checked < direct,
@@ -795,7 +798,11 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
                 }
                 let observed = if matches!(
                     policy,
-                    Policy::Marginal | Policy::Settled | Policy::Cached | Policy::Recover
+                    Policy::Marginal
+                        | Policy::Recheck
+                        | Policy::Settled
+                        | Policy::Cached
+                        | Policy::Recover
                 ) {
                     route
                 } else {
@@ -809,7 +816,7 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
                 } else {
                     direct = observed;
                 }
-                if policy == Policy::Recover {
+                if matches!(policy, Policy::Recover | Policy::Recheck) {
                     if miss {
                         stale = true;
                     }
@@ -849,7 +856,7 @@ fn paid_batch(policy: Policy, rows: u8, fee: u64, values: &[u8], price: u64) -> 
     assert_eq!(costs.len(), values.len());
     if matches!(
         policy,
-        Policy::Marginal | Policy::Settled | Policy::Cached | Policy::Recover
+        Policy::Marginal | Policy::Recheck | Policy::Settled | Policy::Cached | Policy::Recover
     ) {
         journal = [direct, checked]
             .into_iter()
@@ -1087,5 +1094,43 @@ fn ledger_payback() {
         let changed = net(n, true);
         let end = net(24, true);
         println!("BOUNDARY policy={policy:?} fee={fee} n={n} before={before} at={at} changed={changed} end={end}");
+    }
+}
+
+// A single miss can otherwise overturn a profitable batch. Check recovery
+// separately from the original, frozen nine-experiment accounting panel.
+#[test]
+fn ledger_recheck() {
+    for pattern in ["stable", "shock", "cycle"] {
+        let orders: Vec<u8> = (0..24)
+            .map(|n| match pattern {
+                "stable" => 1,
+                "shock" => 1 + u8::from(n >= 3),
+                _ => (n / 3).min(5),
+            })
+            .collect();
+        let old = paid_batch(Policy::Marginal, 64, 8, &orders, 120);
+        let new = paid_batch(Policy::Recheck, 64, 8, &orders, 120);
+        if pattern == "shock" {
+            assert!(new.path.starts_with("SHHMSH"));
+            assert!(new.total() < old.total());
+        }
+        println!(
+            "RECHECK pattern={pattern} old={} new={} path={}",
+            2880 - old.total() as i64,
+            2880 - new.total() as i64,
+            new.path
+        );
+    }
+    for (p, n) in [(Policy::BareVerify, 9), (Policy::Calibrate, 13)] {
+        let net = |size: usize| {
+            let mut orders = vec![7; size];
+            orders[3..].fill(8);
+            120 * size as i64 - paid_batch(p, 64, 8, &orders, 120).total() as i64
+        };
+        let before = net(n - 1);
+        let at = net(n);
+        assert!(before < 0 && at >= 0);
+        println!("DELAY policy={p:?} n={n} before={before} at={at}");
     }
 }
