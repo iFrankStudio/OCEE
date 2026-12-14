@@ -247,10 +247,12 @@ struct Report {
     purchases: [f64; 4],
     enable: [f64; 4],
     paths: usize,
+    records: Vec<(Path, bool)>,
 }
 impl Report {
     fn add(&mut self, path: Path, on: bool) {
         self.paths += 1;
+        self.records.push((path, on));
         for (i, w) in path.prob.into_iter().enumerate() {
             let pairs = (path.before + path.after) as f64;
             let reward = if on {
@@ -302,4 +304,66 @@ fn allocation_exposure() {
             mixture(report.enable, e)
         );
     }
+}
+
+fn reuse(prob: [f64; 4], baseline: f64) -> (f64, f64, f64) {
+    let mass = mixture(prob, 0.05);
+    if mass == 0. {
+        return (0., 0.05, 0.);
+    }
+    let risk = 0.05 * mixture(prob, 0.1) / mass;
+    let optimized = plan_risk(235., risk).0.value;
+    (mass, risk, mass * (optimized - baseline))
+}
+
+#[test]
+fn allocation_reuse() {
+    let (initial, nodes) = allocate(235.);
+    let mut report = Report::default();
+    forward(
+        &nodes,
+        initial.id,
+        Path {
+            prob: [1.; 4],
+            before: 0,
+            after: 0,
+        },
+        &mut report,
+    );
+    let mut enabled = [[0.; 4]; 2];
+    let mut counts = [[0.; 4]; 5];
+    let (mut full, mut mean, mut stale) = (0., 0., 0.);
+    let (mut low, mut high) = (1f64, 0f64);
+    for (path, on) in report.records {
+        let (mass, risk, value) = reuse(path.prob, initial.value);
+        if path.after == 0 {
+            assert!((risk - 0.05).abs() < 1e-10);
+            stale += mass;
+        }
+        low = low.min(risk);
+        high = high.max(risk);
+        mean += mass * risk;
+        full += value;
+        for (i, x) in path.prob.into_iter().enumerate() {
+            enabled[usize::from(on)][i] += x;
+            counts[path.after][i] += x;
+        }
+    }
+    assert!((mean - 0.05).abs() < 1e-9);
+    let compressed = |groups: &[[f64; 4]]| {
+        groups
+            .iter()
+            .map(|g| reuse(*g, initial.value).2)
+            .sum::<f64>()
+    };
+    let choice = compressed(&enabled);
+    let duration = compressed(&counts);
+    let perfect = (plan_risk(235., 0.).0.value + plan_risk(235., 0.1).0.value) / 2. - initial.value;
+    assert!(
+        choice >= -1e-7
+            && duration >= -1e-7
+            && full + 1e-7 >= choice.max(duration)
+            && full <= perfect + 1e-7
+    );
+    println!("REUSE stale={stale} range={low}..{high} choice={choice} duration={duration} full={full} perfect={perfect}");
 }
