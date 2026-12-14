@@ -1747,3 +1747,65 @@ fn cohort_policy_adaptive() {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug)]
+struct Stage {
+    size: usize,
+    cut: usize,
+    below: [f64; 2],
+}
+fn stages(p: [f64; 2]) -> Vec<Stage> {
+    let mut rules = vec![];
+    for size in 1..=48 {
+        let mut below = [0.; 2];
+        for (cut, w) in counts22(p, size).into_iter().enumerate() {
+            if cut > size / 2 {
+                rules.push(Stage { size, cut, below });
+            }
+            for j in 0..2 {
+                below[j] += w[j];
+            }
+        }
+    }
+    rules
+}
+
+#[test]
+fn cohort_policy_stage() {
+    let (pay, sw, last) = cohort_inputs();
+    let rules = stages(last);
+    for g in [128, 256, 325, 512, 1024] {
+        let arrivals = sw.map(|p| opportunities(p, g)[g]);
+        for quit_early in [false, true] {
+            let mut best = (f64::NEG_INFINITY, [0; 4], 0., 0.);
+            for a in rules.iter().filter(|a| a.size <= 24) {
+                for b in &rules {
+                    let n = a.size + b.size;
+                    let mut gross = 0.;
+                    let mut cost = 0.;
+                    for j in 0..2 {
+                        let (r1, c1) = arrivals[j][a.size];
+                        let (r2, c2) = arrivals[j][n];
+                        let fail = a.below[j];
+                        let (skip, more) = if quit_early {
+                            (fail, 1. - fail)
+                        } else {
+                            (0., fail)
+                        };
+                        gross -= pay[j] * (skip * r1 + more * b.below[j] * r2) / 2.;
+                        let count = (g as f64 - r1 + more * (r1 - r2)) * sw[j];
+                        cost += (16. * count + 6. * (c1 + more * c2)) / 2.;
+                        assert!(count <= n as f64 + 1e-8);
+                    }
+                    if gross - cost > best.0 {
+                        best = (gross - cost, [a.size, a.cut, b.size, b.cut], gross, cost);
+                    }
+                }
+            }
+            println!(
+                "STAGE22 g={g} quit={quit_early} net={:.4} plan={:?} gross={:.4} cost={:.4}",
+                best.0, best.1, best.2, best.3
+            );
+        }
+    }
+}
