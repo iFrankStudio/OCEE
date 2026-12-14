@@ -280,7 +280,9 @@ fn duration_value() {
 // Replay only the actual post-read VM blocks. The four journal bytes
 // are carried through unchanged and never used in a decision.
 fn suffix(rule: Rule, age: u32) -> Program {
-    let mut p = monitor(Policy::Marginal, rule);
+    isolated(monitor(Policy::Marginal, rule), age)
+}
+fn isolated(mut p: Program, signal: u32) -> Program {
     let blocks = &mut p.functions[0].blocks;
     let start = blocks.iter().position(|q| q.id == "plan").unwrap();
     blocks.drain(..start);
@@ -295,7 +297,7 @@ fn suffix(rule: Rule, age: u32) -> Program {
             instructions: vec![
                 Instruction {
                     id: 1,
-                    op: Op::ConstU32(age),
+                    op: Op::ConstU32(signal),
                 },
                 Instruction {
                     id: 2,
@@ -315,34 +317,51 @@ fn suffix(rule: Rule, age: u32) -> Program {
 fn project(tape: &str, programs: &[Program; 2]) -> Trial {
     let mut memory = COLD.to_vec();
     let mut net = 0;
-    let mut skip = false;
+    let mut skip = 0;
     let mut path = String::new();
     for state in tape.bytes() {
-        let early = state == b'E';
-        let recovery = memory[7] == 1;
-        net += if recovery {
-            23
-        } else if early {
-            -1347
-        } else {
-            116
+        let high = match state {
+            b'C' | b'H' => {
+                net += if skip > 0 {
+                    -777
+                } else if state == b'C' {
+                    353
+                } else {
+                    -2223
+                };
+                state == b'H'
+            }
+            b'L' | b'E' => {
+                let recovery = memory[7] == 1;
+                net += if recovery {
+                    23
+                } else if state == b'E' {
+                    -1347
+                } else {
+                    116
+                };
+                if skip == 0 {
+                    net -= if recovery { 310 } else { 306 };
+                }
+                state == b'E'
+            }
+            _ => panic!("invalid sequence"),
         };
-        if skip {
+        if skip > 0 {
             path.push('-');
-            skip = false;
+            skip -= 1;
             continue;
         }
         path.push(state as char);
-        net -= if recovery { 310 } else { 306 };
         let mut input = vec![0];
         input.extend(&memory);
         let (Value::Bytes(output), _) =
-            ocee_organism_vm::run_isolated(&programs[usize::from(early)], input, 10000).unwrap()
+            ocee_organism_vm::run_isolated(&programs[usize::from(high)], input, 10000).unwrap()
         else {
             panic!("expected bytes")
         };
         memory = output[4..].to_vec();
-        skip = memory[8] == 1;
+        skip = memory[8];
     }
     Trial { memory, path, net }
 }
@@ -680,6 +699,7 @@ fn prices(tape: &str, fee: i32, adaptive: bool) -> Trial {
         path.push(state as char);
         net += 2880 - r.total() as i64;
         last = Some(high);
+        assert_eq!(r.total() - [2201, 4777][high], 326);
         println!(
             "PRICE_STATE state={} dc={dc} dh={dh} pause={pause} charge={}",
             state as char,
@@ -695,5 +715,73 @@ fn duration_pause() {
     for tape in ["HHHHCCCC", "CCCCCCCC", "HHHHHHHH"] {
         prices(tape, 300, true);
         prices(tape, 300, false);
+    }
+}
+
+fn price_programs(fee: i32, adaptive: bool) -> [Program; 2] {
+    [8, 120].map(|price| isolated(price_root(Some((fee, adaptive))), price))
+}
+
+#[test]
+fn duration_calibrated() {
+    let tape = "CCCHCHCCHCCHCH";
+    let old = prices(tape, 300, true);
+    let new = prices(tape, 326, true);
+    assert_eq!(old.path, "CCCH-HCCHCCHCH");
+    assert_eq!(new.path, "CCCH-HCCHCCHC-");
+    assert_eq!(&new.memory[..4], &[4, 3, 3, 0]);
+    assert_eq!(&old.memory[..4], &[4, 4, 3, 0]);
+    assert_eq!(new.net - old.net, 1446);
+    for adaptive in [true, false] {
+        let native = prices("HHHHCCCC", 326, adaptive);
+        let replay = project("HHHHCCCC", &price_programs(326, adaptive));
+        assert_eq!(
+            (native.path, native.net, native.memory),
+            (replay.path, replay.net, replay.memory)
+        );
+    }
+}
+
+#[test]
+fn duration_price_space() {
+    let [adaptive, single] = [true, false].map(|a| price_programs(326, a));
+    let mut stats = [[0; 3]; 3];
+    let mut totals = [[0i64; 5]; 8];
+    for mask in 0..256 {
+        let tape: String = (0..8)
+            .map(|bit| if mask & (1 << bit) == 0 { 'C' } else { 'H' })
+            .collect();
+        let switches = tape.as_bytes().windows(2).filter(|v| v[0] != v[1]).count();
+        let a = project(&tape, &adaptive);
+        let s = project(&tape, &single);
+        let bare = tape
+            .bytes()
+            .map(|v| if v == b'C' { 679 } else { -1897 })
+            .sum::<i64>();
+        let row = &mut totals[switches];
+        row[0] += 1;
+        row[1] += a.net;
+        for (j, base) in [s.net, -777 * 8, bare].into_iter().enumerate() {
+            stats[j][(1 + (a.net - base).signum()) as usize] += 1;
+            row[j + 2] += base;
+        }
+        println!(
+            "PRICE_PATH tape={tape} switches={switches} path={} net={} single={} bare={bare}",
+            a.path, a.net, s.net
+        );
+    }
+    println!("PRICE_SPACE losses_ties_wins={stats:?}");
+    for q in [0.0f64, 0.1, 0.25, 0.5, 0.75, 1.0] {
+        let weighted = [0, 1, 2, 3, 4].map(|j| {
+            totals
+                .iter()
+                .enumerate()
+                .map(|(k, row)| {
+                    0.5 * q.powi(k as i32) * (1.0 - q).powi(7 - k as i32) * row[j] as f64
+                })
+                .sum::<f64>()
+        });
+        assert!((weighted[0] - 1.0).abs() < 1e-9);
+        println!("PRICE_WEIGHT q={q} nets={:.2?}", &weighted[1..]);
     }
 }
