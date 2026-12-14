@@ -935,7 +935,11 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             let (good, bad) = solve_pair(stages, rows[50][1], name, fees, false);
             let frozen = scale * ((1. - z) * good + z * bad);
             let net = scale * solve(&changed, rows[50][1], "updated", fees, true);
-            let safe = scale * solve(&protected, rows[50][1], "protected", fees, true);
+            let (expected, reset) = solve_pair(&protected, rows[50][1], "protected", fees, true);
+            let safe = scale * expected;
+            if z == 0.15 && name == "dedicated" {
+                learn_entry(&stages[0].likelihood, safe, scale * reset);
+            }
             println!(
                 "SAFE18 z={z} name={name} delta={:.5} net={safe:.5} chosen={:.5}",
                 safe - net,
@@ -1041,5 +1045,66 @@ fn alternative_purchase(stage: &mut Stage, rows: &[PolicyPair], k: usize, trace:
     assert_eq!(stage.rule[k][0], skip);
     if trace {
         println!("REPAIR18 candidate={candidate:.6?} average={best:.6}");
+    }
+}
+
+// History is observed before the next market. Neither p nor resets are exposed.
+fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
+    let mut marginal = vec![0.; 33];
+    for row in draw {
+        for (m, x) in marginal.iter_mut().zip(row) {
+            *m += x / draw.len() as f64;
+        }
+    }
+    let gap = |a: &[f64]| {
+        let mut prob = 0.;
+        for (i, x) in a.iter().enumerate() {
+            for (j, y) in a.iter().enumerate() {
+                if i.abs_diff(j) >= 8 {
+                    prob += x * y;
+                }
+            }
+        }
+        prob
+    };
+    let stable = draw.iter().map(|a| gap(a)).sum::<f64>() / draw.len() as f64;
+    let signal = [stable, 0.7 * stable + 0.3 * gap(&marginal)];
+    // Keep the continuation policy fixed when unmixing its two returns.
+    let fresh = (prior - 0.15 * reset) / 0.85;
+    let payoff = [fresh, 0.7 * fresh + 0.3 * reset];
+    let ceiling = payoff.map(|x| x.max(0.) / 2.).iter().sum::<f64>();
+    println!("SIGNAL18 gap={signal:.6?} pay={payoff:.5?} ceiling={ceiling:.5}");
+    let mut dist = vec![[1., 1.]];
+    let mut last = prior.max(0.);
+    for n in 0usize..=128 {
+        if n == 0 || n.is_power_of_two() {
+            let mut enter = [0.; 2];
+            let mut total = [0.; 2];
+            for mass in &dist {
+                let accept = mass[0] * payoff[0] + mass[1] * payoff[1] > 0.;
+                for j in 0..2 {
+                    total[j] += mass[j];
+                    if accept {
+                        enter[j] += mass[j];
+                    }
+                }
+            }
+            let net = (enter[0] * payoff[0] + enter[1] * payoff[1]) / 2.;
+            assert!(total.iter().all(|x| (x - 1.).abs() < 1e-9));
+            assert!(net + 1e-8 >= last && net <= ceiling + 1e-8);
+            if n == 0 {
+                assert!((net - last).abs() < 1e-8);
+            }
+            last = net;
+            println!("ENTRY18 n={n} enter={enter:.5?} net={net:.5}");
+        }
+        let mut next = vec![[0.; 2]; n + 2];
+        for (k, mass) in dist.iter().enumerate() {
+            for j in 0..2 {
+                next[k][j] += mass[j] * (1. - signal[j]);
+                next[k + 1][j] += mass[j] * signal[j];
+            }
+        }
+        dist = next;
     }
 }
