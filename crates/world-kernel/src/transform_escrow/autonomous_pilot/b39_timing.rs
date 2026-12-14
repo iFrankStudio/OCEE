@@ -90,39 +90,58 @@ fn timed(policy: Policy) -> Program {
 }
 
 fn chain(positions: &[u8]) -> (String, i64) {
+    sequence(positions, None)
+}
+fn sequence(positions: &[u8], reference: Option<[[i64; 2]; 2]>) -> (String, i64) {
     let mut history = vec![0; 3];
     let mut choices = String::new();
     let mut net = 0;
     for &position in positions {
-        let policy = match history[2] {
-            0 => Policy::Marginal,
-            1 => Policy::Recheck,
-            _ => panic!("invalid selection"),
-        };
-        let root = timed(policy);
-        let mut values = [7; 24];
-        if position != 0 {
-            values[usize::from(position) - 1..].fill(8);
+        let (memory, profit) = step(position, &history);
+        if let Some(table) = reference {
+            assert_eq!(
+                profit,
+                table[usize::from(position == 23)][history[2] as usize]
+            );
         }
-        let (r, memory) = execute_batch(policy, 64, 8, &values, 120, root, Some(&history));
-        let k = if position == 0 { 0 } else { 25 - position };
-        let estimate = |age: u8| match age {
-            0 => -87,
-            1 => -88,
-            _ => 1524 - 77 * i32::from((25 - age) - 2),
-        };
-        let score = |age| (f64::from(estimate(age)) / 10.0).round() as i32;
-        let buy = score(k) + score(history[0]) > 0;
-        assert_eq!(memory, [k, history[0], u8::from(buy)]);
-        assert_eq!(r.path.find('M').map_or(0, |j| j + 1), position as usize);
-        let profit = 2880 - r.total() as i64;
         net += profit;
-        choices.push(if policy == Policy::Recheck { 'R' } else { 'M' });
-        println!("TIMED policy={policy:?} position={position} k={k} next={buy} net={profit}");
+        choices.push(if history[2] == 1 { 'R' } else { 'M' });
         history = memory;
     }
     println!("CHAIN choices={choices} net={net}");
     (choices, net)
+}
+
+fn orders(position: u8) -> [u8; 24] {
+    let mut values = [7; 24];
+    if position != 0 {
+        values[usize::from(position) - 1..].fill(8);
+    }
+    values
+}
+
+fn step(position: u8, history: &[u8]) -> (Vec<u8>, i64) {
+    let policy = match history[2] {
+        0 => Policy::Marginal,
+        1 => Policy::Recheck,
+        _ => panic!("invalid selection"),
+    };
+    let root = timed(policy);
+    let values = orders(position);
+    let (r, memory) = execute_batch(policy, 64, 8, &values, 120, root, Some(history));
+    let k = if position == 0 { 0 } else { 25 - position };
+    let estimate = |age: u8| match age {
+        0 => -87,
+        1 => -88,
+        _ => 1524 - 77 * i32::from((25 - age) - 2),
+    };
+    let score = |age| (f64::from(estimate(age)) / 10.0).round() as i32;
+    let buy = score(k) + score(history[0]) > 0;
+    assert_eq!(memory, [k, history[0], u8::from(buy)]);
+    assert_eq!(r.path.find('M').map_or(0, |j| j + 1), position as usize);
+    let profit = 2880 - r.total() as i64;
+    println!("TIMED policy={policy:?} position={position} k={k} next={buy} net={profit}");
+    (memory, profit)
 }
 
 #[test]
@@ -130,4 +149,28 @@ fn timing_handoff() {
     let (choices, _) = chain(&[4, 0, 0, 24, 22, 2, 23]);
     assert_eq!(choices, "MRRMMMR");
     assert_eq!(chain(&[23]).0, "M");
+}
+
+#[test]
+fn timing_reversal() {
+    let mut table = [[0; 2]; 2];
+    let mut fixed = [0; 2];
+    let mut lean = [0; 2];
+    for (row, pos) in [4, 23].into_iter().enumerate() {
+        for (col, p) in [Policy::Marginal, Policy::Recheck].into_iter().enumerate() {
+            let (_, profit) = step(pos, &[0, 0, col as u8]);
+            let raw = 2880 - paid_batch(p, 64, 8, &orders(pos), 120).total() as i64;
+            table[row][col] = profit;
+            fixed[col] += 4 * profit;
+            lean[col] += 4 * raw;
+            println!("PAIR pos={pos} policy={p:?} timed={profit} raw={raw}");
+        }
+    }
+    let mut tape = [4, 4, 4, 4, 23, 23, 23, 23];
+    for expected in ["MRRRRRMM", "MMMMMRRR"] {
+        let (path, profit) = sequence(&tape, Some(table));
+        assert_eq!(path, expected);
+        println!("REVERSAL path={path} net={profit} fixed={fixed:?} lean={lean:?}");
+        tape.reverse();
+    }
 }
