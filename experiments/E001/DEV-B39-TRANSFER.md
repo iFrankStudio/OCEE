@@ -47,3 +47,31 @@ $result | Where-Object { $_.gain -gt 0 -and $_.lean -gt 0 } | Measure-Object
 ## 13e 持续漏采与付费复查
 
 从 CH、CH 两市的实付记忆开始，逐条枚举六批 C?C?C?。假设默认策略在所有隐藏位置都不买，看到完全相同的历史。对照保持首批程序不变，后续执行 12m 强制恢复配对程序，仅在间隔后奖励相邻购买。程序版本按是否市场首批预先确定，计量费相同。留出全低与交替两端各跑两臂共 24 批，检查同一记忆下恢复相邻观测能带来多少收入及其机会成本。
+
+## 13f 第三批当下是否复查
+
+冻结第三市场已见 C-C，保持第二批未知，未来三批不加限制。训练可见记录为 CH、C- 或 CH、C-CH，两者都只见 C→H，第二种多一次。对称翻转概率 q 采用均匀先验。对前后所有间隙和未来枚举真实价格补全，按 q 积分，条件在每市首批。假设多一次高价证据会降低配对价值。对照从不配对、恢复后总配对、12o 证据规则（当前行转高次数不超过 1 才奖励）。比较三批实际净值和低价概率，不向 VM 提供隐藏价格。两种训练仓分别由原生交易生成，后续隔离 VM 穷举并在代表路径原生复核。
+
+复现 13a–f，13f 日志包含此前各筛选项。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --offline --locked -p ocee-world-kernel --lib duration::transfer:: -- --nocapture --test-threads=3 *> experiments/E001/local/B39-13f.log
+$log='experiments/E001/local/B39-13f.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 122 -or ($summary | Measure-Object n -Sum).Sum -ne 2928){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-13f.csv -NoTypeInformation -Encoding utf8
+```

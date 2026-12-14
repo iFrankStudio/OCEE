@@ -20,7 +20,7 @@ fn monitored(
     mut counts: Counts,
     native: bool,
     programs: &[Program; 2],
-    audit: Option<&[Program; 2]>,
+    audit: Option<(Pairing, &[Program; 2])>,
 ) -> Trial {
     assert!(counts.iter().map(|&n| n as usize).sum::<usize>() + tape.len() <= 24);
     let mut memory = boundary(counts);
@@ -51,15 +51,11 @@ fn monitored(
         }
         // Entry and continuation programs are fixed before observing any receipt.
         let resume = if path.is_empty() { None } else { audit };
-        let mode = if resume.is_some() {
-            Pairing::Always
-        } else {
-            Pairing::Never
-        };
+        let (mode, current) = resume.unwrap_or((Pairing::Never, programs));
         let mut input = vec![0];
         input.extend(&memory);
         let (Value::Bytes(raw), _) =
-            ocee_organism_vm::run_isolated(&resume.unwrap_or(programs)[x], input, 10000).unwrap()
+            ocee_organism_vm::run_isolated(&current[x], input, 10000).unwrap()
         else {
             panic!("missing decision")
         };
@@ -84,7 +80,8 @@ fn monitored(
         let [cc, ch, hc, hh] = counts;
         let dc = (cc + ch + 2) / (ch + 1);
         let dh = (hh + hc + 2) / (hc + 1);
-        let buy = (resume.is_some() && prev.is_none())
+        let buy = (prev.is_none()
+            && (mode == Pairing::Always || (mode == Pairing::Evidence && counts[2 * x + 1] <= 1)))
             || 960 * (1 + i32::from(counts[2 * x])) > 689 * (1 + i32::from(counts[2 * x + 1]));
         let wait = if buy {
             0
@@ -281,7 +278,7 @@ fn transfer_blind_spot() {
         }
         let native = mask == 0 || mask == 7;
         let base = market(&tape, c, native, &ps);
-        let paired = monitored(&tape, c, native, &ps, Some(&audit));
+        let paired = monitored(&tape, c, native, &ps, Some((Pairing::Always, &audit)));
         let observation = (base.path, base.net, base.memory);
         assert_eq!(seen.get_or_insert(observation.clone()), &observation);
         sum += paired.net - base.net;
@@ -294,4 +291,64 @@ fn transfer_blind_spot() {
         );
     }
     println!("BLIND_SUM delta={sum}");
+}
+// Uniform symmetric flip probability integrated over complete latent paths.
+fn weight(flips: usize, total: usize) -> f64 {
+    let fact = |n: usize| (1..=n).product::<usize>() as f64;
+    fact(flips) * fact(total - flips) / fact(total + 1)
+}
+
+#[test]
+fn transfer_reacquire() {
+    let ps = probes();
+    let modes = [Pairing::Never, Pairing::Always, Pairing::Evidence];
+    let cont = modes.map(|mode| [8, 120].map(|fee| isolated(renewal_probe(true, mode), fee)));
+    let train = market("CH", [0; 4], true, &ps);
+    for k in 1..=2 {
+        let t = if k == 1 { "CH" } else { "CHCH" };
+        let learned = monitored(t, prior(&train), true, &ps, Some((modes[2], &cont[2])));
+        assert_eq!(learned.path, if k == 1 { "C-" } else { "C-CH" });
+        let c = prior(&learned);
+        assert_eq!(c, [0, k as u8, 0, 0]);
+        let mut mass = 0.0;
+        let mut cheap = 0.0;
+        let mut nets = [0.0; 3];
+        for mask in 0..16 {
+            let bit = |i: i32| if mask & (1 << i) == 0 { 'C' } else { 'H' };
+            let tape = format!("C{}C{}{}{}", bit(0), bit(1), bit(2), bit(3));
+            let mut w = 0.0;
+            for hidden in ['C', 'H'] {
+                let second = if k == 1 {
+                    format!("C{hidden}")
+                } else {
+                    format!("C{hidden}CH")
+                };
+                w += weight(1 + flips(&second) + flips(&tape), t.len() + 5);
+            }
+            mass += w;
+            if bit(1) == 'C' {
+                cheap += w;
+            }
+            for j in 0..3 {
+                let native = j == 2 && (mask == 0 || mask == 15);
+                let run = monitored(&tape, c, native, &ps, Some((modes[j], &cont[j])));
+                assert_eq!(&run.path[..3], "C-C");
+                if j == 2 {
+                    assert_eq!(run.path.as_bytes()[3] == b'-', k == 2);
+                }
+                // Prefix C-C earns 183 - 777 + 183 = -411.
+                nets[j] += w * (run.net + 411) as f64;
+                println!(
+                    "FUTURE k={k} tape={tape} arm={j} path={} net={} w={w}",
+                    run.path, run.net
+                );
+            }
+        }
+        assert!((mass - if k == 1 { 1.0 / 3.0 } else { 6.0 / 35.0 }).abs() < 1e-9);
+        println!(
+            "REACQUIRE k={k} cheap={} nets={:?}",
+            cheap / mass,
+            nets.map(|v| v / mass)
+        );
+    }
 }
