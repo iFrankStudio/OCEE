@@ -162,7 +162,7 @@
         let mut suffix=original.clone();suffix[96]^=1;
         let features=|x:&[u8]|[x.len() as u32,x.iter().fold(0u8,|a,&v|a^v) as u32,u32::from(x[0]),u32::from(*x.last().unwrap())];
         for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(10,[1,1,0,3,1,0]),
-            (28,[0,0,1,2,0,1]),(0,[0,0,0,0,0,0])]{
+            (28,[0,0,1,2,0,1]),(0,[0,0,0,0,0,0]),(53,[1,3,0,1,1,2])]{
             let mut descriptor=b39_ordinal_rule(ordinal).to_vec();descriptor.extend(edits);
             let used=b39_descriptor_dependency_features(&descriptor);
             for (kind,update) in [("same",&original),("suffix",&suffix),("interior",&interior),
