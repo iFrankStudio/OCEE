@@ -243,3 +243,79 @@ fn sequence_votes() {
         }
     }
 }
+
+// Rows condition on the redraw rate; columns track the current market class.
+type Belief = [[f64; 2]; 2];
+
+fn advance(state: Belief, e: [f64; 2], vote: usize) -> Belief {
+    [0, 1].map(|j| {
+        [0, 1].map(|h| {
+            let flip = RATES[j] / 2.;
+            let w = (1. - flip) * state[j][h] + flip * state[j][1 - h];
+            w * if vote == 1 { e[h] } else { 1. - e[h] }
+        })
+    })
+}
+
+fn bucket(state: Belief, bins: [usize; 3]) -> usize {
+    let [x, y] = state.map(|r| r[0] + r[1]);
+    let odds = [x / (x + y), state[0][0] / x, state[1][0] / y];
+    let mut key = 0;
+    for (p, n) in odds.into_iter().zip(bins) {
+        key = key * n + ((p * n as f64) as usize).min(n - 1);
+    }
+    key
+}
+
+fn compressed(e: [f64; 2], markets: usize, bins: Option<[usize; 3]>) -> (Law, usize) {
+    let mut states = vec![[[0.5; 2]; 2]];
+    let mut peak = 1;
+    for _ in 0..markets {
+        let mut merged = std::collections::BTreeMap::new();
+        for (i, state) in states.into_iter().enumerate() {
+            for vote in 0..2 {
+                let next = advance(state, e, vote);
+                let id = bins.map_or(2 * i + vote, |b| bucket(next, b));
+                let dest = merged.entry(id).or_insert([[0.; 2]; 2]);
+                for j in 0..2 {
+                    for h in 0..2 {
+                        dest[j][h] += next[j][h];
+                    }
+                }
+            }
+        }
+        states = merged.into_values().collect();
+        peak = peak.max(states.len());
+    }
+    let law: Law = states
+        .into_iter()
+        .map(|x| x.map(|row| row[0] + row[1]))
+        .collect();
+    for h in 0..2 {
+        assert!((law.iter().map(|r| r[h]).sum::<f64>() - 1.).abs() < 1e-9);
+    }
+    (law, peak)
+}
+
+#[test]
+fn sequence_memory() {
+    for pairs in [128, 256] {
+        let law = market(pairs);
+        let e = classifier(&law);
+        let menu = menus(&law);
+        let score = |x: &Law| evaluate_history(&menu, x, x).mean;
+        let (full, count) = compressed(e, 5, None);
+        assert_eq!(count, 32);
+        let ceiling = score(&full);
+        for n in [2, 4, 6, 8, 16] {
+            let (short, _) = compressed(e, 5, Some([n; 3]));
+            assert!(score(&short) <= ceiling + 1e-9);
+            let (x, peak) = compressed(e, 65, Some([n; 3]));
+            println!(
+                "MEM pairs={pairs} n={n} peak={peak} gain={:.6} brier={:.6}",
+                score(&x),
+                calibration(&x, &x).0
+            );
+        }
+    }
+}
