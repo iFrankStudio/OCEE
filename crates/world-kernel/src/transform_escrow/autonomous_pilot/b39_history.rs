@@ -357,41 +357,43 @@ fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f
 #[test]
 fn history_unroll() {
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
-    for width in [1, 2, 4, 8] {
-        let root = decision(128, 11, width);
-        let vm = isolated(root.clone(), 120);
-        for k in 0..=128 {
-            let tape: Vec<u8> = (0..128)
-                .flat_map(|i| {
-                    let gap = if (i * 37) % 128 < k { 8 } else { 7 };
-                    if i % 2 == 0 {
-                        [gap, 0]
-                    } else {
-                        [0, gap]
-                    }
-                })
-                .collect();
-            let expected = [u8::from(k <= 11)];
-            assert_eq!(isolated_bytes(&vm, &tape), expected);
-            if k == 11 || k == 12 {
-                let (batch, out) = execute_batch(
-                    Policy::Calibrate,
-                    64,
-                    120,
-                    &orders(4),
-                    120,
-                    root.clone(),
-                    Some(&tape),
-                );
-                assert_eq!(batch.path, raw.path);
-                assert_eq!(batch.costs, raw.costs);
-                assert_eq!(out, expected);
-                println!(
-                    "WIDTH19 width={width} k={k} setup={} tail={} total={}",
-                    batch.setup - raw.setup,
-                    batch.tail - raw.tail,
-                    batch.total() - raw.total()
-                );
+    for (n, cut) in [(32, 3), (64, 5), (96, 8), (128, 11)] {
+        for width in [1, 2, 4, 8] {
+            let root = decision(n, cut, width);
+            let vm = isolated(root.clone(), 120);
+            for k in 0..=n {
+                let tape: Vec<u8> = (0..n)
+                    .flat_map(|i| {
+                        let gap = if (i * 37) % n < k { 8 } else { 7 };
+                        if i % 2 == 0 {
+                            [gap, 0]
+                        } else {
+                            [0, gap]
+                        }
+                    })
+                    .collect();
+                let expected = [u8::from(k <= cut)];
+                assert_eq!(isolated_bytes(&vm, &tape), expected);
+                if k == cut || k == cut + 1 {
+                    let (batch, out) = execute_batch(
+                        Policy::Calibrate,
+                        64,
+                        120,
+                        &orders(4),
+                        120,
+                        root.clone(),
+                        Some(&tape),
+                    );
+                    assert_eq!(batch.path, raw.path);
+                    assert_eq!(batch.costs, raw.costs);
+                    assert_eq!(out, expected);
+                    println!(
+                        "WIDTH19 n={n} width={width} k={k} setup={} tail={} total={}",
+                        batch.setup - raw.setup,
+                        batch.tail - raw.tail,
+                        batch.total() - raw.total()
+                    );
+                }
             }
         }
     }
