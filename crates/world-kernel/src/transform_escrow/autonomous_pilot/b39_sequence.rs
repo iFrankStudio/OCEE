@@ -1441,3 +1441,110 @@ fn archive_stages(signal: [f64; 2], baseline: [f64; 2], early: &[PolicyPair], la
         println!("STAGE17 fee={fee} renew={renew:.6} net={net:.6} rates={rates:.6?} ids={ids:?}");
     }
 }
+
+fn adaptive_archive() -> Program {
+    let mut p = archive_program(128, 64, 68, true);
+    let blocks = &mut p.functions[0].blocks;
+    let plan = blocks.iter_mut().find(|x| x.id == "plan").unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    // Register 115 holds the sum after the fourth packed byte.
+    let split = plan.instructions.iter().position(|x| x.id == 115).unwrap() + 1;
+    let mut rest = plan.instructions.split_off(split);
+    let mut long_table = plan.instructions.remove(0);
+    let outcomes: Vec<u8> = (0..=128)
+        .map(|k| 2 + u8::from((64..=68).contains(&k)))
+        .collect();
+    long_table.op = literal(&outcomes);
+    rest.insert(0, long_table);
+    let gate: Vec<u8> = (0..=32).map(|k| u8::from((15..=20).contains(&k))).collect();
+    plan.instructions.extend([
+        ins(20, literal(&gate)),
+        ins(21, Op::ByteAt(20, 115)),
+        ins(22, Op::EqU32(21, 11)),
+    ]);
+    plan.terminator = Terminator::Branch {
+        condition: 22,
+        if_true: "short".into(),
+        true_args: vec![3, 115],
+        if_false: "extend".into(),
+        false_args: vec![2, 3, 16, 115],
+    };
+    let sum = Param {
+        id: 115,
+        ty: Type::U32,
+    };
+    blocks.push(Block {
+        id: "extend".into(),
+        params: vec![bytes(2), bytes(3), bytes(16), sum.clone()],
+        instructions: rest,
+        terminator: Terminator::Return { value: 19 },
+    });
+    // The only short-history purchase count (17) always enters extend.
+    blocks.push(Block {
+        id: "short".into(),
+        params: vec![bytes(3), sum],
+        instructions: vec![
+            ins(12, Op::PackByte(115)),
+            ins(13, literal(&[0])),
+            ins(14, Op::Concat(12, 13)),
+            ins(19, Op::Concat(3, 14)),
+        ],
+        terminator: Terminator::Return { value: 19 },
+    });
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn sequence_adaptive() {
+    let root = adaptive_archive();
+    let vm = isolated(root.clone(), 8);
+    let mut costs = [None; 2];
+    for k in 0..=32 {
+        for j in 0..=96 {
+            let mut tape = vec![0u8; 16];
+            for b in (0..k).chain(32..32 + j) {
+                tape[b / 8] |= 1 << (b % 8);
+            }
+            let read = (15..=20).contains(&k);
+            let expected = if read {
+                [(k + j) as u8, 2 + u8::from((64..=68).contains(&(k + j)))]
+            } else {
+                [k as u8, 0]
+            };
+            let mut input = vec![0];
+            input.extend_from_slice(&tape);
+            let (Value::Bytes(out), _) =
+                ocee_organism_vm::run_isolated(&vm, input, 100000).unwrap()
+            else {
+                panic!("adaptive")
+            };
+            assert_eq!(&out[4..], expected);
+            if [(14, 96), (15, 48), (17, 47), (17, 51), (20, 49), (21, 0)].contains(&(k, j)) {
+                let fee = if j % 2 == 0 { 8 } else { 120 };
+                let orders = orders(4);
+                let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+                let (batch, out) = execute_batch(
+                    Policy::Calibrate,
+                    64,
+                    fee,
+                    &orders,
+                    120,
+                    root.clone(),
+                    Some(&tape),
+                );
+                assert_eq!(out, expected);
+                assert_eq!(batch.path, raw.path);
+                assert_eq!(batch.costs, raw.costs);
+                let cost = batch.total() as i64 - raw.total() as i64;
+                println!("BRANCH k={k} j={j} read={read} cost={cost}");
+                assert_eq!(*costs[usize::from(read)].get_or_insert(cost), cost);
+            }
+        }
+    }
+    println!("ADAPTIVE costs={:?}", costs.map(Option::unwrap));
+}
