@@ -700,3 +700,5 @@ fn timing_loss_guard() {
         println!("EXIT tape={tape:?} path={path} net={net} plain={plain}");
     }
 }
+#[path = "b39_duration.rs"]
+mod duration;
