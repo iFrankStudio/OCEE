@@ -75,3 +75,56 @@ $summary=foreach($line in Get-Content $log){
 if($summary.Count -ne 122 -or ($summary | Measure-Object n -Sum).Sum -ne 2928){throw 'Missing batches'}
 $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-13f.csv -NoTypeInformation -Encoding utf8
 ```
+
+## 13g 经验能否迁移的条件
+
+固定 13f 的 96 条路径结果。对照对称共享、对称重抽、两行独立共享、两行独立重抽。重抽指第三市场独立采样，前两个保持共享。观察策略不变，按不同市场模型重新积分，核对共享权重与 Rust 实现逐条一致。若跨市证据失效会使复查价值翻转，按模型混合计算临界点。
+
+```powershell
+$f=foreach($line in Get-Content experiments/E001/local/B39-13f.log){
+    if($line -notmatch '^FUTURE k=(\d) tape=([CH]+) arm=(\d) path=\S+ net=(-?\d+) w=(\S+)'){continue}
+    [pscustomobject]@{k=[int]$Matches[1];t=$Matches[2];arm=[int]$Matches[3];net=411+[int]$Matches[4];w=[double]$Matches[5]}
+}
+if($f.Count -ne 96){throw 'Incomplete'}
+foreach($k in 1,2){
+    foreach($model in 'shared','reset','rows','rows-reset'){
+        $tot=@(0.0,0.0,0.0)
+        $mass=0.0
+        $cheap=0.0
+        foreach($row in $f | Where-Object k -eq $k){
+            $w=0.0
+            foreach($hidden in 'C','H'){
+                $second=if($k -eq 1){"C$hidden"}else{"C$($hidden)CH"}
+                $counts=@{CC=1;CH=1;HC=1;HH=1}
+                $v=1.0
+                foreach($t in 'CH',$second,$row.t){
+                    if($t.Length -eq 6 -and $model.EndsWith('reset')){$counts=@{CC=1;CH=1;HC=1;HH=1}}
+                    for($i=1;$i -lt $t.Length;$i++){
+                        $key=$t.Substring($i-1,2)
+                        if(!$model.StartsWith('rows')){$key=if($key[0] -eq $key[1]){'CC'}else{'CH'}}
+                        $s=$key.Substring(0,1)
+                        $v*=$counts[$key]/($counts[$s+'C']+$counts[$s+'H'])
+                        $counts[$key]++
+                    }
+                }
+                $w+=$v
+            }
+            if($model -eq 'shared' -and [math]::Abs($w-$row.w) -gt 1e-10){throw 'Weight mismatch'}
+            if($row.arm -eq 0){$mass+=$w;if($row.t[3] -eq 'C'){$cheap+=$w}}
+            $tot[$row.arm]+=$w*$row.net
+        }
+        Write-Host $k $model $mass ($cheap/$mass) (($tot[1]-$tot[0])/$mass) (($tot[2]-$tot[0])/$mass)
+    }
+}
+```
+
+输出依次为训练次数、模型、可见记录概率、下批低价概率、配对净差、证据规则净差。令共享与重抽的记录概率为 Ls、Lr，配对净差为 Ds、Dr。记录出现前的重抽先验 π 须超过 −LsDs/(LrDr−LsDs) 才值得买；若使用已条件化的重抽概率，临界值为 −Ds/(Dr−Ds)。
+
+|转高次数|模型|共享差 A|重抽差 A|先验临界|后验临界|
+|---|---|---:|---:|---:|---:|
+|1|对称|−194.30|327.50|37.24%|37.24%|
+|1|两行|−23.45|506.70|3.81%|4.42%|
+|2|对称|−422.63|94.85|83.08%|81.67%|
+|2|两行|−290.47|217.26|57.34%|57.21%|
+
+以 1/2 为先验时，四种条件下证据规则恰好选中两种候选程序中期望较高的一种。此处比较完整程序，不代表每一步的单独价值。
