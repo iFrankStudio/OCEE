@@ -1241,7 +1241,7 @@ fn interval_gate(
     interval
 }
 
-fn archive_program(n: usize, low: usize, high: usize) -> Program {
+fn archive_program(n: usize, low: usize, high: usize, packed: bool) -> Program {
     let table: Vec<u8> = (0..=n)
         .map(|k| u8::from((low..=high).contains(&k)))
         .collect();
@@ -1254,14 +1254,26 @@ fn archive_program(n: usize, low: usize, high: usize) -> Program {
     let ins = |id, op| Instruction { id, op };
     let mut ops = vec![ins(10, literal(&table)), ins(11, Op::ConstU32(0))];
     let mut sum = 11;
-    for i in 0..n as u32 {
-        let k = 100 + 3 * i;
-        ops.extend([
-            ins(k, Op::ConstU32(i + 1)),
-            ins(k + 1, Op::ByteAt(2, k)),
-            ins(k + 2, Op::Add(sum, k + 1)),
-        ]);
-        sum = k + 2;
+
+    let len = if packed {
+        assert_eq!(n % 8, 0);
+        let pop: Vec<_> = (0..=255u8).map(|b| b.count_ones() as u8).collect();
+        ops.push(ins(16, literal(&pop)));
+        n / 8
+    } else {
+        n
+    };
+    for i in 0..len as u32 {
+        let k = 100 + 4 * i;
+        ops.extend([ins(k, Op::ConstU32(i + 1)), ins(k + 1, Op::ByteAt(2, k))]);
+        let count = if packed {
+            ops.push(ins(k + 2, Op::ByteAt(16, k + 1)));
+            k + 2
+        } else {
+            k + 1
+        };
+        ops.push(ins(k + 3, Op::Add(sum, count)));
+        sum = k + 3;
     }
     ops.extend([
         ins(12, Op::ByteAt(10, sum)),
@@ -1278,43 +1290,69 @@ fn archive_program(n: usize, low: usize, high: usize) -> Program {
 #[test]
 fn sequence_archive() {
     for (n, l, h) in [(32, 17, 17), (128, 64, 68)] {
-        let root = archive_program(n, l, h);
-        let vm = isolated(root.clone(), 8);
-        let mut cost = None;
-        for k in 0..=n {
-            let mut input: Vec<u8> = (0..n).map(|i| u8::from(i < k)).collect();
-            let expected = [k as u8, u8::from((l..=h).contains(&k))];
-            for _ in 0..2 {
-                let mut bytes = vec![0];
-                bytes.extend_from_slice(&input);
-                let (Value::Bytes(out), _) =
-                    ocee_organism_vm::run_isolated(&vm, bytes, 100000).unwrap()
-                else {
-                    panic!("archive")
-                };
-                assert_eq!(&out[4..], expected);
-                input.reverse();
+        for packed in [false, true] {
+            let root = archive_program(n, l, h, packed);
+            let vm = isolated(root.clone(), 8);
+
+            if packed {
+                for b in 0..=255u8 {
+                    let mut bytes = vec![0; 1 + n / 8];
+                    bytes[1] = b;
+                    let (Value::Bytes(out), _) =
+                        ocee_organism_vm::run_isolated(&vm, bytes, 100000).unwrap()
+                    else {
+                        panic!("packed")
+                    };
+                    assert_eq!(&out[4..], [b.count_ones() as u8, 0]);
+                }
             }
-            if [l - 1, l, h, h + 1].contains(&k) {
-                let orders = orders(4);
-                let fee = if k % 2 == 0 { 8 } else { 120 };
-                let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
-                let (batch, out) = execute_batch(
-                    Policy::Calibrate,
-                    64,
-                    fee,
-                    &orders,
-                    120,
-                    root.clone(),
-                    Some(&input),
-                );
-                assert_eq!(out, expected);
-                assert_eq!(raw.costs, batch.costs);
-                assert_eq!(raw.path, batch.path);
-                let debit = batch.total() as i64 - raw.total() as i64;
-                assert_eq!(*cost.get_or_insert(debit), debit);
+            let mut cost = None;
+            for k in 0..=n {
+                let mut input: Vec<u8> = (0..n).map(|i| u8::from(i < k)).collect();
+                if packed {
+                    input = input
+                        .chunks_exact(8)
+                        .map(|chunk| {
+                            chunk
+                                .iter()
+                                .enumerate()
+                                .fold(0u8, |byte, (i, x)| byte | (x << i))
+                        })
+                        .collect();
+                }
+                let expected = [k as u8, u8::from((l..=h).contains(&k))];
+                for _ in 0..2 {
+                    let mut bytes = vec![0];
+                    bytes.extend_from_slice(&input);
+                    let (Value::Bytes(out), _) =
+                        ocee_organism_vm::run_isolated(&vm, bytes, 100000).unwrap()
+                    else {
+                        panic!("archive")
+                    };
+                    assert_eq!(&out[4..], expected);
+                    input.reverse();
+                }
+                if [l - 1, l, h, h + 1].contains(&k) {
+                    let orders = orders(4);
+                    let fee = if k % 2 == 0 { 8 } else { 120 };
+                    let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+                    let (batch, out) = execute_batch(
+                        Policy::Calibrate,
+                        64,
+                        fee,
+                        &orders,
+                        120,
+                        root.clone(),
+                        Some(&input),
+                    );
+                    assert_eq!(out, expected);
+                    assert_eq!(raw.costs, batch.costs);
+                    assert_eq!(raw.path, batch.path);
+                    let debit = batch.total() as i64 - raw.total() as i64;
+                    assert_eq!(*cost.get_or_insert(debit), debit);
+                }
             }
+            println!("ARCHIVE n={n} packed={packed} cost={}", cost.unwrap());
         }
-        println!("ARCHIVE n={n} cost={}", cost.unwrap());
     }
 }
