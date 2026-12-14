@@ -152,6 +152,7 @@ pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
         }
     }
     frontier(signal, payoff, fixed[0]);
+    priced_clock(signal, payoff, fixed[0]);
     let mut last = [0.; 2];
     for tasks in 1usize..=256 {
         let t = tasks as f64;
@@ -553,5 +554,68 @@ fn history_arithmetic() {
             "TIMER19 x={x} regular={regular} paid={paid} extra={}",
             paid - regular
         );
+    }
+}
+
+// A timer still has to maintain the daily phase after it stops refusing tasks.
+fn priced_clock(signal: [f64; 2], payoff: [f64; 2], prior: f64) {
+    for hazard in [0., 0.001, 0.0025, 0.005, 0.006, 0.01, 1.] {
+        let mut first = 257;
+        let mut plain = (f64::NEG_INFINITY, 0, 0);
+        let mut timed = (f64::NEG_INFINITY, 0, 0, 0);
+        for (n, fee) in PRICES {
+            for (cut, [a, b]) in tails_for(n, signal).into_iter().enumerate() {
+                let fresh = -(a * payoff[0] + b * payoff[1]);
+                let stale = -(a + b) * prior;
+                let mut net = -fee;
+                let mut survival = 1.;
+                for t in 1..=256 {
+                    net += survival * fresh + (1. - survival) * stale;
+                    survival *= 1. - hazard;
+                    if net > 0. {
+                        first = first.min(t);
+                    }
+                    if t % 2 == 1 && t <= 253 {
+                        let gain = net - 255. * 6.;
+                        if gain > timed.0 {
+                            timed = (gain, n, cut, t);
+                        }
+                    }
+                }
+                if net > plain.0 {
+                    plain = (net, n, cut);
+                }
+            }
+        }
+        let chosen = plain.0.max(timed.0).max(0.);
+        let earliest = (first <= 256).then_some(first);
+        println!("PLAN19 hazard={hazard} first={earliest:?} plain={plain:.5?} timed={timed:.5?} chosen={chosen:.5}");
+        if hazard == 0.005 {
+            let (target, n, cut) = plain;
+            let [a, b] = tails_for(n, signal)[cut];
+            let initial = PRICES.iter().find(|p| p.0 == n).unwrap().1;
+            let mut interval = None;
+            let mut end = 0;
+            for t in 1..=512 {
+                let exposure = (1. - (1. - hazard).powi(t)) / hazard;
+                let gain = -exposure * (a * payoff[0] + b * payoff[1])
+                    - (t as f64 - exposure) * (a + b) * prior
+                    - initial;
+                if gain > 0. {
+                    if interval.is_some() {
+                        assert_eq!(end + 1, t);
+                    }
+                    interval.get_or_insert(t);
+                    end = t;
+                }
+                if t == 256 {
+                    assert!((gain - target).abs() < 1e-7);
+                }
+                if matches!(t, 64 | 128 | 256 | 384 | 512) {
+                    println!("LENGTH19 tasks={t} gain={gain:.5}");
+                }
+            }
+            println!("WINDOW19 first={interval:?} last={end}");
+        }
     }
 }
