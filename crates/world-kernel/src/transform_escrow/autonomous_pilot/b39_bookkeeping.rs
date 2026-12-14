@@ -1470,6 +1470,18 @@ fn group_history(
     last_fee: f64,
     g: usize,
 ) -> (f64, f64, f64) {
+    group_flow(n, cut, flip, step, last_fee, g, |_, _, _| {})
+}
+
+fn group_flow(
+    n: usize,
+    cut: usize,
+    flip: f64,
+    step: f64,
+    last_fee: f64,
+    g: usize,
+    mut finish: impl FnMut(usize, usize, [f64; 2]),
+) -> (f64, f64, f64) {
     let (pay, sw, last) = cohort_inputs();
     let idx = |d: usize, k: usize| d * (d + 1) / 2 + k;
     let skip = idx(n, 0);
@@ -1478,7 +1490,7 @@ fn group_history(
     let mut next = mass.clone();
     let mut gross = 0.;
     let mut cost = 0.;
-    for _ in 0..g {
+    for remaining in (0..g).rev() {
         next.fill([0.; 2]);
         for j in 0..2 {
             gross -= mass[skip][j] * pay[j];
@@ -1497,7 +1509,13 @@ fn group_history(
                         } else {
                             idx(d + 1, k + flag)
                         };
-                        next[dest][j] += w * sw[j] * if flag == 1 { last[j] } else { 1. - last[j] };
+                        let joint = w * sw[j] * if flag == 1 { last[j] } else { 1. - last[j] };
+                        next[dest][j] += joint;
+                        if d + 1 == n {
+                            let mut pair = [0.; 2];
+                            pair[j] = joint;
+                            finish(remaining, k + flag, change(pair, flip));
+                        }
                     }
                 }
             }
@@ -1537,5 +1555,52 @@ fn cohort_policy_drift() {
             assert!(net < -cost);
         }
         println!("DRIFT22 flip={flip} net={net:.5} cost={cost:.5} skip={skip:.6}");
+    }
+}
+
+#[test]
+fn cohort_policy_expiry() {
+    let (pay, _, _) = cohort_inputs();
+    for flip in [0., 0.00025, 0.0005, 0.001, 0.0025, 0.01, 0.5] {
+        let mut ends = vec![[[0.; 2]; 19]; 512];
+        let (reference, cost, _) = group_flow(18, 16, flip, 16., 22., 512, |r, k, p| {
+            for j in 0..2 {
+                ends[r][k][j] += p[j];
+            }
+        });
+        let mut loss = vec![[0.; 2]; 513];
+        for d in 1..=512 {
+            let later = change(loss[d - 1], flip);
+            loss[d] = [0, 1].map(|j| pay[j] + later[j]);
+        }
+        let mut fixed = (f64::NEG_INFINITY, 0);
+        let mut free = (f64::NEG_INFINITY, 0, 0);
+        let mut timed = free;
+        for cut in 10..=18 {
+            let mut gains = vec![(-cost, 0.); 257];
+            for (r, row) in ends.iter().enumerate() {
+                let w = [0, 1].map(|j| row[..cut].iter().map(|x| x[j]).sum::<f64>());
+                for (d, (value, wait)) in gains.iter_mut().enumerate().skip(1) {
+                    let length = if d == 256 { r } else { d.min(r) };
+                    *value -= w[0] * loss[length][0] + w[1] * loss[length][1];
+                    *wait += (w[0] + w[1]) * length as f64;
+                }
+            }
+            if cut == 16 {
+                assert!((reference - gains[256].0).abs() < 1e-6);
+            }
+            if gains[256].0 > fixed.0 {
+                fixed = (gains[256].0, cut);
+            }
+            for (d, (net, wait)) in gains.into_iter().enumerate().take(256).skip(1) {
+                if net > free.0 {
+                    free = (net, cut, d);
+                }
+                if net - 16. * wait > timed.0 {
+                    timed = (net - 16. * wait, cut, d);
+                }
+            }
+        }
+        println!("EXP22 flip={flip} original={reference:.3} fixed={fixed:.3?} free={free:.3?} timed={timed:.3?}");
     }
 }
