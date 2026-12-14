@@ -69,6 +69,9 @@ struct Run {
 }
 
 fn run(budget: u64, reserve: Option<u32>) -> Run {
+    experiment(budget, reserve, None)
+}
+fn experiment(budget: u64, reserve: Option<u32>, fill: Option<u8>) -> Run {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
@@ -115,7 +118,11 @@ fn run(budget: u64, reserve: Option<u32>) -> Run {
                 assert_eq!(key, META);
                 reads += 1;
                 if reads == 1 {
-                    data[0] = 99;
+                    if let Some(v) = fill {
+                        data.fill(v);
+                    } else {
+                        data[0] = 99;
+                    }
                     t.write(PAIR, packet(old, &data));
                 }
             }
@@ -171,7 +178,7 @@ fn run(budget: u64, reserve: Option<u32>) -> Run {
         packet(if published { Rule::First } else { old }, &data)
     );
     assert_eq!(t.w.snapshot_json(), t.replay.snapshot_json());
-    println!("B39_BUDGET budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
+    println!("B39_BUDGET fill={fill:?} budget={budget} reserve={reserve:?} balance={balance:?} paid={} outcome={outcome:?} published={published} reads={reads} calls={calls}",t.fees);
     Run {
         outcome,
         paid: t.fees,
@@ -193,4 +200,29 @@ fn budget_after_conflict() {
         "B39_COST remainder={}",
         high.paid + high.balance.unwrap() - 5000
     );
+}
+
+#[test]
+fn budget_transfer() {
+    let cutoff = Some(2054);
+    let below = run(3603, cutoff);
+    assert_eq!(below.balance, Some(2053));
+    assert_eq!(below.outcome, Outcome::Exit);
+    let exact = run(3604, cutoff);
+    assert_eq!(exact.balance, Some(2054));
+    assert_eq!(exact.outcome, Outcome::Complete);
+    for v in [0, 255] {
+        let high = experiment(5000, cutoff, Some(v));
+        assert_eq!(high.outcome, Outcome::Complete);
+        let edge = experiment(3604, cutoff, Some(v));
+        assert_eq!(edge.balance, exact.balance);
+        assert_eq!(
+            edge.outcome,
+            if high.paid > 3604 {
+                Outcome::Exhausted
+            } else {
+                Outcome::Complete
+            }
+        );
+    }
 }
