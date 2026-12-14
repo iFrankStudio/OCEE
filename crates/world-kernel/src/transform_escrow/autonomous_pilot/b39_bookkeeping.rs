@@ -2630,3 +2630,107 @@ fn early_value(history: &[Valid], n: usize, cut: usize) -> (f64, f64) {
     }
     (gross, active)
 }
+
+// Backward value of observing from a live state, relative to remaining off.
+// KEEP ends observation; SWITCH_RULE resumes the entire 21q policy.
+fn recovery_value(env: &Pause, table: &[u8], carry: f64, fee: f64) -> f64 {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    let mut next = vec![[0.; 2]; table.len() / 2];
+    let mut now = next.clone();
+    let mut value = 0.;
+    for r in 1..env.stop.len() {
+        for i in 0..next.len() {
+            let continuing = change(next[i], env.flip);
+            let [hit, miss] = [table[2 * i], table[2 * i + 1]].map(|id| {
+                let later = match id {
+                    KEEP => [0.; 2],
+                    SWITCH_RULE => env.future[r - 1],
+                    _ => next[id as usize / 2],
+                };
+                change(later, env.flip)
+            });
+            for j in 0..2 {
+                now[i][j] =
+                    (1. - first) * continuing[j] + both[j] * hit[j] + (first - both[j]) * miss[j]
+                        - carry
+                        - first * fee;
+            }
+        }
+        value += now[0][0] * env.stop[r][0] + now[0][1] * env.stop[r][1];
+        std::mem::swap(&mut now, &mut next);
+    }
+    value
+}
+
+#[test]
+fn cohort_policy_recover() {
+    let mut table = vec![];
+    for hit in 0..4 {
+        for miss in 0..8 {
+            let id = 2 * (8 * hit + miss);
+            table.push(if hit == 3 { SWITCH_RULE } else { id + 16 });
+            table.push(if miss == 7 { KEEP } else { id + 2 });
+        }
+    }
+    let root = decision_vm(&table);
+    let vm = isolated(root.clone(), 120);
+    for id in (0..64).step_by(2) {
+        for x in [0, 1, 2, 4, 6, 8, 10] {
+            let out = isolated_bytes(&vm, &[x, id]);
+            assert_eq!(out[0], u8::from(x == 10));
+            let h = id / 16 + u8::from(x != 10);
+            let m = id % 16 / 2 + u8::from(x == 10);
+            match out[1] {
+                KEEP => assert_eq!(m, 8),
+                SWITCH_RULE => assert_eq!(h, 4),
+                y => assert_eq!((y / 16, y % 16 / 2), (h, m)),
+            }
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let mut fee = None;
+    let mut id = 0;
+    for d in 0..12 {
+        let x = if d == 0 { 10 } else { 1 };
+        let (saved, cost) = native(&raw, carry_program(), 120, &[x, id]);
+        assert_eq!(cost - base, 13);
+        assert_eq!(saved, [u8::from(d == 0), id]);
+        if saved[0] == 1 {
+            continue;
+        }
+        if d == 11 {
+            for (last, action) in [(1, SWITCH_RULE), (10, KEEP)] {
+                let (result, paid) = native(&raw, root.clone(), 120, &[last, saved[1]]);
+                assert_eq!(result[1], action);
+                assert_eq!(Some(paid - base), fee);
+            }
+        } else {
+            let last = if d <= 3 { 1 } else { 10 };
+            let (out, paid) = native(&raw, root.clone(), 120, &[last, saved[1]]);
+            assert_eq!(*fee.get_or_insert(paid - base), paid - base);
+            id = out[1];
+            assert!(id < KEEP);
+        }
+    }
+    assert_eq!(id, 62);
+    let price = fee.unwrap() as f64;
+    let stable = Pause::new(0.);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let gain = |carry, p| {
+            [&stable, &moving]
+                .iter()
+                .map(|e| recovery_value(e, &table, carry, p) / 2.)
+                .sum::<f64>()
+        };
+        if flip == 0.0005 {
+            assert!((gain(13., 39.) - 2.426592).abs() < 1e-5);
+        }
+        let net = gain(13., price);
+        let groups = net - gain(14., price);
+        let combined = (stable.net + moving.net) / 2. + net;
+        println!("RECOVER23 flip={flip} price={price} gain={net:.6} groups={groups:.6} extra={:.5} combined={combined:.6}",net/groups);
+    }
+}
