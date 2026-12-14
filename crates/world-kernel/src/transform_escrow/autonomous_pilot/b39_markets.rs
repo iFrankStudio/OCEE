@@ -841,25 +841,32 @@ fn market_mixed() {
     let strategies = [Strategy::Compact, Strategy::Recent, Strategy::Decay];
     let original = run_panel(&strategies, &panel);
     run_panel(&[Strategy::Search, Strategy::Adaptive], &panel);
-    let mut shifted = panel;
-    for ((name, _, prices), label) in shifted
-        .iter_mut()
-        .zip(["rare6", "often6", "rise6", "fall6"])
-    {
-        *name = label;
-        prices.rotate_left(6);
-    }
-    let rotated = run_panel(&strategies, &shifted);
-    for ((before, a), (after, b)) in original.iter().zip(&rotated).take(2 * panel.len()) {
-        assert_eq!(before, after);
-        let fees_paid = |p: &[u64; 12]| {
-            before
-                .bytes()
-                .zip(p)
-                .filter(|(action, _)| *action != b'S')
-                .map(|(_, fee)| *fee)
-                .sum::<u64>()
-        };
-        assert_eq!(a - fees_paid(&fees), b - fees_paid(&shifted[0].2));
+    for (offset, labels) in [
+        (6, ["rare6", "often6", "rise6", "fall6"]),
+        (3, ["rare3", "often3", "rise3", "fall3"]),
+    ] {
+        let mut shifted = panel;
+        for ((name, _, prices), label) in shifted.iter_mut().zip(labels) {
+            *name = label;
+            prices.rotate_left(offset);
+        }
+        let rotated = run_panel(&strategies, &shifted);
+        if offset == 3 {
+            for (path, _) in &rotated[2 * panel.len()..] {
+                assert_eq!(path.as_bytes()[2], b'S');
+            }
+        }
+        for ((before, a), (after, b)) in original.iter().zip(&rotated).take(2 * panel.len()) {
+            assert_eq!(before, after);
+            let fees_paid = |p: &[u64; 12]| {
+                before
+                    .bytes()
+                    .zip(p)
+                    .filter(|(action, _)| *action != b'S')
+                    .map(|(_, fee)| *fee)
+                    .sum::<u64>()
+            };
+            assert_eq!(a - fees_paid(&fees), b - fees_paid(&shifted[0].2));
+        }
     }
 }
