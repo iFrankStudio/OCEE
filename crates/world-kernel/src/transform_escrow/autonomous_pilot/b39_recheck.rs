@@ -950,7 +950,7 @@ fn terminal_learning(rewards: [[f64; 2]; 2]) {
         println!("EXIT20 retry={retry} net={:.5?} exit={:.6?}", c.net, c.exit);
         c
     });
-    for cost in [0., 1., 5.] {
+    for cost in [0., 1., 5., 36., 80.] {
         transfer(menus, cost);
     }
 }
@@ -1031,6 +1031,79 @@ fn transfer(menus: [Contract; 2], cost: f64) {
             "TRANSFER20 cost={cost} t={t} extra={:.6} gap={:.6} updates={updates:.4}",
             paid - base,
             upper - paid
+        );
+    }
+}
+
+const EXIT_PROBS: [[f64; 2]; 2] = [[0.729791, 0.852681], [0.885619, 0.942667]];
+
+fn revise(code: u8, exit: bool) -> u8 {
+    let [slow, fast] = EXIT_PROBS[usize::from(code >= 48)].map(|p| if exit { p } else { 1. - p });
+    let index = code as f64 / 2. + 8. * (fast / slow).ln();
+    2 * index.round().clamp(0., 32.) as u8
+}
+
+fn end_program(learn: bool) -> Program {
+    let mut root = arithmetic(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let mut body = vec![
+        ins(10, Op::ConstU32(1)),
+        ins(11, Op::ByteAt(2, 10)),
+        ins(12, Op::ConstU32(10)),
+        ins(13, Op::Div(11, 12)),
+        ins(14, Op::PackByte(13)),
+    ];
+    if learn {
+        let table: Vec<_> = (0..=32)
+            .flat_map(|i| [revise(2 * i, false), revise(2 * i, true)])
+            .collect();
+        body.extend([
+            ins(20, Op::ConstU32(2)),
+            ins(21, Op::ByteAt(2, 20)),
+            ins(22, Op::Add(21, 13)),
+            ins(23, literal(&table)),
+            ins(24, Op::ByteAt(23, 22)),
+            ins(25, Op::PackByte(24)),
+            ins(26, Op::Concat(14, 25)),
+            ins(19, Op::Concat(3, 26)),
+        ]);
+    } else {
+        body.push(ins(19, Op::Concat(3, 14)));
+    }
+    plan.instructions = body;
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_recheck_transfer() {
+    let root = end_program(true);
+    let vm = isolated(root.clone(), 120);
+    for code in (0..=64).step_by(2) {
+        for state in [0, 1, 2, 4, 6, 8, 10] {
+            assert_eq!(
+                isolated_bytes(&vm, &[state, code]),
+                [u8::from(state == 10), revise(code, state == 10)]
+            );
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut code = 32;
+    for t in 1..=9 {
+        let state = if t <= 8 { 10 } else { 1 };
+        let (flag, base) = native(&raw, end_program(false), 120, &[state]);
+        let (out, paid) = native(&raw, root.clone(), 120, &[state, code]);
+        assert_eq!(out, [flag[0], revise(code, state == 10)]);
+        code = out[1];
+        assert_eq!(code >= 48, t == 8);
+        println!(
+            "END20 t={t} code={code} base={base} paid={paid} extra={}",
+            paid - base
         );
     }
 }
