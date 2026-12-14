@@ -1684,12 +1684,13 @@ fn sampling_plan(
     (values[0], pairs.into_iter().flatten().collect())
 }
 
-fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64) {
+fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64) {
     let (pay, sw, last) = cohort_inputs();
     let n = table.len() / 2;
     let mut mass = vec![[0.; 2]; n + 2];
     mass[n - 1] = [0.5; 2];
     let mut next = mass.clone();
+    let mut idle = 0.;
     let mut records = 0.;
     let mut gross = 0.;
     for _ in 0..g {
@@ -1702,6 +1703,9 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64) {
                 let w = mass[i][j];
                 next[i][j] += w * (1. - sw[j]);
                 records += w * sw[j];
+                if i + 1 < n {
+                    idle += w * (1. - sw[j]);
+                }
                 for flag in 0..2 {
                     let dest = match table[2 * i + flag] {
                         KEEP => n,
@@ -1718,7 +1722,7 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64) {
         std::mem::swap(&mut mass, &mut next);
     }
     assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-8);
-    (gross - fee * records, records)
+    (gross - fee * records, records, idle)
 }
 
 #[test]
@@ -1739,7 +1743,7 @@ fn cohort_policy_adaptive() {
         let (net, cap, fee, table) = best;
         assert!(net <= ideal + 1e-7);
         if net > 0. {
-            let (actual, records) = replay_groups(&table, g, fee as f64, 0.);
+            let (actual, records, _) = replay_groups(&table, g, fee as f64, 0.);
             assert!((actual - net).abs() < 1e-6);
             println!("AUTO22 g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} table={table:?}");
         } else {
@@ -1815,14 +1819,7 @@ fn cohort_policy_native() {
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
     let (_, base) = native(&raw, end_program(false), 120, &[10]);
     for a in [1u8, 2] {
-        // Row i in 0..5 needs i+1 consecutive exits to keep the policy.
-        // Rows 5 and above implement the initial screen.
-        let mut table = vec![];
-        for i in 0..5 + a {
-            let miss = if i < 5 { SWITCH_RULE } else { 8 };
-            let exit = if i == 0 || i == 5 { KEEP } else { 2 * (i - 1) };
-            table.extend([miss, exit]);
-        }
+        let table = screen_table(a);
         let root = decision_vm(&table);
         let vm = isolated(root.clone(), 120);
         for d in 0..5 + a {
@@ -1856,11 +1853,81 @@ fn cohort_policy_native() {
             assert_eq!((debit - base) as f64, fee);
         }
         for g in [256, 325, 512] {
-            let (net, records) = replay_groups(&table, g, fee, 0.);
+            let (net, records, _) = replay_groups(&table, g, fee, 0.);
             let drift = replay_groups(&table, g, fee, 0.0005).0;
             let reset = replay_groups(&table, g, fee, 0.5).0;
             assert!(records <= (5 + a) as f64 && reset < 0.);
             println!("NATIVE22 a={a} g={g} fee={fee} records={records:.6} net={net:.6} drift={drift:.6} reset={reset:.6} break_even={:.5}",fee+net/records);
         }
+    }
+}
+fn screen_table(a: u8) -> Vec<u8> {
+    // Row i in 0..5 needs i+1 consecutive exits to keep the policy.
+    // Rows 5 and above implement the initial screen.
+    let mut table = vec![];
+    for i in 0..5 + a {
+        let miss = if i < 5 { SWITCH_RULE } else { 8 };
+        let exit = if i == 0 || i == 5 { KEEP } else { 2 * (i - 1) };
+        table.extend([miss, exit]);
+    }
+    table
+}
+
+#[test]
+fn cohort_policy_carry() {
+    let mut root = running(None);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    plan.instructions.retain(|x| x.id != 22);
+    plan.instructions
+        .iter_mut()
+        .find(|x| x.id == 25)
+        .unwrap()
+        .op = Op::PackByte(21);
+    root.validate().unwrap();
+    let vm = isolated(root.clone(), 120);
+    for id in 0..=255 {
+        for x in [0, 1, 2, 4, 6, 8, 10] {
+            assert_eq!(isolated_bytes(&vm, &[x, id]), [u8::from(x == 10), id]);
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let mut cost = None;
+    for (x, id) in [(10, 0), (1, 8), (10, 12), (0, 255)] {
+        let (out, debit) = native(&raw, root.clone(), 120, &[x, id]);
+        assert_eq!(out, [u8::from(x == 10), id]);
+        assert_eq!(*cost.get_or_insert(debit - base), debit - base);
+    }
+    let fee = cost.unwrap() as f64;
+    let (_, sw, _) = cohort_inputs();
+    for a in [1, 2] {
+        for g in [256, 325, 512] {
+            let (net, records, idle) = replay_groups(&screen_table(a), g, 25., 0.);
+            assert!(idle > 0. && idle + records <= g as f64);
+            println!(
+                "CARRY22 a={a} g={g} fee={fee} idle={idle:.5} free={net:.5} paid={:.5} limit={:.5}",
+                net - fee * idle,
+                net / idle
+            );
+        }
+    }
+    for (g, n, cut) in [(512, 18, 16), (1024, 44, 40), (2048, 85, 78)] {
+        let (net, _, _) = group_history(n, cut, 0., 16., 22., g);
+        let idle = sw
+            .into_iter()
+            .map(|p| {
+                let row = opportunities(p, g)[g];
+                (row[1].0 - row[n].0) * (1. - p) / 2.
+            })
+            .sum::<f64>();
+        println!(
+            "CARRY22 fixed={n} g={g} idle={idle:.4} free={net:.4} paid={:.4} limit={:.4}",
+            net - fee * idle,
+            net / idle
+        );
     }
 }
