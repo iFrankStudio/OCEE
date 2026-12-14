@@ -672,6 +672,7 @@ impl Route {
 fn price_native(options: &[OptionPay], blind: f64) {
     direction(options, blind);
     split_route(options, blind);
+    robustness(options, blind);
     let original = Route {
         start: 1,
         pause: Pause::Fixed(3),
@@ -761,11 +762,11 @@ fn event_table(entry_error: u8, recheck_error: u8) -> [u8; 10] {
 }
 
 // Use the exact bytecodes seen by the host. State 10 is absorbing.
-fn event_mass(table: &[u8; 10], start: usize, h: f64) -> [[f64; 2]; 11] {
+fn event_mass(table: &[u8; 10], start: usize, h: f64, rounds: usize) -> [[f64; 2]; 11] {
     let mut mass = [[0.; 2]; 11];
     mass[start] = [0.5, 0.5];
     let mut total = [[0.; 2]; 11];
-    for _ in 0..64 {
+    for _ in 0..rounds {
         let mut next = [[0.; 2]; 11];
         for i in [0, 1, 2, 4, 6, 8, 10] {
             for (j, p) in RATES.into_iter().enumerate() {
@@ -786,7 +787,7 @@ fn event_mass(table: &[u8; 10], start: usize, h: f64) -> [[f64; 2]; 11] {
         }
         mass = next.map(|m| change(m, h));
     }
-    assert!((total.iter().flatten().sum::<f64>() - 64.).abs() < 1e-7);
+    assert!((total.iter().flatten().sum::<f64>() - rounds as f64).abs() < 1e-7);
     total
 }
 
@@ -797,7 +798,7 @@ fn split_route(options: &[OptionPay], blind: f64) {
         for entry in [10, 2, 4, 6] {
             for retry in [10, 2, 4, 6] {
                 let table = event_table(entry, retry);
-                let counts = HAZARDS.map(|h| event_mass(&table, start, h));
+                let counts = HAZARDS.map(|h| event_mass(&table, start, h, 64));
                 for fast in [0., 0.25, 0.5, 0.75, 1.] {
                     let mut nets = [0.; 2];
                     let mut plan = vec![];
@@ -851,5 +852,66 @@ fn history_recheck_relearn() {
         assert_eq!(paid, 72);
         assert_eq!(result, [f ^ actual, expected]);
         state = result[1];
+    }
+}
+
+fn robustness(options: &[OptionPay], blind: f64) {
+    // The long-forecast branch always skips. No refitting at a new hazard.
+    let rewards = [10, 11].map(|cut| {
+        let [short, long] = options.iter().find(|o| o.0 == 128 && o.1 == cut).unwrap().2;
+        RATES.map(|p| (p * short + (1. - p) * long) / 2. - IMPORT - blind)
+    });
+    for retry in [2, 10] {
+        let table = event_table(10, retry);
+        for rounds in [16, 32, 64, 128, 256] {
+            let mut floor = f64::INFINITY;
+            let mut last = None;
+            let mut loss = None;
+            for bp in 0..=500 {
+                let counts = event_mass(&table, 2, bp as f64 / 10000., rounds);
+                let (mut net, mut buys, mut checks) = (0., 0., 0.);
+                for i in [0, 1, 2, 4, 6, 8] {
+                    let reward = rewards[usize::from(i == 2 || i == 4)];
+                    for (j, w) in counts[i].into_iter().enumerate() {
+                        buys += w;
+                        net += w * reward[j];
+                        if i != 1 {
+                            checks += w;
+                        }
+                    }
+                }
+                net -= 25. * checks;
+                if net > 0. {
+                    last = Some(bp);
+                } else {
+                    loss.get_or_insert(bp);
+                }
+                if (50..=200).contains(&bp) {
+                    floor = floor.min(net);
+                }
+                if matches!(bp, 50 | 200) {
+                    println!("BUDGET20 retry={retry} rounds={rounds} bp={bp} net={net:.5} buys={buys:.4} checks={checks:.4} slack={:.4} independent={:.4}",net/checks,net-47.*checks);
+                }
+            }
+            println!("RANGE20 retry={retry} rounds={rounds} floor={floor:.5} last={last:?} loss={loss:?}");
+        }
+    }
+}
+
+#[test]
+fn history_recheck_selected() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let root = settlement(&event_table(10, 2));
+    for (state, expected) in [(8, 10), (0, 2)] {
+        let (out, cost) = native(&raw, root.clone(), 120, &[0, 1, state]);
+        assert_eq!((out, cost), (vec![1, expected], 72));
+    }
+    // Same archive, different decisions from the two selected cutoffs.
+    let tape: Vec<u8> = (0..128)
+        .flat_map(|i| [0, if i < 11 { 8 } else { 7 }])
+        .collect();
+    for cut in [10, 11] {
+        let (out, cost) = native(&raw, decision(128, cut, 4), 120, &tape);
+        assert_eq!((out, cost), (vec![u8::from(cut == 11)], 1310));
     }
 }
