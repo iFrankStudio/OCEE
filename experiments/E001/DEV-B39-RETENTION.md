@@ -61,3 +61,7 @@ $summary=foreach($line in Get-Content $log){
 if($summary.Count -ne 39 -or ($summary | Measure-Object n -Sum).Sum -ne 936){throw 'Missing batches'}
 $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-15-all.csv -NoTypeInformation -Encoding utf8
 ```
+
+## 15j 更强固定对照
+
+在同一 ε 均值 5%、16 对总预算、4 对复查上限下，把规划时的每对报价从 204 到 280 A 逐整数调整，改变取样树的复杂度。以实际压缩节点数重新测费，各尺寸至少一批原生，复用首三批已知单价并实测校验。比较每个固定树 64 轮净值与 15i 的等权增量。报价改变只用来生成候选，所有收益按实价和相同潜在类型混合前向计算。若有更强固定策略，需要从该基准重算。

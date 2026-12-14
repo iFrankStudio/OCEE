@@ -605,3 +605,52 @@ fn retention_shift() {
         }
     }
 }
+
+#[test]
+fn retention_benchmark() {
+    let mut fees = std::collections::BTreeMap::new();
+    let mut best = f64::NEG_INFINITY;
+    let mut seen = std::collections::BTreeSet::new();
+    let ordinary = paid_sampler(None);
+    let v = alternatives();
+    let reference = (v[0][0] + v[0][1]) / 2.;
+    for quote in 204..=280 {
+        let (initial, nodes) = allocate(quote as f64);
+        let mut schedule = Schedule {
+            table: vec![0, 1],
+            phases: vec![],
+        };
+        let start = schedule.encode(&nodes, initial.id);
+        let phases: Vec<_> = schedule
+            .phases
+            .iter()
+            .map(|p| *p == Phase::Before)
+            .collect();
+        if !seen.insert((start, schedule.table.clone(), phases)) {
+            continue;
+        }
+        let fee = *fees
+            .entry(schedule.phases.len())
+            .or_insert_with(|| 3. * ordinary + paid_sampler(Some(&schedule.table)));
+        let mut report = Report::default();
+        forward(
+            &nodes,
+            initial.id,
+            Path {
+                prob: [1.; 4],
+                before: 0,
+                after: 0,
+            },
+            &mut report,
+        );
+        let scores = reprice(&report, fee);
+        let diff = 64. * ((scores[0] + scores[1]) / 2. - reference);
+        best = best.max(diff);
+        println!(
+            "BENCH quote={quote} nodes={} real={fee} diff={diff} scores={scores:?}",
+            schedule.phases.len()
+        );
+    }
+    assert!(best >= -1e-7);
+    println!("BENCH_FULL trees={} fees={fees:?} best={best}", seen.len());
+}
