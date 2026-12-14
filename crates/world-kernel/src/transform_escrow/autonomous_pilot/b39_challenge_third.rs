@@ -1947,18 +1947,30 @@
         };
         let mut boundary=original.clone();boundary[6]^=1;boundary[7]^=1; // XOR preserved, last differs
         let mut first=original.clone();first.swap(0,1); // XOR and last preserved
-        let cases=if specialized{vec![("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]}
+        // Policies 4 and 5 compare runtime byte and masked repair on identical updates.
+        let cases=if policies.contains(&5){
+            vec![("stable",None),("suffix",Some(suffix)),("full",Some(changed)),
+                 ("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]
+        }else if specialized{vec![("interior",Some(interior)),("boundary_xor_preserved",Some(boundary)),("first_swap",Some(first))]}
             else{vec![("stable",None),("version_only",Some(original.clone())),("suffix",Some(suffix)),("full",Some(changed)),("interior",Some(interior))]};
         for (kind,update) in cases{
             let final_raw=update.as_ref().unwrap_or(&original);
             for &policy in &policies{
                 let reuse=policy!=0;
-                let root=if policy==3{b39_specialized_prefix_repair_root(&th,&descriptor)}else if policy==2{b39_semantic_prefix_repair_root(&th,&descriptor)}else{b39_prefix_repair_root(&th,&descriptor,reuse)};
+                let runtime=policy>=4;let mut rule_reads=0;
+                let root=match policy{
+                    0|1=>b39_prefix_repair_root(&th,&descriptor,reuse),
+                    2=>b39_semantic_prefix_repair_root(&th,&descriptor),
+                    3=>b39_specialized_prefix_repair_root(&th,&descriptor),
+                    4|5=>b39_runtime_repair_root(&th,policy==5),
+                    _=>unreachable!(),
+                };
                 let rh=root.content_hash().unwrap();
                 let mut w=World::new(Config{seed:129,epoch_length:256,a_gas_per_epoch:30000,..Config::default()});
                 let mut replay=World::from_snapshot(&w.snapshot_json()).unwrap();let mut fees=0u64;
-                for (key,bytes) in [(format!("/self/versions/{th}"),tool.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
-                    (B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()),("/self/active".into(),rh.as_bytes().to_vec())]{
+                let rule=runtime.then(||(B39_EXPANDED_RULE.into(),descriptor.clone()));
+                for (key,bytes) in rule.into_iter().chain([(format!("/self/versions/{th}"),tool.canonical_bytes()),(format!("/self/versions/{rh}"),root.canonical_bytes()),
+                    (B39_RUNTIME_PRODUCTION_INPUT.into(),original.clone()),("/self/active".into(),rh.as_bytes().to_vec())]){
                     let a=Action::Write{actor:ORGANISM_ID,key,bytes,expected_version:None};
                     let t=w.tick(Some(a.clone()));assert_eq!(t,replay.tick(Some(a)));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);fees+=t.gas_charged+t.vm_gas_charged;
                 }
@@ -1967,7 +1979,11 @@
                     let t=w.tick_autonomous(ORGANISM_ID);assert_eq!(t,replay.tick_autonomous(ORGANISM_ID));assert_eq!(t.code,Code::Ok);assert_eq!(t.a_credited,0);
                     fees+=t.gas_charged+t.vm_gas_charged;
                     match w.audit.last().unwrap().action.clone(){
+                        Some(Action::Read{key,..}) if runtime && key==B39_EXPANDED_RULE=>{
+                            assert_eq!((rule_reads,reads),(0,0));assert_eq!(t.payload,descriptor);rule_reads+=1;
+                        }
                         Some(Action::Read{key,..})=>{
+                            assert_eq!(rule_reads,usize::from(runtime));
                             assert_eq!(key,B39_RUNTIME_PRODUCTION_INPUT);assert!(reads<2);
                             assert_eq!(&t.payload,if reads==0{&original}else{final_raw});reads+=1;
                         },
@@ -1996,7 +2012,7 @@
                     let a=features(&original[..8*n]);let b=features(&final_raw[..8*n]);
                     (0..4).all(|f|!used[f]||a[f]==b[f])
                 });
-                let saved=reuse&&(original[..96]==final_raw[..96]||(policy==2&&equivalent)||(policy==3&&relevant_equivalent));
+                let saved=reuse&&(original[..96]==final_raw[..96]||(policy==2&&equivalent)||(matches!(policy,3|5)&&relevant_equivalent));
                 assert_eq!(offsets,if saved{vec![0,96]}else{vec![0,0,96]});
                 let expected=(1..=24).flat_map(|k|u16::try_from(predict(&final_raw[..8*k])).unwrap().to_le_bytes()).collect::<Vec<_>>();
                 assert_eq!(w.state.organisms[&ORGANISM_ID].last_return,Some(Value::Bytes(expected)));

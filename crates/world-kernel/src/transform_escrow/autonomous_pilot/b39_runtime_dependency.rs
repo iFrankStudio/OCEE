@@ -100,8 +100,7 @@
 
     // B39f.7p: compose the runtime descriptor reader and the semantic
     // probe. The dependency mask is carried through real VM edges.
-    fn b39_runtime_masked_dependency_probe()->Program{
-        let mut p=b39_runtime_descriptor_dependency_root();
+    fn b39_masked_data_graph()->Program{
         let mut data=b39_runtime_semantic_dependency_probe();
         let blocks=&mut data.functions[0].blocks;
         let i=|id,op|Instruction{id,op};let b=|id|Param{id,ty:Type::Bytes};let u=|id|Param{id,ty:Type::U32};
@@ -127,21 +126,21 @@
             Block{id:"mask_advance".into(),params:ctx(),instructions:vec![i(10,Op::ConstU32(8)),i(16,Op::Add(71,10))],
                 terminator:Terminator::Jump{target:"feature_loop".into(),args:vec![90,2,16]}}
         ]);
+        data
+    }
+
+    fn b39_runtime_masked_dependency_probe()->Program{
+        let mut p=b39_runtime_descriptor_dependency_root();
+        let mut data=b39_masked_data_graph();
+        let blocks=&mut data.functions[0].blocks;
+        let u=|id|Param{id,ty:Type::U32};
         // Preserve the feedback-as-last-parameter ABI by prepending the
         // new parameter and edge argument, including across both reads.
         for q in blocks.iter_mut(){
             if q.id=="entry"{q.params.clear();}
             q.id=format!("data_{}",q.id);
             q.params.insert(0,u(99));
-            let edge=|name:&mut String,values:&mut Vec<u32>|{*name=format!("data_{}",name);values.insert(0,99);};
-            match &mut q.terminator{
-                Terminator::Jump{target,args}=>edge(target,args),
-                Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{edge(if_true,true_args);edge(if_false,false_args);},
-                Terminator::RepeatBounded{body,body_args,done,done_args,..}|
-                Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{edge(body,body_args);edge(done,done_args);},
-                Terminator::Yield{next,next_args,..}=>edge(next,next_args),
-                Terminator::Return{..}=>{}
-            }
+            b39_visit_edges(q,|name,values|{*name=format!("data_{name}");values.insert(0,99);});
         }
         let root=&mut p.functions[0].blocks;
         let q=root.iter_mut().find(|q|q.id=="mask").unwrap();
@@ -209,3 +208,96 @@
         }
     }
 
+
+    // B39f.7q: freeze a validated descriptor at the first rule read.
+    // Both controls use that snapshot for every paid Exec.
+    fn b39_runtime_repair_root(tool:&str,masked:bool)->Program{
+        let mut p=b39_runtime_descriptor_dependency_root();
+        p.functions[0].returns=Type::Bytes;
+        let root=&mut p.functions[0].blocks;
+        for q in root.iter_mut(){
+            match q.id.as_str(){
+                "validate_fields"=>{
+                    let Terminator::Branch{true_args,..}=&mut q.terminator else{unreachable!()};
+                    if !masked{true_args.clear();}
+                    true_args.push(2);
+                }
+                "mask"=>{
+                    // The byte control validates the same rule but never computes a mask.
+                    if !masked{q.params.clear();q.instructions.clear();}
+                    q.params.push(Param{id:2,ty:Type::Bytes});
+                    let Terminator::Return{value:mask}=q.terminator else{unreachable!()};
+                    q.instructions.extend([
+                        Instruction{id:300,op:Op::ConstU32(1)},
+                        Instruction{id:301,op:Op::ConstU32(10)},
+                        Instruction{id:302,op:Op::Slice(2,300,301)},
+                    ]);
+                    q.terminator=Terminator::Jump{target:"prod_entry".into(),args:if masked{vec![mask,302]}else{vec![302]}};
+                }
+                "invalid"=>q.instructions[0].op=literal(b""),
+                _=>{}
+            }
+        }
+        let mut prod=b39_prefix_repair_root(tool,&[],true);
+        let blocks=&mut prod.functions[0].blocks;
+        if masked{
+            let mut graph=b39_masked_data_graph();
+            let decide=blocks.iter_mut().find(|q|q.id=="decide").unwrap();
+            let Terminator::Branch{if_false,false_args,..}=&mut decide.terminator else{unreachable!()};
+            *if_false="mask_first_gate".into();
+            *false_args=vec![81,90,2];
+            // Carry the first batch until the proof succeeds or a mismatch forces repair.
+            for mut q in graph.functions.remove(0).blocks{
+                if !(q.id.starts_with("feature_")||q.id.starts_with("mask_")){continue;}
+                q.params.insert(0,Param{id:81,ty:Type::Bytes});
+                b39_visit_edges(&mut q,|target,args|match target.as_str(){
+                    "changed"=>{*target="repair_exec".into();*args=vec![2];}
+                    "equivalent"=>{*target="second_exec".into();*args=vec![2,81];}
+                    _=>args.insert(0,81)
+                });
+                blocks.push(q);
+            }
+        }
+        for q in blocks.iter_mut(){
+            if q.id=="entry"{q.params.clear();}
+            if q.id.ends_with("_exec"){
+                // Replace the fixed rule literal with the descriptor carried on VM edges.
+                q.instructions.retain(|i|i.id!=13);
+                let concat=q.instructions.iter_mut().find(|i|i.id==16).unwrap();
+                assert!(matches!(concat.op,Op::Concat(13,15)));
+                concat.op=Op::Concat(98,15);
+            }
+            q.id=format!("prod_{}",q.id);
+            q.params.insert(0,Param{id:98,ty:Type::Bytes});
+            if masked{q.params.insert(0,Param{id:99,ty:Type::U32});}
+            b39_visit_edges(q,|target,args|{
+                *target=format!("prod_{target}");
+                args.insert(0,98);if masked{args.insert(0,99);}
+            });
+        }
+        root.append(blocks);
+        p.validate().expect("B39 runtime repair graph");p
+    }
+
+    fn b39_visit_edges(q:&mut Block,edge:impl Fn(&mut String,&mut Vec<u32>)){
+        match &mut q.terminator{
+            Terminator::Jump{target,args}=>edge(target,args),
+            Terminator::Branch{if_true,true_args,if_false,false_args,..}=>{
+                edge(if_true,true_args);edge(if_false,false_args);
+            }
+            Terminator::RepeatBounded{body,body_args,done,done_args,..}|
+            Terminator::RepeatScoped{body,body_args,done,done_args,..}=>{
+                edge(body,body_args);edge(done,done_args);
+            }
+            Terminator::Yield{next,next_args,..}=>edge(next,next_args),
+            Terminator::Return{..}=>{}
+        }
+    }
+
+    #[test]
+    fn s29_b39_depth_handoff_native_runtime_masked_repair(){
+        for (ordinal,edits) in [(1usize,[0u8,3,0,3,0,3]),(28,[0,0,1,2,0,1]),
+            (0,[0,0,0,0,0,0]),(53,[1,3,0,1,1,2])]{
+            b39_measure_dependency_repair_matrix(vec![4,5],ordinal,edits,true);
+        }
+    }
