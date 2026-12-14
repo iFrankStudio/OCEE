@@ -878,3 +878,40 @@ fn paid_retry_inspection() {
         }
     }
 }
+
+#[test]
+fn paid_retry_inspection_window() {
+    use Policy::*;
+    let play = |policy, start, next, tail| {
+        schedule(
+            policy,
+            [5, tail, tail, tail, tail, tail],
+            Some(64),
+            start,
+            true,
+            true,
+            next,
+        )
+    };
+    for next in [None, Some(16)] {
+        let probe = play(Probe, 1094, next, 600);
+        let forecast = play(Forecast, 1094, next, 600);
+        let blind = play(Shadow, 1094, next, 600);
+        assert_eq!(forecast.paid, 1);
+        assert_eq!(probe.source_reads, probe.conflicts + 1);
+        if next.is_some() {
+            assert_eq!((probe.paid, blind.paid), (6, 6));
+            assert!(probe.left > forecast.left);
+        } else {
+            assert_eq!((probe.paid, blind.paid), (1, 1));
+            assert!(forecast.left > probe.left && probe.left > blind.left);
+        }
+    }
+    for budget in [1091, 1092] {
+        let r = play(Probe, budget, Some(16), 600);
+        assert_eq!(r.balances[3], budget - 964);
+        assert_eq!(r.paid, if budget == 1091 { 1 } else { 6 });
+    }
+    let down = play(Probe, 1094, Some(16), 5);
+    assert_eq!(down.paid, 2);
+}
