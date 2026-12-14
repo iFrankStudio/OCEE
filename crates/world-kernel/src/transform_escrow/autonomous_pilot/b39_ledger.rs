@@ -727,7 +727,9 @@ fn execute_batch(
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
-    let input = history.map(|bytes| ("/self/in".to_string(), bytes.to_vec()));
+    // Some(empty) exports only the program selection, without a memory file.
+    let carried = history.filter(|bytes| !bytes.is_empty());
+    let input = carried.map(|bytes| ("/self/in".to_string(), bytes.to_vec()));
     for (key, bytes) in input.into_iter().chain([
         (format!("/self/versions/{hash}"), root.canonical_bytes()),
         ("/self/active".into(), hash.into_bytes()),
@@ -776,7 +778,7 @@ fn execute_batch(
                 }
                 if key == "/self/in" {
                     assert!(!imported && n == values.len());
-                    assert_eq!(Some(t.payload.as_slice()), history);
+                    assert_eq!(Some(t.payload.as_slice()), carried);
                     imported = true;
                 } else {
                     reads.push(key.clone());
@@ -893,7 +895,7 @@ fn execute_batch(
             .flat_map(|a| u16::try_from(a).unwrap().to_le_bytes())
             .collect();
     }
-    assert_eq!(imported, history.is_some());
+    assert_eq!(imported, carried.is_some());
     let Some(Value::Bytes(output)) = &w.state.organisms[&ORGANISM_ID].last_return else {
         panic!("missing batch result")
     };

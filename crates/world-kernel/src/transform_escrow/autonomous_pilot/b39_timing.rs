@@ -15,7 +15,7 @@ fn scores() -> Vec<u8> {
         .collect()
 }
 
-fn timed(policy: Policy) -> Program {
+fn timed(policy: Policy, one_bit: bool) -> Program {
     let mut root = trader(policy, 24);
     let blocks = &mut root.functions[0].blocks;
     let i = |id, op| Instruction { id, op };
@@ -43,6 +43,25 @@ fn timed(policy: Policy) -> Program {
             args.splice(0..0, [age, seen]);
         });
         if q.id == "done" {
+            if one_bit {
+                q.instructions.extend([
+                    i(13, Op::ConstU32(4)),
+                    i(14, Op::Div(88, 13)),
+                    i(15, Op::ConstU32(0)),
+                    i(16, Op::EqU32(14, 15)),
+                    i(17, Op::ConstU32(1)),
+                    i(18, Op::PackByte(88)),
+                    i(19, Op::Concat(12, 18)),
+                ]);
+                q.terminator = Terminator::Branch {
+                    condition: 16,
+                    if_true: "select".into(),
+                    true_args: vec![19, 15],
+                    if_false: "select".into(),
+                    false_args: vec![19, 17],
+                };
+                continue;
+            }
             q.instructions.push(i(13, literal(b"/self/in")));
             q.terminator = Terminator::Yield {
                 call: WorldCall::ReadBinary,
@@ -52,33 +71,35 @@ fn timed(policy: Policy) -> Program {
             };
         }
     }
-    blocks.push(Block {
-        id: "plan".into(),
-        params: vec![u(88), b(3), b(2)],
-        instructions: vec![
-            i(10, literal(&scores())),
-            i(11, Op::ConstU32(1)),
-            i(12, Op::ByteAt(2, 11)),
-            i(13, Op::ByteAt(10, 12)),
-            i(14, Op::ByteAt(10, 88)),
-            i(15, Op::Add(13, 14)),
-            i(16, Op::ConstU32(21)),
-            i(17, Op::Div(15, 16)),
-            i(18, Op::ConstU32(0)),
-            i(19, Op::EqU32(17, 18)),
-            i(20, Op::PackByte(88)),
-            i(21, Op::PackByte(12)),
-            i(22, Op::Concat(20, 21)),
-            i(23, Op::Concat(3, 22)),
-        ],
-        terminator: Terminator::Branch {
-            condition: 19,
-            if_true: "select".into(),
-            true_args: vec![23, 18],
-            if_false: "select".into(),
-            false_args: vec![23, 11],
-        },
-    });
+    if !one_bit {
+        blocks.push(Block {
+            id: "plan".into(),
+            params: vec![u(88), b(3), b(2)],
+            instructions: vec![
+                i(10, literal(&scores())),
+                i(11, Op::ConstU32(1)),
+                i(12, Op::ByteAt(2, 11)),
+                i(13, Op::ByteAt(10, 12)),
+                i(14, Op::ByteAt(10, 88)),
+                i(15, Op::Add(13, 14)),
+                i(16, Op::ConstU32(21)),
+                i(17, Op::Div(15, 16)),
+                i(18, Op::ConstU32(0)),
+                i(19, Op::EqU32(17, 18)),
+                i(20, Op::PackByte(88)),
+                i(21, Op::PackByte(12)),
+                i(22, Op::Concat(20, 21)),
+                i(23, Op::Concat(3, 22)),
+            ],
+            terminator: Terminator::Branch {
+                condition: 19,
+                if_true: "select".into(),
+                true_args: vec![23, 18],
+                if_false: "select".into(),
+                false_args: vec![23, 11],
+            },
+        });
+    }
     blocks.push(Block {
         id: "select".into(),
         params: vec![b(3), u(4)],
@@ -126,7 +147,7 @@ fn step(position: u8, history: &[u8]) -> (Vec<u8>, i64) {
         1 => Policy::Recheck,
         _ => panic!("invalid selection"),
     };
-    let root = timed(policy);
+    let root = timed(policy, false);
     let values = orders(position);
     let (r, memory) = execute_batch(policy, 64, 8, &values, 120, root, Some(history));
     let k = if position == 0 { 0 } else { 25 - position };
@@ -173,4 +194,36 @@ fn timing_reversal() {
         println!("REVERSAL path={path} net={profit} fixed={fixed:?} lean={lean:?}");
         tape.reverse();
     }
+}
+
+fn compact(positions: &[u8], initial: bool) -> (String, i64) {
+    let mut enabled = initial;
+    let mut path = String::new();
+    let mut net = 0;
+    for &position in positions {
+        let p = if enabled {
+            Policy::Recheck
+        } else {
+            Policy::Marginal
+        };
+        path.push(if enabled { 'R' } else { 'M' });
+        let (batch, result) =
+            execute_batch(p, 64, 8, &orders(position), 120, timed(p, true), Some(&[]));
+        let k = if position == 0 { 0 } else { 25 - position };
+        assert_eq!(result, [k, u8::from((2..=21).contains(&position))]);
+        enabled = result[1] == 1;
+        let profit = 2880 - batch.total() as i64;
+        net += profit;
+        println!("BIT pos={position} policy={p:?} net={profit}");
+    }
+    println!("COMPACT path={path} net={net}");
+    (path, net)
+}
+
+#[test]
+fn timing_bit() {
+    assert_eq!(compact(&[4, 4, 4, 4, 23, 23, 23, 23], false).0, "MRRRRMMM");
+    assert_eq!(compact(&[23, 23, 23, 23, 4, 4, 4, 4], false).0, "MMMMMRRR");
+    assert_eq!(compact(&[4, 4], true).0, "RR");
+    assert_eq!(compact(&[23, 23], true).0, "RM");
 }
