@@ -3022,45 +3022,56 @@ fn cohort_policy_controller25() {
     let entry = entry25();
     let drift = [0., 0.001, 0.01, 0.05];
     let (write, read) = price25();
-    for n in [128, 512] {
-        let budget = Budget25 {
-            cost: 8. * (write + read),
-            likelihood: drift.map(|d| changes25(&study, entry, d, 8)),
-            returns: drift.map(|d| {
-                let mut total = [0.; 3];
-                for s in 0..n {
-                    let gains = available25(&study, entry, d, read, s);
-                    for j in 0..3 {
-                        total[j] += gains[j];
+    for n in [128, 256, 384, 512] {
+        for marginal in [0., 13.] {
+            let budget = Budget25 {
+                cost: 8. * (write + read) + marginal,
+                likelihood: drift.map(|d| changes25(&study, entry, d, 8)),
+                returns: drift.map(|d| {
+                    let mut total = [0.; 3];
+                    for s in 0..n {
+                        let gains = available25(&study, entry, d, read, s);
+                        for j in 0..3 {
+                            total[j] += gains[j];
+                        }
                     }
-                }
-                total
-            }),
-        };
-        let prior = [0.25; 4];
-        let plan = budget.plan(prior, 3);
-        let mut leaves = vec![];
-        let mut table = vec![];
-        let start = budget.compile(prior, &mut vec![], &mut table, &mut leaves);
-        let root = controller25(&table, start);
-        let mut setup = None;
-        let (mut mass, mut batches, mut value, mut extra) = (0., 0., 0., 0.);
-        for leaf in &leaves {
-            let trace: Vec<_> = leaf.counts.iter().map(|&c| (c, 0, Some(0))).collect();
-            let (install, run) = run_delayed(root.clone(), false, &trace, 248 + leaf.action);
-            assert_eq!(*setup.get_or_insert(install), install);
-            let p = leaf.weights.iter().sum::<f64>();
-            mass += p;
-            batches += p * trace.len() as f64;
-            extra += p * (run as f64 + write * trace.len() as f64);
-            for j in 0..4 {
-                value += leaf.weights[j] * budget.returns[j][leaf.action as usize];
+                    total
+                }),
+            };
+            let prior = [0.25; 4];
+            let plan = budget.plan(prior, 3);
+            if plan.batches == 0. {
+                println!("CTRL25 n={n} marginal={marginal} skip");
+                continue;
             }
+            let mut overhead = None;
+            let mut leaves = vec![];
+            let mut table = vec![];
+            let start = budget.compile(prior, &mut vec![], &mut table, &mut leaves);
+            let root = controller25(&table, start);
+            let mut setup = None;
+            let (mut mass, mut batches, mut value, mut extra) = (0., 0., 0., 0.);
+            for leaf in &leaves {
+                let trace: Vec<_> = leaf.counts.iter().map(|&c| (c, 0, Some(0))).collect();
+                let (install, run) = run_delayed(root.clone(), false, &trace, 248 + leaf.action);
+                assert_eq!(*setup.get_or_insert(install), install);
+                let fixed = run + (write as u64) * trace.len() as u64 - 13 * trace.len() as u64;
+                assert_eq!(*overhead.get_or_insert(fixed), fixed);
+                let p = leaf.weights.iter().sum::<f64>();
+                mass += p;
+                batches += p * trace.len() as f64;
+                extra += p * (run as f64 + write * trace.len() as f64);
+                for j in 0..4 {
+                    value += leaf.weights[j] * budget.returns[j][leaf.action as usize];
+                }
+            }
+            value -= batches * budget.cost;
+            assert!((mass - 1.).abs() < 1e-9 && (batches - plan.batches).abs() < 1e-9);
+            assert!((value - plan.net).abs() < 1e-7);
+            let install = setup.unwrap();
+            value += marginal * batches;
+            let after = value - extra - install as f64;
+            println!("CTRL25 n={n} marginal={marginal} batches={batches:.5} fixed={overhead:?} deploy={:.5} paths={} bytes={} setup={install} extra={extra:.5} before={value:.5} after={:.5}",after.max(0.),leaves.len(),table.len(),after);
         }
-        value -= batches * budget.cost;
-        assert!((mass - 1.).abs() < 1e-9 && (batches - plan.batches).abs() < 1e-9);
-        assert!((value - plan.net).abs() < 1e-7);
-        let install = setup.unwrap();
-        println!("CTRL25 n={n} paths={} bytes={} setup={install} extra={extra:.5} before={value:.5} after={:.5}",leaves.len(),table.len(),value-extra-install as f64);
     }
 }
