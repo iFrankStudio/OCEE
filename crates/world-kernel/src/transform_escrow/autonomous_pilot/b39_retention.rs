@@ -926,3 +926,39 @@ fn retention_rare() {
         }
     }
 }
+
+#[test]
+fn retention_transfer_value() {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    assert!(a > 0. && b < 0.);
+    let prior = (0.5 * (a + b)).max(0.);
+    let ceiling = 0.5 * a - prior;
+    let obs = observation_channels(1);
+    let q = 0.94;
+    let delta = binary_offset(&obs[0], q).min(binary_offset(&obs[1], q));
+    let value = |n, shift: f64| {
+        let lo = count_law(n, q - shift);
+        let hi = count_law(n, q + shift);
+        let expected = count_law(n, q)
+            .iter()
+            .enumerate()
+            .map(|(i, iid)| (0.25 * (lo[i] + hi[i]) * a + 0.5 * iid * b).max(0.))
+            .sum::<f64>();
+        expected - prior
+    };
+    assert!(value(64, 0.).abs() < 1e-9);
+    println!("TRANSFER stable={a} iid={b} prior={prior} ceiling={ceiling}");
+    let mut last = 0.;
+    for n in [64, 4096, 16384, 35381, 65536, 262144] {
+        let gain = value(n, delta);
+        assert!(gain >= last - 1e-9 && gain <= ceiling + 1e-9);
+        println!(
+            "TRANSFER n={n} gain={gain:.8} after_write={:.6} per_round={:.10}",
+            gain - 3.,
+            gain / n as f64
+        );
+        last = gain;
+    }
+}
