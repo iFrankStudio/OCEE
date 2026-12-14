@@ -448,7 +448,7 @@ fn duration_bound() {
 
 // Record the price from an actual inspection. Deliver the last receipt
 // through both hit and fallback paths, then use the same transition estimator.
-fn price_root() -> Program {
+fn price_root(plan: Option<(i32, bool)>) -> Program {
     let mut p = trader(Policy::BareVerify, 24);
     let blocks = &mut p.functions[0].blocks;
     let i = |id, op| Instruction { id, op };
@@ -512,10 +512,65 @@ fn price_root() -> Program {
             _ => {}
         }
     }
-    let mut estimator = monitor(Policy::Marginal, Rule::Track);
+    let mut estimator = monitor(
+        Policy::Marginal,
+        if plan.is_some() {
+            Rule::Priced
+        } else {
+            Rule::Track
+        },
+    );
     let tail = &mut estimator.functions[0].blocks;
     let start = tail.iter().position(|q| q.id == "plan").unwrap();
     tail[start].instructions[0].op = Op::ConstU32(16);
+    if let Some((fee, adaptive)) = plan {
+        // Largest affordable high-price weight per observed cheap count.
+        // The second weight includes its +1 prior. A zero limit cannot buy.
+        let budget: Vec<u8> = (0..=24)
+            .map(|c| (((1456 - fee) * (c + 1) - 1) / (1120 + fee)) as u8)
+            .collect();
+        let wait: Vec<u8> = (0..=25i32)
+            .map(|d| {
+                if adaptive {
+                    (d - 1).clamp(1, 3) as u8
+                } else {
+                    1
+                }
+            })
+            .collect();
+        let q = tail.iter_mut().find(|q| q.id == "count").unwrap();
+        q.instructions.retain(|i| i.id < 50);
+        q.instructions.extend([
+            i(60, Op::Add(4, 4)),
+            i(61, Op::Add(60, 10)),
+            i(62, Op::Add(60, 11)),
+            i(63, Op::ByteAt(21, 61)),
+            i(64, Op::ByteAt(21, 62)),
+            i(65, Op::Add(64, 10)),
+            i(66, literal(&budget)),
+            i(67, Op::ByteAt(66, 63)),
+            i(68, Op::Div(67, 65)),
+            i(69, Op::Div(15, 11)),
+            i(70, literal(&wait)),
+            i(71, Op::ByteAt(70, 45)),
+            i(72, Op::EqU32(4, 10)),
+        ]);
+        q.terminator = Terminator::Branch {
+            condition: 72,
+            if_true: "value".into(),
+            true_args: vec![3, 22, 4, 35, 45, 68, 69, 71],
+            if_false: "value".into(),
+            false_args: vec![3, 22, 4, 35, 45, 68, 69, 10],
+        };
+        let value = tail.iter_mut().find(|q| q.id == "value").unwrap();
+        value.params.push(Param {
+            id: 78,
+            ty: Type::U32,
+        });
+        if let Terminator::Branch { true_args, .. } = &mut value.terminator {
+            true_args[6] = 78;
+        }
+    }
     blocks.extend(tail.drain(start..));
     p.validate().unwrap();
     p
@@ -523,7 +578,7 @@ fn price_root() -> Program {
 
 #[test]
 fn duration_price() {
-    let root = price_root();
+    let root = price_root(None);
     let mut memory = COLD.to_vec();
     let mut raw = [0; 2];
     for (k, fee) in [8, 120].into_iter().enumerate() {
@@ -554,5 +609,91 @@ fn duration_price() {
             r.total() - raw[high]
         );
         memory = out;
+    }
+}
+
+fn prices(tape: &str, fee: i32, adaptive: bool) -> Trial {
+    let program = price_root(Some((fee, adaptive)));
+    let mut counts = [[0u8; 2]; 2];
+    let mut memory = COLD.to_vec();
+    let mut last: Option<usize> = None;
+    let mut skip = 0;
+    let mut path = String::new();
+    let mut net = 0;
+    assert!(tape.len() <= 24);
+    for state in tape.bytes() {
+        let high = match state {
+            b'H' => 1,
+            b'C' => 0,
+            _ => panic!("unknown price"),
+        };
+        let price = [8, 120][high];
+        if skip != 0 {
+            let r = paid_batch(Policy::Lean, 64, price, &orders(4), 120);
+            assert_eq!(r.total(), 3657);
+            net += 2880 - r.total() as i64;
+            path.push('-');
+            skip -= 1;
+            last = None;
+            continue;
+        }
+        let (r, out) = execute_batch(
+            Policy::BareVerify,
+            64,
+            price,
+            &orders(4),
+            120,
+            program.clone(),
+            Some(&memory),
+        );
+        if let Some(previous) = last {
+            counts[previous][high] += 1;
+        }
+        let [[cc, ch], [hc, hh]] = counts;
+        let dc = (cc + ch + 2) / (ch + 1);
+        let dh = (hh + hc + 2) / (hc + 1);
+        let [cheap, expensive] = counts[high].map(|n| i32::from(n) + 1);
+        let renew = last.is_none() || 1456 * cheap - 1120 * expensive > fee * (cheap + expensive);
+        let pause = if renew {
+            0
+        } else if adaptive && high == 1 {
+            dh.saturating_sub(1).clamp(1, 3)
+        } else {
+            1
+        };
+        assert_eq!(
+            out,
+            [
+                cc,
+                ch,
+                hc,
+                hh,
+                if renew { high as u8 } else { 2 },
+                dc,
+                dh,
+                high as u8,
+                pause
+            ]
+        );
+        skip = out[8];
+        memory = out;
+        path.push(state as char);
+        net += 2880 - r.total() as i64;
+        last = Some(high);
+        println!(
+            "PRICE_STATE state={} dc={dc} dh={dh} pause={pause} charge={}",
+            state as char,
+            r.total() - [2201, 4777][high]
+        );
+    }
+    println!("PRICE_RUN tape={tape} adaptive={adaptive} path={path} net={net}");
+    Trial { path, net, memory }
+}
+
+#[test]
+fn duration_pause() {
+    for tape in ["HHHHCCCC", "CCCCCCCC", "HHHHHHHH"] {
+        prices(tape, 300, true);
+        prices(tape, 300, false);
     }
 }
