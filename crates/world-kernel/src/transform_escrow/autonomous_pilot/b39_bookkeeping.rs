@@ -3553,8 +3553,46 @@ fn stream_program(limit: u32, mode: StreamMode) -> Program {
 }
 
 fn stream_bill(trace: &[[u8; 2]], mode: StreamMode, limit: u32) -> (i64, i64) {
+    stream_with(trace, mode, limit, None)
+}
+fn stream_with(
+    trace: &[[u8; 2]],
+    mode: StreamMode,
+    limit: u32,
+    expiry: Option<&[u8]>,
+) -> (i64, i64) {
     let mut w = routing_world(false);
-    let root = stream_program(limit, mode);
+    let mut root = stream_program(limit, mode);
+    if let Some(actions) = expiry {
+        let blocks = &mut root.functions[0].blocks;
+        let Terminator::RepeatBounded { done, .. } = &mut blocks[1].terminator else {
+            unreachable!()
+        };
+        *done = "expire".into();
+        let ins = |id, op| Instruction { id, op };
+        let (instructions, value) = if actions.is_empty() {
+            (vec![ins(10, literal(&[KEEP]))], 10)
+        } else {
+            (
+                vec![
+                    ins(10, literal(actions)),
+                    ins(11, Op::ConstU32(1)),
+                    ins(12, Op::Slice(10, 81, 11)),
+                ],
+                12,
+            )
+        };
+        blocks.push(Block {
+            id: "expire".into(),
+            params: vec![Param {
+                id: 81,
+                ty: Type::U32,
+            }],
+            instructions,
+            terminator: Terminator::Return { value },
+        });
+        root.validate().unwrap();
+    }
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
     for (key, bytes) in [
@@ -3604,6 +3642,15 @@ fn stream_bill(trace: &[[u8; 2]], mode: StreamMode, limit: u32) -> (i64, i64) {
     assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
     assert_eq!(t.code, Code::Ok);
     runtime += t.gas_charged + t.vm_gas_charged;
+    if let Some(actions) = expiry {
+        if id < KEEP {
+            id = if actions.is_empty() {
+                KEEP
+            } else {
+                actions[id as usize]
+            };
+        }
+    }
     let expected = if mode == StreamMode::Standalone {
         vec![id]
     } else if mode == StreamMode::Shared {
@@ -3675,6 +3722,11 @@ impl Flow24 {
 }
 
 fn stream_flow(env: &Pause) -> Vec<Flow24> {
+    stream_deadline(env).0
+}
+fn stream_deadline(env: &Pause) -> (Vec<Flow24>, [f64; 32], f64) {
+    let mut gains = [0.; 32];
+    let mut expired = 0.;
     let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
     let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
     let mut out = vec![Flow24::default(); 60];
@@ -3711,6 +3763,12 @@ fn stream_flow(env: &Pause) -> Vec<Flow24> {
             for r in age..env.stop.len() {
                 let p = env.stop[r][initial];
                 let v = env.future[r - age];
+                if age == 60 {
+                    for (i, x) in w.iter().enumerate() {
+                        gains[i] += p * (v[0] * x[0] + v[1] * x[1]);
+                        expired += p * (x[0] + x[1]);
+                    }
+                }
                 totals.gross += p * (v[0] * resume[0] + v[1] * resume[1]);
                 totals.groups += p * active;
                 totals.finished += p * done;
@@ -3724,7 +3782,7 @@ fn stream_flow(env: &Pause) -> Vec<Flow24> {
             row.resumed += totals.resumed;
         }
     }
-    out
+    (out, gains, expired)
 }
 
 #[test]
@@ -3811,5 +3869,69 @@ fn cohort_policy_stream_solo() {
             gain(best) + (stable.net + moving.net) / 2.,
             2. * gain(best) / (s[best].groups + m[best].groups)
         );
+    }
+}
+
+#[test]
+fn cohort_policy_stream_deadline() {
+    let stable = Pause::new(0.);
+    let (base, s, sp) = stream_deadline(&stable);
+    let (_, m, _) = stream_deadline(&Pause::new(0.0005));
+    let mut table = [KEEP; 64];
+    for i in 0..32 {
+        if s[i] + m[i] > 0. {
+            table[2 * i] = SWITCH_RULE;
+        }
+    }
+    for actions in [&[][..], &table[..]] {
+        let run = |trace: &[[u8; 2]]| stream_with(trace, StreamMode::Standalone, 60, Some(actions));
+        let (install, early) = run(&[[1, 1]; 4]);
+        assert_eq!(early, 5 + 27 * 4 - 1);
+        let (setup, full) = run(&[[10, 1]; 60]);
+        assert_eq!(setup, install);
+        let expiry_fee = full - 5 - 11 * 60;
+        // Reach each distinct decision on a complete, nonterminal prefix.
+        for action in [KEEP, SWITCH_RULE] {
+            let Some(index) = actions.iter().step_by(2).position(|&x| x == action) else {
+                continue;
+            };
+            let hit = index / 8;
+            let miss = index % 8;
+            let mut trace = vec![[10, 1]; 60 - hit - miss];
+            trace.extend(vec![[1, 1]; hit]);
+            trace.extend(vec![[1, 10]; miss]);
+            assert_eq!(run(&trace), (install, full + 16 * (hit + miss) as i64));
+        }
+        let net = |f: Flow24, gains: [f64; 32], p: f64| {
+            let gain = actions
+                .iter()
+                .step_by(2)
+                .enumerate()
+                .filter(|(_, x)| **x == SWITCH_RULE)
+                .map(|(i, _)| gains[i])
+                .sum::<f64>();
+            let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+            f.gross + gain - f.entered * (install + 5) as f64 - f.groups * (14. + first * 16.)
+                + f.finished
+                - p * expiry_fee as f64
+        };
+        let codes = actions
+            .iter()
+            .step_by(2)
+            .enumerate()
+            .filter(|(_, x)| **x == SWITCH_RULE)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
+        println!("END24 install={install} fee={expiry_fee} resume={codes:?}");
+        for flip in [0.0005, 0.001, 0.0025] {
+            let moving = Pause::new(flip);
+            let (other, y, yp) = stream_deadline(&moving);
+            let value = (net(base[59], s, sp) + net(other[59], y, yp)) / 2.;
+            println!(
+                "END24 flip={flip} active={} net={value:.6} total={:.6}",
+                !actions.is_empty(),
+                value + (stable.net + moving.net) / 2.
+            );
+        }
     }
 }
