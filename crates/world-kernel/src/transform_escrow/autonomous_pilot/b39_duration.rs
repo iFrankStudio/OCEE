@@ -81,20 +81,19 @@ fn monitor(policy: Policy, rule: Rule) -> Program {
             i(base + 5, Op::Div(base + 3, base + 4)),
         ]);
     }
-    count.extend([
-        i(50, Op::ConstU32(0)),
-        i(51, Op::PackByte(4)),
-        i(52, Op::PackByte(35)),
-        i(53, Op::PackByte(45)),
-        i(54, Op::PackByte(50)),
-        i(55, Op::Concat4(3, 22, 51, 52)),
-        i(56, Op::Concat4(55, 53, 51, 54)),
-    ]);
     let end = if rule == Rule::Track {
+        count.extend([
+            i(50, Op::ConstU32(0)),
+            i(51, Op::PackByte(4)),
+            i(52, Op::PackByte(35)),
+            i(53, Op::PackByte(45)),
+            i(54, Op::PackByte(50)),
+            i(55, Op::Concat4(3, 22, 51, 52)),
+            i(56, Op::Concat4(55, 53, 51, 54)),
+        ]);
         Terminator::Return { value: 56 }
     } else {
         // Add one to the continue score after a gap, to get a pair.
-        count.truncate(count.len() - 7);
         count.extend([
             i(60, literal(&limits(rule))),
             i(61, Op::ByteAt(60, 45)),
@@ -275,5 +274,140 @@ fn duration_value() {
         assert_eq!(paid.path.as_bytes()[5] != b'-', tape.starts_with("EE"));
         assert_eq!(base.path.as_bytes()[5], b'-');
         println!("VALUE tape={tape} extra={}", paid.net - base.net);
+    }
+}
+
+// Replay only the actual post-read VM blocks. The four journal bytes
+// are carried through unchanged and never used in a decision.
+fn suffix(rule: Rule, age: u32) -> Program {
+    let mut p = monitor(Policy::Marginal, rule);
+    let blocks = &mut p.functions[0].blocks;
+    let start = blocks.iter().position(|q| q.id == "plan").unwrap();
+    blocks.drain(..start);
+    blocks.insert(
+        0,
+        Block {
+            id: "start".into(),
+            params: vec![Param {
+                id: 0,
+                ty: Type::Bytes,
+            }],
+            instructions: vec![
+                Instruction {
+                    id: 1,
+                    op: Op::ConstU32(age),
+                },
+                Instruction {
+                    id: 2,
+                    op: literal(&[0; 4]),
+                },
+            ],
+            terminator: Terminator::Jump {
+                target: "plan".into(),
+                args: vec![1, 2, 0],
+            },
+        },
+    );
+    p.validate().unwrap();
+    p
+}
+
+fn project(tape: &str, programs: &[Program; 2]) -> Trial {
+    let mut memory = COLD.to_vec();
+    let mut net = 0;
+    let mut skip = false;
+    let mut path = String::new();
+    for state in tape.bytes() {
+        let early = state == b'E';
+        let recovery = memory[7] == 1;
+        net += if recovery {
+            23
+        } else if early {
+            -1347
+        } else {
+            116
+        };
+        if skip {
+            path.push('-');
+            skip = false;
+            continue;
+        }
+        path.push(state as char);
+        net -= if recovery { 310 } else { 306 };
+        let mut input = vec![0];
+        input.extend(&memory);
+        let (Value::Bytes(output), _) =
+            ocee_organism_vm::run_isolated(&programs[usize::from(early)], input, 10000).unwrap()
+        else {
+            panic!("expected bytes")
+        };
+        memory = output[4..].to_vec();
+        skip = memory[8] == 1;
+    }
+    Trial { memory, path, net }
+}
+
+#[test]
+fn duration_space() {
+    let [priced, minimum] = [Rule::Priced, Rule::Minimum].map(|r| [suffix(r, 2), suffix(r, 21)]);
+    for (tape, p, m) in [
+        (
+            "EEEELEEE",
+            ("EE-ELE-E", -3042, [0, 1, 1, 1, 1, 1, 2, 1, 0]),
+            ("EE-EL-EE", -4412, [0, 0, 1, 2, 2, 2, 2, 1, 1]),
+        ),
+        (
+            "ELEELEEE",
+            ("EL-EL-EE", -7148, [0, 0, 2, 1, 2, 2, 1, 1, 1]),
+            ("EL-EL-EE", -7148, [0, 0, 2, 1, 2, 2, 1, 1, 1]),
+        ),
+        (
+            "EEEELELL",
+            ("EE-ELE-L", -3042, [0, 1, 1, 1, 0, 1, 2, 0, 0]),
+            ("EE-EL-LL", -2852, [1, 0, 1, 1, 2, 3, 2, 0, 1]),
+        ),
+    ] {
+        for (programs, (path, net, bytes)) in [(&priced, p), (&minimum, m)] {
+            let t = project(tape, programs);
+            assert_eq!(
+                (t.path.as_str(), t.net, t.memory.as_slice()),
+                (path, net, bytes.as_slice())
+            );
+        }
+    }
+    let mut totals = [[0i64; 4]; 8];
+    let mut wins = [0usize; 3];
+    for mask in 0..256 {
+        let tape: String = (0..8)
+            .map(|bit| if mask & (1 << bit) == 0 { 'L' } else { 'E' })
+            .collect();
+        let p = project(&tape, &priced);
+        let m = project(&tape, &minimum);
+        let switches = tape.as_bytes().windows(2).filter(|v| v[0] != v[1]).count();
+        let row = &mut totals[switches];
+        row[0] += 1;
+        row[1] += p.net;
+        row[2] += m.net;
+        row[3] += i64::from(p.net > 8 * 23);
+        wins[(1 + (p.net - m.net).signum()) as usize] += 1;
+        println!(
+            "SEQUENCE tape={tape} switches={switches} path={} net={} baseline={}",
+            p.path, p.net, m.net
+        );
+    }
+    println!(
+        "SPACE losses_ties_wins={wins:?} beats_r={}",
+        totals.iter().map(|r| r[3]).sum::<i64>()
+    );
+    for q in [0.0f64, 0.1, 0.25, 0.5, 0.75, 1.0] {
+        let mut mass = 0.0;
+        let mut gain = 0.0;
+        for (s, row) in totals.iter().enumerate() {
+            let w = 0.5 * q.powi(s as i32) * (1.0 - q).powi(7 - s as i32);
+            mass += w * row[0] as f64;
+            gain += w * (row[1] - row[2]) as f64;
+        }
+        assert!((mass - 1.0).abs() < 1e-9);
+        println!("WEIGHT q={q} gain={gain:.3}");
     }
 }
