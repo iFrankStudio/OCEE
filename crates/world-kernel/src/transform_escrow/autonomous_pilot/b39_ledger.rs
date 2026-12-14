@@ -13,6 +13,7 @@ enum Policy {
     Lean,
     Marginal,
     Settled,
+    Cached,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -98,7 +99,7 @@ fn trader(policy: Policy, count: u32) -> Program {
         i(18, Op::ConstU32(29)),
         i(19, Op::Slice(2, 17, 18)),
     ]);
-    let marginal = matches!(policy, Policy::Marginal | Policy::Settled);
+    let marginal = matches!(policy, Policy::Marginal | Policy::Settled | Policy::Cached);
     if marginal {
         offer.drain(..5);
         offer.push(i(44, Op::ConstU32(0)));
@@ -222,7 +223,10 @@ fn trader(policy: Policy, count: u32) -> Program {
                     i(
                         11,
                         match policy {
-                            Policy::Ledger | Policy::Marginal | Policy::Settled => Op::Div(81, 80),
+                            Policy::Ledger
+                            | Policy::Marginal
+                            | Policy::Settled
+                            | Policy::Cached => Op::Div(81, 80),
                             Policy::Inspect => Op::ConstU32(0),
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
@@ -331,7 +335,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                 }
                 "book" => {
                     q.instructions = vec![i(22, Op::ConstU32(0)), i(23, Op::EqU32(87, 22))];
-                    let debit = if policy == Policy::Settled {
+                    let debit = if matches!(policy, Policy::Settled | Policy::Cached) {
                         q.instructions.extend([
                             i(10, literal(b"vm_gas_charged")),
                             i(11, Op::JsonFieldU32(2, 10)),
@@ -364,6 +368,40 @@ fn trader(policy: Policy, count: u32) -> Program {
                 _ => {}
             }
         }
+    }
+    if policy == Policy::Cached {
+        // Use a zero subtotal only on a hit with a previous paid observation.
+        let q = blocks.iter_mut().find(|q| q.id == "verify").unwrap();
+        if let Terminator::Branch { if_true, .. } = &mut q.terminator {
+            *if_true = "hit".into();
+        }
+        blocks.push(block(
+            "hit",
+            vec![u(80), u(81), b(82), b(83), b(84), u(86), u(87)],
+            vec![i(10, Op::ConstU32(0)), i(11, Op::EqU32(81, 10))],
+            branch(
+                11,
+                "emit",
+                vec![80, 81, 82, 83, 84, 86, 87],
+                "emit",
+                vec![80, 81, 82, 83, 84, 10, 87],
+            ),
+        ));
+        let q = blocks.iter_mut().find(|q| q.id == "book").unwrap();
+        q.id = "settle".into();
+        let params = q.params.clone();
+        blocks.push(block(
+            "book",
+            params,
+            vec![i(10, Op::ConstU32(0)), i(11, Op::EqU32(86, 10))],
+            branch(
+                11,
+                "round",
+                vec![80, 81, 82, 83],
+                "settle",
+                vec![80, 81, 82, 83, 86, 87, 2],
+            ),
+        ));
     }
     let p = Program {
         format_version: 1,
@@ -487,7 +525,9 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     && match policy {
                         Policy::Lean | Policy::Search => false,
                         Policy::Inspect => true,
-                        Policy::Ledger | Policy::Marginal | Policy::Settled => checked < direct,
+                        Policy::Ledger | Policy::Marginal | Policy::Settled | Policy::Cached => {
+                            checked < direct
+                        }
                     };
                 let mut expected = vec![OFFER];
                 if buy {
@@ -503,15 +543,19 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     *fixed.get_or_insert((offer_fee, t.gas_charged)),
                     (offer_fee, t.gas_charged)
                 );
-                if policy == Policy::Settled {
+                if matches!(policy, Policy::Settled | Policy::Cached) {
                     route += t.vm_gas_charged;
                 }
-                let observed = if matches!(policy, Policy::Marginal | Policy::Settled) {
-                    route
-                } else {
-                    subtotal
-                };
+                let observed =
+                    if matches!(policy, Policy::Marginal | Policy::Settled | Policy::Cached) {
+                        route
+                    } else {
+                        subtotal
+                    };
                 if buy {
+                    if policy == Policy::Cached && !miss && checked > 0 {
+                        assert_eq!(checked, observed);
+                    }
                     checked = observed;
                 } else {
                     direct = observed;
@@ -545,7 +589,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         }
     }
     assert_eq!(costs.len(), values.len());
-    if matches!(policy, Policy::Marginal | Policy::Settled) {
+    if matches!(policy, Policy::Marginal | Policy::Settled | Policy::Cached) {
         journal = [direct, checked]
             .into_iter()
             .flat_map(|a| u16::try_from(a).unwrap().to_le_bytes())
@@ -635,6 +679,21 @@ fn ledger_settlement() {
             Policy::Ledger,
         ] {
             batch(policy, 64, fee, &[7; 12]);
+        }
+    }
+}
+
+#[test]
+fn ledger_cache() {
+    for fee in [8, 40, 80, 120] {
+        batch(Policy::Cached, 64, fee, &[7; 12]);
+        for policy in [Policy::Lean, Policy::Settled, Policy::Cached] {
+            batch(policy, 64, fee, &[7; 20]);
+            if fee <= 40 {
+                let mut shock = [7; 20];
+                shock[3..].fill(8);
+                batch(policy, 64, fee, &shock);
+            }
         }
     }
 }
