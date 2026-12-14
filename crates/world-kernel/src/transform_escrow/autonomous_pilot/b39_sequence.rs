@@ -977,10 +977,12 @@ fn support_counts(signal: [f64; 2], n: usize) -> Vec<Vec<f64>> {
 fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
     assert!(signal[0] > signal[1]);
     println!("SUPPORT signal={signal:?}");
+    let mut early = vec![];
     let mut baseline = 0.;
     for n in [0, 8, 32, 128, 512] {
         let counts = support_counts(signal, n);
         let mut stats = [Risk::default(); 6];
+        let mut learned_rows = vec![];
         let mut candidates = vec![];
         let mut total = 0.;
         for k in 0..=n {
@@ -1004,6 +1006,7 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             };
             let plug = rows[index];
             let learned = select_policy(rows, post);
+            learned_rows.push(learned);
             let risk = counts
                 .iter()
                 .enumerate()
@@ -1061,9 +1064,11 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
         let value = baseline - stats[2].regret - stats[2].extra + accepted;
         println!("ARCHIVE n={n} gain={value:.6}");
         if n == 32 {
+            early = learned_rows.clone();
             assert_eq!(gate, Some((17, 17)));
         }
         if n == 128 {
+            archive_stages(signal, rows[50][1], &early, &learned_rows);
             assert_eq!(gate, Some((64, 68)));
         }
 
@@ -1354,5 +1359,85 @@ fn sequence_archive() {
             }
             println!("ARCHIVE n={n} packed={packed} cost={}", cost.unwrap());
         }
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct Segment {
+    mass: f64,
+    gain: f64,
+    buy: [f64; 2],
+    harm: [f64; 2],
+}
+
+impl Segment {
+    fn record(&mut self, row: PolicyPair, buy: bool, p: f64, mass: f64, base: f64) {
+        self.mass += mass;
+        self.gain += mass * (mix(row[usize::from(buy)], p) - base);
+        if buy {
+            for (j, w) in [2. * (1. - p), 2. * p].into_iter().enumerate() {
+                self.buy[j] += mass * w;
+                if advantage(row, p) < 0. {
+                    self.harm[j] += mass * w;
+                }
+            }
+        }
+    }
+}
+
+fn archive_stages(signal: [f64; 2], baseline: [f64; 2], early: &[PolicyPair], late: &[PolicyPair]) {
+    let [before, after, full] = [32, 96, 128].map(|n| support_counts(signal, n));
+    let mut rows = [[Segment::default(); 2]; 33];
+    for i in 0..=100 {
+        let p = i as f64 / 100.;
+        let base = mix(baseline, p);
+        let mut check = [0.; 129];
+        for (k, branch) in rows.iter_mut().enumerate() {
+            let mass = before[i][k] / 101.;
+            branch[0].record(early[k], k == 17, p, mass, base);
+            for j in 0..=96 {
+                let joint = before[i][k] * after[i][j];
+                check[k + j] += joint;
+                branch[1].record(
+                    late[k + j],
+                    (64..=68).contains(&(k + j)),
+                    p,
+                    joint / 101.,
+                    base,
+                );
+            }
+        }
+        assert!(check
+            .iter()
+            .zip(&full[i])
+            .all(|(a, b)| (a - b).abs() < 1e-10));
+    }
+    let [short, long] = [0, 1].map(|j| rows.iter().map(|r| r[j].gain).sum::<f64>());
+    assert!((short - 245.659156).abs() < 1e-5 && (long - 426.698350).abs() < 1e-5);
+    for fee in [168., 326.] {
+        let mut net = -158.;
+        let mut renew = 0.;
+        let mut ids = vec![];
+        let mut buy = [0.; 2];
+        let mut harm = [0.; 2];
+        for (k, [stop, read]) in rows.iter().enumerate() {
+            assert!((stop.mass - read.mass).abs() < 1e-10);
+            let chosen = if read.gain - stop.gain > stop.mass * fee {
+                renew += stop.mass;
+                ids.push(k);
+                net -= stop.mass * fee;
+                read
+            } else {
+                stop
+            };
+            net += chosen.gain;
+            for j in 0..2 {
+                buy[j] += chosen.buy[j];
+                harm[j] += chosen.harm[j];
+            }
+        }
+        assert!(net + 1e-8 >= short.max(long - fee) - 158.);
+        let rates = [0, 1].map(|j| harm[j] / buy[j]);
+        println!("STAGE17 fee={fee} renew={renew:.6} net={net:.6} rates={rates:.6?} ids={ids:?}");
     }
 }
