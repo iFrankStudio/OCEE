@@ -332,3 +332,58 @@ fn retention_prices() {
         personalized - no_memory
     );
 }
+fn alternatives() -> [[f64; 2]; 2] {
+    let dist = average(&count_laws());
+    let p = dist[14][1] / (dist[14][0] + dist[14][1]);
+    [(0.5, 42, 235.), (p, 41, 234.)].map(|(belief, size, fee)| {
+        let (s, r) = forecast(belief);
+        assert_eq!(s.phases.len(), size);
+        reprice(&r, fee)
+    })
+}
+
+fn selection(laws: &[Law; 4], v: [[f64; 2]; 2]) -> (Vec<usize>, [f64; 4]) {
+    let diff = [0, 1].map(|k| v[1][k] - v[0][k]);
+    let delta = |m: [f64; 2]| m[0] * diff[0] + m[1] * diff[1];
+    let switch: Vec<_> = average(laws)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, m)| (delta(m) > 0.).then_some(i))
+        .collect();
+    let gains = laws
+        .each_ref()
+        .map(|l| switch.iter().map(|&i| delta(l[i])).sum());
+    (switch, gains)
+}
+
+fn latest(law: &Law) -> [Law; 4] {
+    HAZARDS.map(|h| {
+        law.iter()
+            .map(|p| [0, 1].map(|k| 0.5 * ((1. - h) * p[k] + h * p[1 - k])))
+            .collect()
+    })
+}
+
+#[test]
+fn retention_window() {
+    let law = symbol_law();
+    let v = alternatives();
+    let (ids, gains) = selection(&latest(&law), v);
+    println!(
+        "LATEST ids={ids:?} gains={gains:?} mean={}",
+        gains.iter().sum::<f64>() / 4.
+    );
+    let hit = [0, 1].map(|i| law[2..5].iter().map(|x| x[i]).sum());
+    let mut best = 0.;
+    for n in 1..=64 {
+        let (switch, gain) = selection(&HAZARDS.map(|h| counts(hit, h, n)), v);
+        let mean = gain.iter().sum::<f64>() / 4.;
+        if mean > best || n == 64 || n == 1 {
+            best = best.max(mean);
+            println!(
+                "WINDOW n={n} first={:?} gains={gain:?} mean={mean} best={best}",
+                switch.first()
+            );
+        }
+    }
+}
