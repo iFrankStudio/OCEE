@@ -131,6 +131,11 @@ fn cohort_policy_packed26() {
 // Register 3 is the zero-based position; 4 is the final position.
 // The original controller's head counts reads here, not batches.
 fn loop_flags(table: &[u8], start: u8) -> Program {
+    loop_width::<8>(table, start)
+}
+
+fn loop_width<const K: usize>(table: &[u8], start: u8) -> Program {
+    assert!((2..=8).contains(&K));
     let mut root = controller25(table, start);
     let blocks = &mut root.functions[0].blocks;
     let mut route = blocks.iter().find(|b| b.id == "check").unwrap().clone();
@@ -139,9 +144,9 @@ fn loop_flags(table: &[u8], start: u8) -> Program {
         match (&*block.id, &mut block.terminator) {
             ("entry", Terminator::Jump { args, .. }) => {
                 args[2] = 1;
-                block.instructions[3].op = Op::ConstU32(7);
+                block.instructions[3].op = Op::ConstU32((K - 1) as u32);
             }
-            ("head", Terminator::RepeatBounded { limit, .. }) => *limit = 24,
+            ("head", Terminator::RepeatBounded { limit, .. }) => *limit = (3 * K) as u32,
             ("check", term) => {
                 block.instructions = vec![ins(12, Op::ByteAt(11, 2)), ins(13, Op::EqU32(3, 1))];
                 *term = Terminator::Branch {
@@ -222,7 +227,9 @@ impl Reader26 {
             for &count in &leaf.counts {
                 assert!(offset < 248);
                 offset = table[(offset + count) as usize];
-                let x = (0..=255).find(|&x| flips(x) == count).unwrap();
+                // Alternate for count edges, then hold zero.
+                let x = 0x55u8 >> (7 - count);
+                assert_eq!(flips(x), count);
                 patterns.push(if patterns.len() % 2 == 0 { x } else { !x });
             }
             assert_eq!(offset, 248 + leaf.action);
@@ -323,5 +330,60 @@ fn cohort_policy_reprice26() {
             }
         }
         println!("BEST26 n={n} best={best:.6?}");
+    }
+}
+
+fn short_trace<const K: usize>(patterns: &[u8]) -> Vec<(u8, u8, Option<u8>)> {
+    flag_trace(patterns)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, t)| (i % 8 < K).then_some(t))
+        .collect()
+}
+
+fn short26<const K: usize>() -> [f64; 3] {
+    let mut lookup = vec![249; K];
+    lookup[0] = 0;
+    let root = loop_width::<K>(&lookup, 0);
+    let bills = [1, 2, 3].map(|depth| {
+        let mut raw = vec![0; depth];
+        raw[depth - 1] = 1;
+        let trace = short_trace::<K>(&raw);
+        let (_, run) = run_delayed(root.clone(), false, &trace, 249);
+        run + 3 * trace.len() as u64
+    });
+    let marginal = bills[1] - bills[0];
+    assert_eq!(bills[2] - bills[1], marginal);
+    let reader = Reader26 {
+        name: "short",
+        build: loop_width::<K>,
+        encode: short_trace::<K>,
+        marginal,
+        upstream: 0,
+    };
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let scores = [384, 512, 1024].map(|n| {
+        let mut budget = budget26(n, marginal as f64);
+        budget.likelihood = [0., 0.001, 0.01, 0.05].map(|d| changes25(&study, entry, d, K));
+        reader.evaluate(&budget, n)
+    });
+    println!("SHORT26 k={K} marginal={marginal} scores={scores:.6?}");
+    scores
+}
+
+#[test]
+fn cohort_policy_short26() {
+    let scores = [
+        short26::<2>(),
+        short26::<3>(),
+        short26::<4>(),
+        short26::<5>(),
+        short26::<6>(),
+        short26::<7>(),
+        short26::<8>(),
+    ];
+    for (v, reference) in scores[6].iter().zip([-148.848761, -57.954734, 354.189640]) {
+        assert!((v - reference).abs() < 1e-5);
     }
 }

@@ -2837,7 +2837,7 @@ impl Budget25 {
         let mut buy = -mass * self.cost;
         let mut batches = mass;
         let mut realized = [-self.cost; 4];
-        for c in 0..8 {
+        for c in 0..self.likelihood[0].len() {
             let probs = [0, 1, 2, 3].map(|j| self.likelihood[j][c]);
             let child = self.plan([0, 1, 2, 3].map(|j| w[j] * probs[j]), left - 1);
             buy += child.net;
@@ -2962,18 +2962,19 @@ impl Budget25 {
             });
             return 248 + plan.action;
         }
-        let mut row = [0; 8];
+        let width = self.likelihood[0].len();
+        let mut row = vec![0; width];
         for (c, cell) in row.iter_mut().enumerate() {
             path.push(c as u8);
             let child = [0, 1, 2, 3].map(|j| w[j] * self.likelihood[j][c]);
             *cell = self.compile(child, path, table, leaves);
             path.pop();
         }
-        if let Some(i) = table.chunks_exact(8).position(|v| v == row) {
-            return (8 * i) as u8;
+        if let Some(i) = table.chunks_exact(width).position(|v| v == row) {
+            return (width * i) as u8;
         }
         let offset = table.len();
-        assert!(offset < 248);
+        assert!(offset < 248 && offset + width <= 256);
         table.extend(row);
         offset as u8
     }
