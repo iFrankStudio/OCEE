@@ -179,3 +179,62 @@ fn staleness_decision() {
         println!("RISK_DECISION disagreements={disagreements} posterior={} on={state} rates={prices:?} cost={total}",risk(disagreements as u8));
     }
 }
+// Each coordinate counts how often the two markets agreed on flipping.
+// Integrate over the unknown initial type rather than treating it as observed.
+fn evidence_law() -> Vec<(f64, f64)> {
+    let choose = [1., 8., 28., 56., 70., 56., 28., 8., 1.];
+    let mut law = vec![];
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let s = |k: usize| 2f64.powi(k as i32) / 3f64.powi(8);
+            let r = 0.5f64.powi(8);
+            let steady = (s(i) * s(j) + r * r) * 0.5;
+            let changed = (s(i) + s(j)) * r * 0.5;
+            law.push((
+                steady * choose[i] * choose[j],
+                (0.9 + 0.1 * changed / steady).ln(),
+            ));
+        }
+    }
+    law
+}
+
+#[test]
+fn staleness_information() {
+    let law = evidence_law();
+    assert!((law.iter().map(|(w, l)| w * l.exp()).sum::<f64>() - 1.).abs() < 1e-10);
+    let step = 0.0001;
+    let grid: Vec<_> = law
+        .iter()
+        .map(|&(w, l)| (w, (l / step).floor() as i32))
+        .collect();
+    let min = grid.iter().map(|p| p.1).min().unwrap();
+    let width = (grid.iter().map(|p| p.1).max().unwrap() - min) as usize;
+    let mut dist = vec![1.0];
+    for n in 1..=16 {
+        let mut next = vec![0.; dist.len() + width];
+        for &(w, key) in &grid {
+            let offset = (key - min) as usize;
+            for (to, from) in next[offset..].iter_mut().zip(&dist) {
+                *to += w * from;
+            }
+        }
+        dist = next;
+        assert!((dist.iter().sum::<f64>() - 1.).abs() < 1e-10);
+        let value = |error: i32| {
+            dist.iter()
+                .enumerate()
+                .map(|(i, w)| {
+                    let log_lr = step * f64::from(i as i32 + n * min + error);
+                    0.5 * w * (3148.228492110646 - 3942.4966572547933 * log_lr.exp()).max(0.)
+                })
+                .sum::<f64>()
+        };
+        let (lower, upper) = (value(n), value(0));
+        assert!(upper >= lower && upper <= 1574.12);
+        if n == 16 {
+            assert!(lower >= 1.48768);
+        }
+        println!("FULL_EVIDENCE n={n} lower={lower} upper={upper}");
+    }
+}
