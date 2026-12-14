@@ -1067,4 +1067,25 @@ fn ledger_payback() {
             }
         }
     }
+
+    for (policy, fee, n) in [
+        (Policy::BareVerify, 8, 7),
+        (Policy::Calibrate, 8, 10),
+        (Policy::Marginal, 8, 14),
+        (Policy::BareVerify, 40, 20),
+    ] {
+        let net = |size: usize, shock: bool| {
+            let mut orders = vec![7; size];
+            if shock {
+                orders[3..].fill(8);
+            }
+            120 * size as i64 - paid_batch(policy, 64, fee, &orders, 120).total() as i64
+        };
+        let before = net(n - 1, false);
+        let at = net(n, false);
+        assert!(before < 0 && at >= 0);
+        let changed = net(n, true);
+        let end = net(24, true);
+        println!("BOUNDARY policy={policy:?} fee={fee} n={n} before={before} at={at} changed={changed} end={end}");
+    }
 }

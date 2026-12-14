@@ -45,3 +45,40 @@
 ## 10k 真实净回本与持续亏损
 
 将实际买方支付从 300 A 下调到每单 120 A，初始预算仍 3000 A。用稳定 64 行、低价 8、中价 40，批长 4/8/12/16/20/24；比较 Lean、BareVerify、Calibrate、Marginal 和全账本 Ledger。每个配置重新预存 n×120 A，验收每单真实转账与最终余额。记录首次实测非负净收益及最后一单增量；不以查表节省替代盈利。高成本持续亏损的单据也保留。买方最高 24 单，若未回本不外推。
+
+## 10l 回本边界和一次突变
+
+据 10k 已观察区间内的相邻订单费用，锁定预测：8 A 下 BareVerify、Calibrate、Marginal 首次回本分别为第 7/10/14 单，40 A 下 BareVerify 第 20 单。分别运行前一长度和预测长度，断言净额跨过零；再让第 4 单变一次，在预测长度和 24 单复查。支付仍为 120 A。回归运行所有本模块实验，包含上述边界、首次估价、失配更新、价格消融和转账守恒，检查原始日志可复算。
+
+## 复跑与核算
+
+在仓库根目录用 PowerShell 执行。完整模块的九个实验分别检查计费完整性、重装摊销、压缩、读后计算、复用、失配恢复、固定策略、跨条件决策与实际盈利。仅运行实验模块，不触发远端工作流。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+New-Item -ItemType Directory -Force experiments/E001/local | Out-Null
+cargo test --offline --locked -p ocee-world-kernel --lib b39_ledger -- --nocapture --test-threads=3 *> experiments/E001/local/B39-10l.log
+if($LASTEXITCODE -ne 0){throw 'Ledger regression failed'}
+$log='experiments/E001/local/B39-10l.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 334 -or ($summary | Measure-Object n -Sum).Sum -ne 4499){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-10l.csv -NoTypeInformation -Encoding utf8
+Select-String '^(BOUNDARY|CONTROL|MATCHED|TRANSFER|test result)' $log | ForEach-Object {$_.Line}
+```
+
+路径 S 为直接查表，H 为验证后命中，M 为验证失配后查表。每行是一次世界运行，会有相同配置的重复对照。并行日志行的先后不表示分组。CONTROL 按 Lean、BareVerify、Cached、Recover、Calibrate 排列，TRANSFER 按 Lean、BareVerify、Calibrate，MATCHED 按 Matched、Commit、Quit。BOUNDARY 的 before 和 at 是相邻批长的稳定净额，changed 与 end 为第四单发生变化时的对应批长和 24 单净额。
+
+总费包含安装 setup、逐单 costs、退出 tail。direct 和 checked 是审计器给不同策略保留的参考数；全账本从 VM 返回每单支出与收款，压缩策略只返回两路估值。固定策略和校准策略由行动路径检验，不把审计器解读当成个体可见信息。当前买方固定单价、固定验证费、相同标签、行数不变，结果不代表个体已经能预知未来价格或任务量。
