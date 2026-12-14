@@ -358,7 +358,7 @@ fn archive_decide() {
 }
 
 fn carry_program(t: &Tagged, last: bool) -> Program {
-    let mut p = if last {
+    let p = if last {
         let gate: Vec<u8> = (0..=128)
             .map(|k| u8::from((64..=68).contains(&k)))
             .collect();
@@ -366,6 +366,10 @@ fn carry_program(t: &Tagged, last: bool) -> Program {
     } else {
         group_program(t, 32, true)
     };
+    import_counter(p)
+}
+
+fn import_counter(mut p: Program) -> Program {
     let plan = p.functions[0]
         .blocks
         .iter_mut()
@@ -553,4 +557,83 @@ pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
             ends.map(|s| s.wrong / s.buy)
         );
     }
+}
+
+fn stage_gate(stage: usize, extend: &[usize]) -> Vec<u8> {
+    let range = [17..=17, 33..=34, 48..=51][stage].clone();
+    (0..=32 * (stage + 1))
+        .map(|k| {
+            if extend.contains(&k) {
+                2
+            } else {
+                u8::from(range.contains(&k))
+            }
+        })
+        .collect()
+}
+
+fn stage_program(t: &Tagged, stage: usize, extend: &[usize]) -> Program {
+    let root = decision(t, &stage_gate(stage, extend));
+    if stage == 0 {
+        root
+    } else {
+        import_counter(root)
+    }
+}
+
+fn test_stages(gates: [&[usize]; 3], paths: &[&[usize]]) -> [i64; 3] {
+    let t = tagged();
+    let programs = [0, 1, 2].map(|i| stage_program(&t, i, gates[i]));
+    for (i, p) in programs.iter().enumerate() {
+        let gate = stage_gate(i, gates[i]);
+        let vm = isolated(p.clone(), 8);
+        for k in 0..=32 {
+            let mut tape = sample(&t, k);
+            for old in 0..=32 * i {
+                if i > 0 {
+                    tape.push(old as u8);
+                }
+                let out = isolated_bytes(&vm, &tape);
+                assert_eq!(out[32..], [(old + k) as u8, gate[old + k]]);
+                if i > 0 {
+                    tape.pop();
+                }
+            }
+        }
+    }
+    let raw = [8, 120].map(|f| paid_batch(Policy::Calibrate, 64, f, &orders(4), 120));
+    let mut cost = [None; 3];
+    for path in paths {
+        let mut seen = 0;
+        for (i, &total) in path.iter().enumerate() {
+            let mut tape = sample(&t, total - seen);
+            let run = |p, input: &[u8]| native(&raw[i % 2], p, [8, 120][i % 2], input);
+            let (before, base) = run(group_program(&t, 32, false), &tape);
+            if i > 0 {
+                tape.push(seen as u8);
+            }
+            let (out, paid) = run(programs[i].clone(), &tape);
+            assert_eq!(out[..32], before);
+            seen = out[32] as usize;
+            assert_eq!(seen, total);
+            assert_eq!(out[33], stage_gate(i, gates[i])[seen]);
+            assert_eq!(out[33] == 2, i + 1 < path.len());
+            assert_eq!(*cost[i].get_or_insert(paid - base), paid - base);
+            println!(
+                "STAGE18 path={path:?} i={i} total={total} action={} delta={}",
+                out[33],
+                paid - base
+            );
+        }
+    }
+    cost.map(Option::unwrap)
+}
+
+#[test]
+fn archive_stages_native() {
+    let costs = test_stages(
+        [&[15, 16, 18, 19], &[31, 32, 35], &[]],
+        &[&[15, 31, 48], &[16, 32, 52], &[18, 33], &[19, 36]],
+    );
+    println!("STAGED18 costs={costs:?}");
 }
