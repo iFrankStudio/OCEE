@@ -15,6 +15,10 @@ enum Strategy {
     Compact,
     Adaptive,
     Refresh,
+    Matched,
+    NoRefresh,
+    Frozen,
+    Blind,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -273,7 +277,11 @@ fn market_root(strategy: Strategy) -> Program {
         vec![i(10, literal(b"code")), i(11, Op::JsonFieldString(2, 10))],
         Terminator::Return { value: 11 },
     ));
-    let refresh = strategy == Strategy::Refresh;
+    let matched = matches!(
+        strategy,
+        Strategy::Matched | Strategy::NoRefresh | Strategy::Frozen | Strategy::Blind
+    );
+    let refresh = matched || strategy == Strategy::Refresh;
     if refresh {
         blocks.push(block(
             "refresh",
@@ -281,7 +289,14 @@ fn market_root(strategy: Strategy) -> Program {
             vec![
                 i(10, Op::ConstU32(3)),
                 i(11, Op::Mod(80, 10)),
-                i(12, Op::ConstU32(0)),
+                i(
+                    12,
+                    Op::ConstU32(if strategy == Strategy::NoRefresh {
+                        3
+                    } else {
+                        0
+                    }),
+                ),
                 i(13, Op::EqU32(11, 12)),
             ],
             branch(13, "inspect", carry(), "source", carry()),
@@ -315,6 +330,18 @@ fn market_root(strategy: Strategy) -> Program {
                         i(19, Op::ConstU32(0)),
                         i(20, Op::EqU32(18, 19)),
                     ];
+                    if matched {
+                        // Equal-width register substitutions leave program size unchanged.
+                        q.instructions
+                            .splice(0..0, [i(70, Op::ConstU32(8)), i(71, Op::ConstU32(0))]);
+                        for inst in &mut q.instructions {
+                            match &mut inst.op {
+                                Op::Add(a, 14) if strategy == Strategy::Frozen => *a = 70,
+                                Op::Sub(_, b) if strategy == Strategy::Blind => *b = 71,
+                                _ => {}
+                            }
+                        }
+                    }
                     q.terminator = branch(
                         20,
                         if refresh { "refresh" } else { "source" },
@@ -597,8 +624,29 @@ fn market_probability_boundary() {
 
 #[test]
 fn market_price() {
-    for strategy in [Strategy::Compact, Strategy::Adaptive, Strategy::Refresh] {
+    price_panel(&[Strategy::Compact, Strategy::Adaptive, Strategy::Refresh]);
+}
+
+#[test]
+fn market_price_ablation() {
+    price_panel(&[
+        Strategy::Matched,
+        Strategy::NoRefresh,
+        Strategy::Frozen,
+        Strategy::Blind,
+    ]);
+}
+
+fn price_panel(strategies: &[Strategy]) {
+    let mut cold = None;
+    let mut size = None;
+    for &strategy in strategies {
+        let matched = strategies[0] == Strategy::Matched;
         let root = market_root(strategy);
+        if matched {
+            let len = root.canonical_bytes().len();
+            assert_eq!(*size.get_or_insert(len), len);
+        }
         for (name, tape, fees) in [
             ("low", [1; 8], [8; 8]),
             ("high", [1; 8], [120; 8]),
@@ -614,14 +662,26 @@ fn market_price() {
                     .windows(2)
                     .filter(|pair| pair[0] != pair[1])
                     .count();
-                let k = if strategy == Strategy::Compact {
+                let k = if matches!(strategy, Strategy::Compact | Strategy::Frozen) {
                     3
                 } else {
                     119 / (29 + last)
                 };
-                let buy = k * (n - c) > n || (strategy == Strategy::Refresh && n > 0 && n % 3 == 0);
+                let refresh = matches!(
+                    strategy,
+                    Strategy::Refresh | Strategy::Matched | Strategy::Frozen | Strategy::Blind
+                );
+                let weight = if strategy == Strategy::Blind {
+                    n
+                } else {
+                    n - c
+                };
+                let buy = k * weight > n || (refresh && n > 0 && n % 3 == 0);
                 let r = visit(&root, n as u8, v, &history, fees[n]);
                 assert_eq!(r.inspect, buy);
+                if matched && n == 0 {
+                    assert_eq!(*cold.get_or_insert(r.cost), r.cost);
+                }
                 if buy {
                     last = fees[n] as usize;
                 }
