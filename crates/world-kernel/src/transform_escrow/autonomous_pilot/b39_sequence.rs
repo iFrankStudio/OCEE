@@ -979,7 +979,7 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
     println!("SUPPORT signal={signal:?}");
     for n in [0, 8, 32, 128, 512] {
         let counts = support_counts(signal, n);
-        let mut stats = [Risk::default(); 3];
+        let mut stats = [Risk::default(); 6];
         let mut total = 0.;
         for k in 0..=n {
             let norm = counts.iter().map(|x| x[k]).sum::<f64>();
@@ -1002,6 +1002,14 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             };
             let plug = rows[index];
             let learned = select_policy(rows, post);
+            let risk = counts
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| advantage(learned, *i as f64 / 100.) < 0.)
+                .map(|(_, x)| x[k])
+                .sum::<f64>()
+                / norm;
+            let worth = advantage(learned, post) > 0.;
             let decisions = [
                 (plug, advantage(plug, index as f64 / 100.) > 0.),
                 (
@@ -1010,7 +1018,16 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
                         .iter()
                         .all(|&i| advantage(plug, i as f64 / 100.) > 0.),
                 ),
-                (learned, advantage(learned, post) > 0.),
+                (learned, worth),
+                (
+                    learned,
+                    worth
+                        && [(post - 0.05).max(0.), (post + 0.05).min(1.)]
+                            .into_iter()
+                            .all(|p| advantage(learned, p) > 0.),
+                ),
+                (learned, worth && risk <= 0.1),
+                (learned, worth && risk <= 0.05),
             ];
             for (i, x) in counts.iter().enumerate() {
                 let p = i as f64 / 100.;
@@ -1021,9 +1038,25 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             }
         }
         assert!((total - 1.).abs() < 1e-9);
-        for s in &stats[..2] {
+        for (s, limit) in stats[4..].iter().zip([0.1, 0.05]) {
+            assert!(s.harmful <= s.buy * limit + 1e-9);
+        }
+        for s in &stats {
             assert!(stats[2].regret <= s.regret + 1e-7);
         }
-        println!("LEARN17 n={n} risk={stats:.5?}");
+        println!("LEARN17 n={n} risk={:.5?}", &stats[..3]);
+        let rates = stats.map(|s| {
+            if s.buy > 0. {
+                Some(s.harmful / s.buy)
+            } else {
+                None
+            }
+        });
+        println!(
+            "GUARD n={n} buy={:.5?} conditional={:.5?} regret={:.5?}",
+            &stats.map(|s| s.buy)[2..],
+            &rates[2..],
+            &stats.map(|s| s.regret)[2..]
+        );
     }
 }
