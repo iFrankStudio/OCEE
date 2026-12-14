@@ -2039,3 +2039,44 @@ fn uncertain_groups(g: usize, adaptive: &[u8], price: f64, pool: &Pool22) {
         );
     }
 }
+
+#[test]
+fn cohort_policy_transfer() {
+    let (_, sw, _) = cohort_inputs();
+    let arrivals = sw.map(|p| opportunities(p, 1024)[1024]);
+    let (_, table) = sampling_plan(1024, 14, 31., 13., &arrivals);
+    assert_eq!(table.len(), 42);
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let program = decision_vm(&table);
+    let vm = isolated(program.clone(), 120);
+    let mut fee = None;
+    for id in (0..42).step_by(2) {
+        for x in [0, 1, 2, 4, 6, 8, 10] {
+            let flag = u8::from(x == 10);
+            let out = isolated_bytes(&vm, &[x, id]);
+            assert_eq!(out, [flag, table[(id + flag) as usize]]);
+            assert!(out[1] >= KEEP || (out[1] < id && out[1] % 2 == 0));
+            if (id == 40 || id == 0) && (x == 10 || x == 1) {
+                let (actual, cost) = native(&raw, program.clone(), 120, &[x, id]);
+                assert_eq!(out, actual);
+                assert_eq!(*fee.get_or_insert(cost - base), cost - base);
+            }
+        }
+    }
+    let price = fee.unwrap() as f64;
+    let mut stable = 0.;
+    for flip in [0., 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.5] {
+        let (value, records, idle) = replay_groups(&table, 2048, price, flip);
+        let net = value - 13. * idle;
+        let old = net + (price - 31.) * records;
+        if flip == 0. {
+            stable = net;
+            assert!((old - 347.412).abs() < 0.001);
+        }
+        if flip == 0.0005 {
+            assert!((old + 298.928).abs() < 0.001);
+        }
+        println!("TRANSFER22 flip={flip} price={price} records={records:.5} idle={idle:.5} net={net:.5} mix={:.5}",(stable+net)/2.);
+    }
+}
