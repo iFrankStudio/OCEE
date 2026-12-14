@@ -485,6 +485,29 @@ pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
     ] {
         solve(stages, base, mode, fees, true);
     }
+    for (name, prices) in [
+        ("shared", [113., 123., 129., 135.]),
+        ("dedicated", [366., 376., 382., 388.]),
+    ] {
+        let mut first = None;
+        let mut last = 0.;
+        for groups in 1..=8 {
+            let scale = groups as f64;
+            let fees = prices.map(|x| x / scale);
+            let trace = matches!(groups, 1 | 2 | 4 | 8);
+            let net = scale * solve(stages, base, name, fees, trace);
+            let single = scale * 245.659156 - prices[0];
+            assert!(net + 1e-5 >= single && net.max(0.) + 1e-8 >= last);
+            if net > 0. {
+                first.get_or_insert(groups);
+            }
+            last = net.max(0.);
+            if trace {
+                println!("SCALE18 mode={name} groups={groups} single={single:.5} net={net:.5} chosen={last:.5}");
+            }
+        }
+        println!("FIRST18 mode={name} groups={first:?}");
+    }
     let measured = [114., 125., 131., 137.];
     let fit = |extra: f64, trace| solve(stages, base, "actual", measured.map(|x| x + extra), trace);
     for fraction in [0., 0.02, 0.05, 0.08, 0.09, 0.10, 1.] {
