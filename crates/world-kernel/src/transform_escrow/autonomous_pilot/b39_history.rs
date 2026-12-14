@@ -706,6 +706,7 @@ fn after_forecast(options: &[OptionPay], accuracy: f64) -> [(f64, usize, usize);
 }
 
 fn forecast_price(options: &[OptionPay], blind: f64, perfect: f64) {
+    learn_quality(options, blind);
     let incremental = |accuracy: f64| {
         let [short, long] = after_forecast(options, accuracy);
         (short.0 + long.0) / 2. - blind - IMPORT
@@ -731,4 +732,53 @@ fn forecast_price(options: &[OptionPay], blind: f64, perfect: f64) {
     }
     assert!(incremental(lo) <= 0. && incremental(hi) > 0.);
     println!("QUALITY19 lo={lo:.10} hi={hi:.10}");
+}
+
+// The horizon counts independent contracts with the same forecaster.
+// One purchased forecast supplies one correctness observation after settlement.
+fn learn_quality(options: &[OptionPay], blind: f64) {
+    let reward = |p| {
+        let [a, b] = after_forecast(options, p);
+        (a.0 + b.0) / 2. - blind - IMPORT
+    };
+    let rates = [0.6_f64, 0.95];
+    let oracle = rates.map(|p| reward(p).max(0.) / 2.).iter().sum::<f64>();
+    let immediate = reward((rates[0] + rates[1]) / 2.);
+    let mut beliefs = vec![];
+    for n in 0..64 {
+        let mut row = vec![];
+        for k in 0..=n {
+            let w = rates.map(|p| p.powi(k) * (1. - p).powi(n - k));
+            let p = (w[0] * rates[0] + w[1] * rates[1]) / (w[0] + w[1]);
+            row.push((p, reward(p)));
+        }
+        beliefs.push(row);
+    }
+    let mut first = None;
+    let mut previous = 0.;
+    for horizon in 1usize..=64 {
+        let mut next = vec![(0., 0.); horizon + 1];
+        for row in beliefs[..horizon].iter().rev() {
+            // Ascending k keeps both next-period successors intact.
+            for (k, &(p, now)) in row.iter().enumerate() {
+                let net = now + p * next[k + 1].0 + (1. - p) * next[k].0;
+                let reads = 1. + p * next[k + 1].1 + (1. - p) * next[k].1;
+                next[k] = if net > 0. { (net, reads) } else { (0., 0.) };
+            }
+        }
+        let (net, reads) = next[0];
+        let upper = oracle * horizon as f64;
+        assert!(net >= previous - 1e-8 && net <= upper + 1e-8 && reads <= horizon as f64 + 1e-8);
+        if horizon == 1 {
+            assert!((net - immediate.max(0.)).abs() < 1e-8);
+        }
+        previous = net;
+        if net > 0. {
+            first.get_or_insert(horizon);
+        }
+        if horizon.is_power_of_two() || first == Some(horizon) {
+            println!("TRIAL19 horizon={horizon} immediate={immediate:.5} net={net:.5} reads={reads:.5} oracle={upper:.5}");
+        }
+    }
+    println!("FIRST19 trial={first:?}");
 }
