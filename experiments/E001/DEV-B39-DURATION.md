@@ -208,3 +208,20 @@ foreach($history in 'HH--H','HH--HH---H'){
     Write-Host $history $total ($cheap/$total) ($gain/$total)
 }
 ```
+
+## 12q 对先验强度的敏感性
+
+冻结 12p 数据和算法。两行先验均改为 Beta(α,α)，保持初始均值不动，只改变强度。用 α=0.25、0.5、1、2、4、8 检查两个历史的三批配对净差是否保持同号。共 1728 个加权组合。额外核对定向测试合并的 365 批原生账本。
+
+将 12p 的 counts 四个初值全部改成 $alpha，外层循环遍历下表。差值均为买入减暂停，单位 A。
+
+|α|HH--H|HH--HH---H|
+|---:|---:|---:|
+|0.25|−26.35|−605.43|
+|0.5|−28.12|−529.55|
+|1|−12.91|−404.57|
+|2|20.87|−236.92|
+|4|60.19|−67.38|
+|8|91.65|62.20|
+
+12k 核账脚本将 $log 改为 B39-12-all.log 和 B39-12o2.log 两个本地路径的数组，批次数 365，交易数 8760，输出 B39-12-q.csv。第二份日志用 `cargo test --offline --locked -p ocee-world-kernel --lib -- duration_evidence duration_optional duration_phase --nocapture --test-threads=3` 生成。
