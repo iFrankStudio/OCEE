@@ -660,6 +660,7 @@ fn sequence_continue() {
     let mut renew = vec![false; full.len()];
     let mut pooled = check.clone();
     let mut retained = 0.;
+    let mut stopped = vec![];
     for (i, s) in prefix.into_iter().enumerate() {
         let mass = s.iter().flatten().sum::<f64>() / 2.;
         if mass == 0. {
@@ -684,6 +685,9 @@ fn sequence_continue() {
             for (dst, x) in pooled.iter_mut().zip(end) {
                 add_mass(dst, x);
             }
+        }
+        if !renew[i] {
+            stopped.push(s.map(|r| r[0] + r[1]));
         }
         branches.push((mass, stop, read));
     }
@@ -714,6 +718,21 @@ fn sequence_continue() {
             assert!(loss >= -1e-9);
             println!("FORGET loss={loss} net={}", optional - loss);
             verify_signal(&table, &renew, fee);
+            let early_pay = evaluate_history(&menu, &stopped, &stopped).pay;
+            let late_pay = evaluate_history(&menu, &x, &x).pay;
+            let rates = [0, 1].map(|j| x.iter().map(|row| row[j]).sum::<f64>());
+            let net = [0, 1].map(|j| {
+                let skip = stopped.iter().map(|row| row[j]).sum::<f64>();
+                assert!((skip + rates[j] - 1.).abs() < 1e-9);
+                targets * (early_pay[j] + late_pay[j]) - 182. - fee * rates[j]
+            });
+            let mixture = |p: f64| p * net[0] + (1. - p) * net[1];
+            assert!((mixture(0.5) - (optional - loss)).abs() < 1e-8);
+            let threshold = -net[1] / (net[0] - net[1]);
+            println!(
+                "STRESS rates={rates:?} net={net:?} threshold={threshold} values={:?}",
+                [0.45, 0.49, 0.50, 0.51, 0.55].map(mixture)
+            );
         }
         println!("CONT targets={targets} fee={fee} prob={prob:.6} early={early:.5} all={all:.5} optional={optional:.5} chosen={:.5}",optional.max(0.));
     }
