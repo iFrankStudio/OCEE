@@ -214,6 +214,9 @@ fn experiment(options: &[OptionPay], blind: f64, fee: f64, expected: f64) {
         let model = Model::new(options, blind, size);
         if size == 2048 {
             hidden(&model, fee);
+            if fee == SHARED_UPDATE {
+                sample_rates(&model);
+            }
         }
         for h in SWITCH {
             let policy = solve20(&model, h, fee, 64);
@@ -306,4 +309,144 @@ fn hidden(model: &Model, fee: f64) {
         "HEAD20 fee={fee} upper={oracle:.5} best={best:.5} room={:.5}",
         oracle - best
     );
+}
+
+fn draw(seed: &mut u64) -> f64 {
+    *seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+    let mut x = *seed;
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    ((x ^ (x >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+#[derive(Default, Clone, Copy)]
+struct Moments {
+    sum: f64,
+    squares: f64,
+}
+impl Moments {
+    fn add(&mut self, x: f64) {
+        self.sum += x;
+        self.squares += x * x;
+    }
+    fn stats(self, n: f64) -> (f64, f64) {
+        let mean = self.sum / n;
+        (
+            mean,
+            ((self.squares / n - mean * mean).max(0.) / (n - 1.)).sqrt(),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Filter {
+    Mean,
+    Equal,
+    Evidence,
+    Adaptive,
+}
+
+fn trajectory(
+    model: &Model,
+    policies: &[Policy20],
+    mode: Filter,
+    h: f64,
+    tape: &[f64],
+) -> [f64; 3] {
+    let (mut q, mut fast, mut truth) = ([0.5; 2], 0.5, 0.5);
+    let (mut net, mut count) = (0., 0.);
+    let scale = model.size() as f64;
+    for (t, &u) in tape.iter().enumerate() {
+        let i = (((1. - fast) * q[0] + fast * q[1]) * scale).round() as usize;
+        let index = if matches!(mode, Filter::Adaptive) {
+            (fast * 8.).round() as usize
+        } else {
+            4
+        };
+        let policy = &policies[index];
+        let action = policy.actions[tape.len() - 1 - t][i];
+        if action != Action20::Wait {
+            let [a, b] = model.reward[i];
+            net += (1. - truth) * a + truth * b;
+        }
+        let mut event = 0;
+        if action == Action20::Verify {
+            net -= policy.fee;
+            count += 1.;
+            let correct = u < accuracy(truth);
+            event = if correct { 2 } else { 1 };
+            if matches!(mode, Filter::Evidence | Filter::Adaptive) {
+                let likelihood = q.map(|x| {
+                    if correct {
+                        accuracy(x)
+                    } else {
+                        1. - accuracy(x)
+                    }
+                });
+                fast = fast * likelihood[1] / ((1. - fast) * likelihood[0] + fast * likelihood[1]);
+            }
+        }
+        // Truth is only used to integrate payoffs and sample the paid observation.
+        truth = steps(truth, h)[event];
+        if matches!(mode, Filter::Mean) {
+            q = [(steps(q[0], policy.h)[event] * scale).round() / scale; 2];
+        } else {
+            q = [
+                steps(q[0], HAZARDS[0])[event],
+                steps(q[1], HAZARDS[1])[event],
+            ];
+        }
+    }
+    [net, count, fast]
+}
+
+fn sample_rates(model: &Model) {
+    let policies: Vec<_> = (0..=8)
+        .map(|i| {
+            solve20(
+                model,
+                HAZARDS[0] + (HAZARDS[1] - HAZARDS[0]) * i as f64 / 8.,
+                SHARED_UPDATE,
+                64,
+            )
+        })
+        .collect();
+    let mut seed = 20261214;
+    let n = 32768;
+    for h in HAZARDS {
+        let mut totals = [[Moments::default(); 4]; 4];
+        for _ in 0..n {
+            let tape: [f64; 64] = std::array::from_fn(|_| draw(&mut seed));
+            let mut reference = 0.;
+            for (index, mode) in [
+                Filter::Mean,
+                Filter::Equal,
+                Filter::Evidence,
+                Filter::Adaptive,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let [net, count, fast] = trajectory(model, &policies, mode, h, &tape);
+                if index == 0 {
+                    reference = net;
+                }
+                for (m, x) in totals[index]
+                    .iter_mut()
+                    .zip([net, net - reference, count, fast])
+                {
+                    m.add(x);
+                }
+            }
+        }
+        let exact = replay(model, &policies[4], h).net;
+        for (i, row) in totals.into_iter().enumerate() {
+            let [(net, se), (diff, paired), (checks, _), (weight, _)] =
+                row.map(|m| m.stats(n as f64));
+            if i == 0 {
+                assert!((net - exact).abs() <= 5. * se);
+            }
+            println!("FILTER20 h={h} i={i} net={net:.4} se={se:.4} diff={diff:.4} paired={paired:.4} checks={checks:.4} fast={weight:.5}");
+        }
+    }
 }
