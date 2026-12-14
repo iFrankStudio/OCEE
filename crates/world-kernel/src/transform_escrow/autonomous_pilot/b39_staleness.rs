@@ -465,3 +465,6 @@ fn staleness_link() {
     run_link(6, 1, 244., 1, 3);
     run_link(15, 2, 202., 3, 1);
 }
+
+#[path = "b39_allocation.rs"]
+mod allocation;
