@@ -356,6 +356,26 @@ fn schedule(
     expected_conflicts: usize,
     previous: Option<bool>,
 ) -> Vec<u64> {
+    compare(
+        start_limit,
+        contention,
+        budget,
+        expected_rounds,
+        expected_conflicts,
+        previous.unwrap_or(false),
+        previous.is_some(),
+    )
+    .0
+}
+fn compare(
+    start_limit: u32,
+    contention: bool,
+    budget: u64,
+    expected_rounds: usize,
+    expected_conflicts: usize,
+    prior: bool,
+    memory: bool,
+) -> (Vec<u64>, u64) {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
@@ -364,10 +384,9 @@ fn schedule(
     gate(&mut p, "retry", "get1", 2100);
     let mut root = super::cycles::cycling_root(p);
     gate(&mut root, "round", "get0", start_limit);
-    if previous.is_some() {
+    if memory {
         remember_retry(&mut root);
     }
-    let prior = previous == Some(true);
 
     let mut t = Trial::with_budget(root.clone(), tool.clone(), true, budget);
     let mut data = original_input();
@@ -453,7 +472,7 @@ fn schedule(
             break;
         }
     }
-    println!("B39_FINITE previous={previous:?} limit={start_limit} contention={contention} budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
+    println!("B39_FINITE prior={prior} memory={memory} limit={start_limit} contention={contention} budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
     assert_eq!(
         (rounds, conflicts, calls),
         (expected_rounds, expected_conflicts, 2 * expected_rounds)
@@ -461,7 +480,7 @@ fn schedule(
     assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
     assert_eq!(t.w.state.objects["/self/active"].version, 0);
     t.check(outputs);
-    balances
+    (balances, budget - t.fees)
 }
 
 #[test]
@@ -542,5 +561,24 @@ fn budget_retry_memory() {
             let observed = schedule(2150, false, third + 2250, 3, 1, Some(true));
             assert_eq!(observed[index + 1], 2250);
         }
+    }
+}
+
+#[test]
+fn budget_equal_allocation() {
+    for (limit, memory) in [(2150, false), (2387, false), (2150, true)] {
+        let mut completed = 0;
+        let mut remaining = 0;
+        for prior in [false, true] {
+            for contention in [false, true] {
+                let skip = prior && (memory || limit == 2387);
+                let rounds = if skip || (prior && contention) { 1 } else { 2 };
+                let conflicts = usize::from(prior) + usize::from(contention && !skip);
+                let (_, left) = compare(limit, contention, 6243, rounds, conflicts, prior, memory);
+                completed += rounds;
+                remaining += left;
+            }
+        }
+        println!("B39_ALLOCATION limit={limit} memory={memory} completed={completed} remaining={remaining}");
     }
 }
