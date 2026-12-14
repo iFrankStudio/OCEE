@@ -20,6 +20,7 @@ enum Strategy {
     Frozen,
     Blind,
     Decay,
+    Recent,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -278,6 +279,38 @@ fn market_root(strategy: Strategy) -> Program {
         vec![i(10, literal(b"code")), i(11, Op::JsonFieldString(2, 10))],
         Terminator::Return { value: 11 },
     ));
+    if strategy == Strategy::Recent {
+        // Leading one encodes length. Low bits hold up to three change flags.
+        let mut shift = [0u8; 16];
+        let mut buy = [0u8; 16];
+        for state in 1..16u8 {
+            let samples = state.ilog2() + 1;
+            let changes = state.count_ones() - 1;
+            shift[state as usize] = if state < 8 {
+                state * 2
+            } else {
+                8 | ((state & 3) * 2)
+            };
+            buy[state as usize] = u8::from(3 * (samples - changes) > samples);
+        }
+        let choose = blocks.iter_mut().find(|q| q.id == "choose").unwrap();
+        // Cold path starts with no observed transitions (register 10 = 1).
+        if let Terminator::Branch { true_args, .. } = &mut choose.terminator {
+            true_args[1] = 10;
+        }
+        let q = blocks.iter_mut().find(|q| q.id == "decide").unwrap();
+        q.instructions = vec![
+            i(10, literal(&shift)),
+            i(11, Op::ByteAt(10, 81)),
+            i(12, literal(&buy)),
+            i(13, Op::ByteAt(12, 81)),
+            i(14, Op::ConstU32(1)),
+            i(15, Op::EqU32(13, 14)),
+        ];
+        let mut args = carry();
+        args[1] = 11; // compare adds one only for a changed value
+        q.terminator = branch(15, "inspect", args.clone(), "source", args);
+    }
     let matched = matches!(
         strategy,
         Strategy::Matched | Strategy::NoRefresh | Strategy::Frozen | Strategy::Blind
@@ -415,6 +448,17 @@ struct Record {
 }
 
 fn visit(root: &Program, index: u8, value: u8, previous: &[u8], fee: u64) -> Record {
+    visit_checked(root, index, value, previous, fee, None)
+}
+
+fn visit_checked(
+    root: &Program,
+    index: u8,
+    value: u8,
+    previous: &[u8],
+    fee: u64,
+    recent: Option<u8>,
+) -> Record {
     let version = u64::from(index) + 7;
     let nonce = [index + 1; 16];
     let order = TableDemand {
@@ -551,7 +595,10 @@ fn visit(root: &Program, index: u8, value: u8, previous: &[u8], fee: u64) -> Rec
     assert_eq!(lookup, !inspect || changed);
     let n = previous.first().copied().unwrap_or(0) + 1;
     let c = previous.get(1).copied().unwrap_or(0) + u8::from(changed);
-    assert_eq!(memory[..31], [vec![n, c], vec![value; 29]].concat());
+    assert_eq!(
+        memory[..31],
+        [vec![n, recent.unwrap_or(c)], vec![value; 29]].concat()
+    );
     Record {
         inspect,
         lookup,
@@ -694,7 +741,10 @@ fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [
                     .windows(2)
                     .filter(|pair| pair[0] != pair[1])
                     .count();
-                let k = if matches!(strategy, Strategy::Compact | Strategy::Frozen) {
+                let k = if matches!(
+                    strategy,
+                    Strategy::Compact | Strategy::Recent | Strategy::Frozen
+                ) {
                     3
                 } else {
                     119 / (29 + last)
@@ -708,9 +758,17 @@ fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [
                 } else {
                     n - c
                 };
-                let buy = strategy != Strategy::Search && k * weight > n
+                let mut buy = (strategy != Strategy::Search && k * weight > n)
                     || (refresh && n > 0 && n % 3 == 0);
-                let r = visit(&root, n as u8, v, &history, fees[n]);
+                let recent = (strategy == Strategy::Recent).then(|| {
+                    let past = &tape[n.saturating_sub(4)..n];
+                    let repeats = past.windows(2).filter(|p| p[0] == p[1]).count();
+                    buy = n > 0 && 3 * (1 + repeats) >= past.len() + 1;
+                    tape[n.saturating_sub(3)..=n]
+                        .windows(2)
+                        .fold(1u8, |state, p| 2 * state + u8::from(p[0] != p[1]))
+                });
+                let r = visit_checked(&root, n as u8, v, &history, fees[n], recent);
                 assert_eq!(r.inspect, buy);
                 if matched && n == 0 {
                     assert_eq!(*cold.get_or_insert(r.cost), r.cost);
@@ -720,7 +778,10 @@ fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [
                 } else if strategy == Strategy::Decay {
                     last = (last + 8) / 2;
                 }
-                if matches!(strategy, Strategy::Search | Strategy::Compact) {
+                if matches!(
+                    strategy,
+                    Strategy::Search | Strategy::Recent | Strategy::Compact
+                ) {
                     assert_eq!(r.memory.len(), 31);
                 } else {
                     assert_eq!(r.memory[31..], [last as u8]);
@@ -777,6 +838,7 @@ fn market_mixed() {
             Strategy::Compact,
             Strategy::Adaptive,
             Strategy::Decay,
+            Strategy::Recent,
         ],
         &panel,
     );
