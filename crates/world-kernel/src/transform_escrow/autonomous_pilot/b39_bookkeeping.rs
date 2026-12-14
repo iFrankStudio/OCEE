@@ -708,3 +708,78 @@ fn contract_policy_signal() {
         }
     }
 }
+
+// Value from the next contract onward, conditional on the next speed.
+fn lock_values(t: usize, h: f64) -> Vec<[f64; 2]> {
+    let mut v = vec![[0.; 2]; t + 1];
+    for k in 1..=t {
+        let future = change(v[k - 1], h);
+        v[k] = [0, 1].map(|j| advantage(1, j) + future[j]);
+    }
+    v
+}
+
+#[test]
+fn contract_policy_cap() {
+    let h = 0.001;
+    for (t, l, u, fee) in [(128, 2, 14, 28), (256, 5, 15, 30)] {
+        let v = lock_values(t, h);
+        let reference = stopped(&weighted(l, u, 4), code(0, l, u), h)[t / 128 - 1];
+        let mut active = vec![[0.; 2]; (l + u - 1) as usize];
+        active[(l - 1) as usize] = [0.5; 2];
+        let mut paid = 0.;
+        let mut gross = 0.;
+        let mut quantiles = [0; 3];
+        for d in 1..=t {
+            let tail = active.iter().flatten().sum::<f64>();
+            paid += tail;
+            for (q, cut) in quantiles.iter_mut().zip([0.5, 0.05, 0.01]) {
+                if tail > cut {
+                    *q = d;
+                }
+            }
+            let mut next = vec![[0.; 2]; active.len()];
+            let value = |w: [f64; 2]| w[0] * v[t - d][0] + w[1] * v[t - d][1];
+            for (i, w) in active.iter().enumerate() {
+                for step in [-4, 1] {
+                    let after = change(
+                        [0, 1].map(|j| {
+                            let p = EXIT_PROBS[0][j];
+                            w[j] * if step == 1 { p } else { 1. - p }
+                        }),
+                        h,
+                    );
+                    let dest = i as i16 + step;
+                    if dest >= next.len() as i16 {
+                        gross += value(after);
+                    } else if dest >= 0 {
+                        for j in 0..2 {
+                            next[dest as usize][j] += after[j];
+                        }
+                    }
+                }
+            }
+            active = next;
+            let keep = gross - paid * fee as f64;
+            if [4, 8, 12, 16, 24, 32, 48, 64, t].contains(&d) {
+                let mut candidate = keep;
+                let mut best = (keep, u);
+                for (i, w) in active.iter().enumerate().rev() {
+                    candidate += value(*w);
+                    if candidate > best.0 {
+                        best = (candidate, i as i16 - l + 1);
+                    }
+                }
+                println!(
+                    "CAP21 t={t} limit={d} mean={paid:.3} keep={keep:.3} best={:.3} threshold={}",
+                    best.0, best.1
+                );
+            }
+            if d == t {
+                assert!((reference.records - paid).abs() < 1e-8);
+                assert!((reference.net(fee) - keep).abs() < 1e-7);
+                println!("TAIL21 t={t} quantiles={quantiles:?}");
+            }
+        }
+    }
+}
