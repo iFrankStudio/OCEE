@@ -2809,6 +2809,7 @@ struct Budget25 {
 
 #[derive(Default)]
 struct Plan25 {
+    action: u8,
     net: f64,
     batches: f64,
     fixed: [f64; 4],
@@ -2824,6 +2825,7 @@ impl Budget25 {
             let v = (0..4).map(|j| w[j] * self.returns[j][a]).sum::<f64>();
             if v > out.net {
                 out.net = v;
+                out.action = a as u8;
                 out.realized = self.returns.map(|row| row[a]);
             }
         }
@@ -2934,5 +2936,131 @@ fn cohort_policy_cold25() {
                 }
             }
         }
+    }
+}
+
+struct Leaf25 {
+    counts: Vec<u8>,
+    action: u8,
+    weights: [f64; 4],
+}
+
+impl Budget25 {
+    fn compile(
+        &self,
+        w: [f64; 4],
+        path: &mut Vec<u8>,
+        table: &mut Vec<u8>,
+        leaves: &mut Vec<Leaf25>,
+    ) -> u8 {
+        let plan = self.plan(w, 3 - path.len());
+        if plan.batches == 0. {
+            leaves.push(Leaf25 {
+                counts: path.clone(),
+                action: plan.action,
+                weights: w,
+            });
+            return 248 + plan.action;
+        }
+        let mut row = [0; 8];
+        for (c, cell) in row.iter_mut().enumerate() {
+            path.push(c as u8);
+            let child = [0, 1, 2, 3].map(|j| w[j] * self.likelihood[j][c]);
+            *cell = self.compile(child, path, table, leaves);
+            path.pop();
+        }
+        if let Some(i) = table.chunks_exact(8).position(|v| v == row) {
+            return (8 * i) as u8;
+        }
+        let offset = table.len();
+        assert!(offset < 248);
+        table.extend(row);
+        offset as u8
+    }
+}
+
+fn controller25(table: &[u8], start: u8) -> Program {
+    let mut root = resident_screen(table);
+    let blocks = &mut root.functions[0].blocks;
+    blocks.retain(|b| b.id != "first" && b.id != "last");
+    let ins = |id, op| Instruction { id, op };
+    for block in blocks {
+        match (&*block.id, &mut block.terminator) {
+            ("entry", Terminator::Jump { args, .. }) => {
+                block.instructions[4].op = Op::ConstU32(start as u32);
+                block.instructions[5].op = Op::ConstU32(248);
+                args[8] = 5;
+            }
+            ("head", Terminator::RepeatBounded { limit, .. }) => *limit = 3,
+            ("check", term) => {
+                block.instructions = vec![
+                    ins(12, Op::ByteAt(11, 2)),
+                    ins(13, Op::Add(9, 12)),
+                    ins(14, Op::ByteAt(8, 13)),
+                    ins(15, Op::Div(14, 6)),
+                    ins(16, Op::EqU32(15, 1)),
+                ];
+                *term = Terminator::Branch {
+                    condition: 16,
+                    if_true: "head".into(),
+                    true_args: vec![1, 2, 3, 4, 5, 6, 7, 8, 14, 10],
+                    if_false: "end".into(),
+                    false_args: vec![14],
+                };
+            }
+            ("read" | "off" | "end", _) => (),
+            _ => unreachable!(),
+        }
+    }
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_controller25() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let drift = [0., 0.001, 0.01, 0.05];
+    let (write, read) = price25();
+    for n in [128, 512] {
+        let budget = Budget25 {
+            cost: 8. * (write + read),
+            likelihood: drift.map(|d| changes25(&study, entry, d, 8)),
+            returns: drift.map(|d| {
+                let mut total = [0.; 3];
+                for s in 0..n {
+                    let gains = available25(&study, entry, d, read, s);
+                    for j in 0..3 {
+                        total[j] += gains[j];
+                    }
+                }
+                total
+            }),
+        };
+        let prior = [0.25; 4];
+        let plan = budget.plan(prior, 3);
+        let mut leaves = vec![];
+        let mut table = vec![];
+        let start = budget.compile(prior, &mut vec![], &mut table, &mut leaves);
+        let root = controller25(&table, start);
+        let mut setup = None;
+        let (mut mass, mut batches, mut value, mut extra) = (0., 0., 0., 0.);
+        for leaf in &leaves {
+            let trace: Vec<_> = leaf.counts.iter().map(|&c| (c, 0, Some(0))).collect();
+            let (install, run) = run_delayed(root.clone(), false, &trace, 248 + leaf.action);
+            assert_eq!(*setup.get_or_insert(install), install);
+            let p = leaf.weights.iter().sum::<f64>();
+            mass += p;
+            batches += p * trace.len() as f64;
+            extra += p * (run as f64 + write * trace.len() as f64);
+            for j in 0..4 {
+                value += leaf.weights[j] * budget.returns[j][leaf.action as usize];
+            }
+        }
+        value -= batches * budget.cost;
+        assert!((mass - 1.).abs() < 1e-9 && (batches - plan.batches).abs() < 1e-9);
+        assert!((value - plan.net).abs() < 1e-7);
+        let install = setup.unwrap();
+        println!("CTRL25 n={n} paths={} bytes={} setup={install} extra={extra:.5} before={value:.5} after={:.5}",leaves.len(),table.len(),value-extra-install as f64);
     }
 }
