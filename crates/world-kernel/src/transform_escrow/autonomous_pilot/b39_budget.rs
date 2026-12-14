@@ -332,8 +332,13 @@ fn budget_stale_balance() {
     assert_eq!(eval(3632, 1867, true).outcome, Outcome::Complete);
 }
 
-#[test]
-fn budget_across_rounds() {
+fn sequence(
+    start_limit: u32,
+    contention: bool,
+    budget: u64,
+    expected_rounds: usize,
+    expected_conflicts: usize,
+) -> Vec<u64> {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
     let mut p = committed_root(publisher(
         packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
@@ -341,104 +346,117 @@ fn budget_across_rounds() {
     ));
     gate(&mut p, "retry", "get1", 2100);
     let mut root = super::cycles::cycling_root(p);
-    gate(&mut root, "round", "get0", 2150);
-    let simulate = |budget: u64, expected_rounds: usize, expected_conflicts: usize| {
-        let mut t = Trial::with_budget(root.clone(), tool.clone(), true, budget);
-        let mut data = original_input();
-        let mut rule = Rule::FirstPlusLength;
-        t.write(PAIR, packet(rule, &data));
-        t.write("/self/active", t.root.as_bytes().to_vec());
-        let mut balances = vec![];
-        let mut outputs = vec![];
-        let mut rounds = 0;
-        let mut conflicts = 0;
-        let mut calls = 0;
-        let mut reads = 0;
-        while t.w.state.step < 32 {
-            let version = t.w.state.objects[PAIR].version;
-            let r = t.w.tick_autonomous(ORGANISM_ID);
-            assert_eq!(r, t.replay.tick_autonomous(ORGANISM_ID));
-            assert_eq!(r.a_credited, 0);
-            t.fees += r.gas_charged + r.vm_gas_charged;
-            let action = t.w.audit.last().unwrap().action.clone();
-            if !matches!(action, Some(Action::Write { .. })) {
-                assert_eq!(r.code, Code::Ok);
-            }
-            match action {
-                Some(Action::Read { key, .. }) if key == STATUS => {
-                    let balance = serde_json::from_slice::<serde_json::Value>(&r.payload).unwrap()
-                        ["a_available"]
-                        .as_u64()
-                        .unwrap();
-                    assert_eq!(balance, budget - t.fees);
-                    balances.push(balance);
-                }
-                Some(Action::Read { key, .. }) => {
-                    assert_eq!(key, META);
-                    reads += 1;
-                    if reads == 2 {
-                        data[0] = 99;
-                        t.write(PAIR, packet(rule, &data));
-                    }
-                }
-                Some(Action::Write {
-                    key,
-                    bytes,
-                    expected_version,
-                    ..
-                }) => {
-                    assert_eq!(key, PAIR);
-                    if expected_version != Some(version) {
-                        assert_eq!(r.code, Code::Conflict);
-                        conflicts += 1;
-                    } else {
-                        assert_eq!(r.code, Code::Ok);
-                        rule = if rule == Rule::First {
-                            Rule::FirstPlusLength
-                        } else {
-                            Rule::First
-                        };
-                        assert_eq!(bytes, packet(rule, &data));
-                        outputs.extend(rule.outputs(&data, 0, 24));
-                        rounds += 1;
-                    }
-                }
-                Some(Action::Exec {
-                    program_hash,
-                    input,
-                    ..
-                }) => {
-                    assert_eq!(program_hash, t.tool);
-                    let offset = 96 * (calls % 2);
-                    let mut expected = rule.descriptor();
-                    expected.push(offset as u8);
-                    expected.extend(&data[..offset + 96]);
-                    assert_eq!(input, expected);
-                    calls += 1;
-                }
-                None => {}
-                _ => panic!("unexpected multi-round action"),
-            }
-            if t.w.state.organisms[&ORGANISM_ID]
-                .vm_continuation
-                .as_ref()
-                .is_some_and(|c| c.finished)
-            {
-                break;
-            }
+    gate(&mut root, "round", "get0", start_limit);
+
+    let mut t = Trial::with_budget(root.clone(), tool.clone(), true, budget);
+    let mut data = original_input();
+    let mut rule = Rule::FirstPlusLength;
+    t.write(PAIR, packet(rule, &data));
+    t.write("/self/active", t.root.as_bytes().to_vec());
+    let mut balances = vec![];
+    let mut outputs = vec![];
+    let mut rounds = 0;
+    let mut conflicts = 0;
+    let mut calls = 0;
+    let mut reads = 0;
+    while t.w.state.step < 32 {
+        let version = t.w.state.objects[PAIR].version;
+        let r = t.w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(r, t.replay.tick_autonomous(ORGANISM_ID));
+        assert_eq!(r.a_credited, 0);
+        t.fees += r.gas_charged + r.vm_gas_charged;
+        let action = t.w.audit.last().unwrap().action.clone();
+        if !matches!(action, Some(Action::Write { .. })) {
+            assert_eq!(r.code, Code::Ok);
         }
-        println!("B39_FINITE budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
-        assert_eq!(
-            (rounds, conflicts, calls),
-            (expected_rounds, expected_conflicts, 2 * expected_rounds)
-        );
-        assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
-        assert_eq!(t.w.state.objects["/self/active"].version, 0);
-        t.check(outputs);
-        balances
-    };
+        match action {
+            Some(Action::Read { key, .. }) if key == STATUS => {
+                let balance = serde_json::from_slice::<serde_json::Value>(&r.payload).unwrap()
+                    ["a_available"]
+                    .as_u64()
+                    .unwrap();
+                assert_eq!(balance, budget - t.fees);
+                balances.push(balance);
+            }
+            Some(Action::Read { key, .. }) => {
+                assert_eq!(key, META);
+                reads += 1;
+                if contention && reads == 2 {
+                    data[0] = 99;
+                    t.write(PAIR, packet(rule, &data));
+                }
+            }
+            Some(Action::Write {
+                key,
+                bytes,
+                expected_version,
+                ..
+            }) => {
+                assert_eq!(key, PAIR);
+                if expected_version != Some(version) {
+                    assert_eq!(r.code, Code::Conflict);
+                    conflicts += 1;
+                } else {
+                    assert_eq!(r.code, Code::Ok);
+                    rule = if rule == Rule::First {
+                        Rule::FirstPlusLength
+                    } else {
+                        Rule::First
+                    };
+                    assert_eq!(bytes, packet(rule, &data));
+                    outputs.extend(rule.outputs(&data, 0, 24));
+                    rounds += 1;
+                }
+            }
+            Some(Action::Exec {
+                program_hash,
+                input,
+                ..
+            }) => {
+                assert_eq!(program_hash, t.tool);
+                let offset = 96 * (calls % 2);
+                let mut expected = rule.descriptor();
+                expected.push(offset as u8);
+                expected.extend(&data[..offset + 96]);
+                assert_eq!(input, expected);
+                calls += 1;
+            }
+            None => {}
+            _ => panic!("unexpected multi-round action"),
+        }
+        if t.w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    println!("B39_FINITE limit={start_limit} contention={contention} budget={budget} balances={balances:?} conflicts={conflicts} rounds={rounds} paid={} left={}",t.fees,budget-t.fees);
+    assert_eq!(
+        (rounds, conflicts, calls),
+        (expected_rounds, expected_conflicts, 2 * expected_rounds)
+    );
+    assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
+    assert_eq!(t.w.state.objects["/self/active"].version, 0);
+    t.check(outputs);
+    balances
+}
+
+#[test]
+fn budget_across_rounds() {
+    let simulate = |budget, n, c| sequence(2150, true, budget, n, c);
     let before = 12000 - simulate(12000, 4, 1)[1];
     for (left, rounds, conflicts) in [(2149, 1, 0), (2150, 1, 1), (2600, 2, 1)] {
         assert_eq!(simulate(before + left, rounds, conflicts)[1], left);
     }
+}
+
+#[test]
+fn budget_opportunity_cost() {
+    for contention in [false, true] {
+        assert_eq!(sequence(2387, contention, 5787, 1, 0)[1], 2150);
+    }
+    assert_eq!(sequence(2150, false, 5787, 2, 0)[1], 2150);
+    assert_eq!(sequence(2387, true, 6024, 2, 1)[1], 2387);
 }
