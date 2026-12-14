@@ -659,6 +659,7 @@ struct Batch {
     costs: Vec<u64>,
     tail: u64,
     path: String,
+    measured: Option<u64>,
 }
 impl Batch {
     fn total(&self) -> u64 {
@@ -755,6 +756,7 @@ fn execute_batch(
     let mut offer_fee = 0;
     let mut route = 0;
     let mut subtotal = 0;
+    let mut measured = None;
     let mut imported = false;
     let mut reads = vec![];
     while w.state.step < 127 {
@@ -776,7 +778,12 @@ fn execute_batch(
                 if key == PROOF {
                     assert_eq!(t.gas_charged, fee);
                 }
-                if key == "/self/in" {
+                if key == "/sys/resource-status" {
+                    assert!(imported && measured.is_none() && n == values.len());
+                    let v: serde_json::Value = serde_json::from_slice(&t.payload).unwrap();
+                    measured = Some(w.state.nodes[&NodeId::A].gas_available);
+                    assert_eq!(v["a_available"].as_u64(), measured);
+                } else if key == "/self/in" {
                     assert!(!imported && n == values.len());
                     assert_eq!(Some(t.payload.as_slice()), carried);
                     imported = true;
@@ -927,6 +934,7 @@ fn execute_batch(
         costs,
         tail: subtotal,
         path,
+        measured,
     };
     println!("LEDGER price={price} policy={policy:?} rows={rows} fee={fee} n={} path={} setup={setup} costs={:?} sample={sample} tail={subtotal} direct={direct} checked={checked} total={}",values.len(),result.path,result.costs,result.total());
     (result, memory)

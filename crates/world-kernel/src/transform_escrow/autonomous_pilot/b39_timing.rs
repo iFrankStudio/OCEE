@@ -397,3 +397,144 @@ fn timing_space() {
         println!("SPACE protected={guard} sums={sums:?} wins={wins:?} lo={lo} hi={hi}");
     }
 }
+
+// Memory = four observed balance bins (late M/R, early M/R), age, next mode.
+// Only the deployed arm gets a new observation. Zero denotes an untried arm.
+fn learner(policy: Policy) -> Program {
+    let mut root = timed(policy, false);
+    let blocks = &mut root.functions[0].blocks;
+    blocks.retain(|q| q.id != "plan");
+    let i = |id, op| Instruction { id, op };
+    let u = |id| Param { id, ty: Type::U32 };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let mode = u32::from(policy == Policy::Recheck);
+    blocks.push(Block {
+        id: "plan".into(),
+        params: vec![u(88), b(3), b(2)],
+        instructions: vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::ConstU32(4)),
+            i(12, Op::Slice(2, 10, 11)),
+            i(13, Op::Div(88, 11)),
+            i(14, Op::ConstU32(0)),
+            i(15, Op::EqU32(13, 14)),
+            i(16, Op::ConstU32(2)),
+            i(17, Op::PackByte(88)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 15,
+            if_true: "sense".into(),
+            true_args: vec![3, 12, 17, 14],
+            if_false: "sense".into(),
+            false_args: vec![3, 12, 17, 16],
+        },
+    });
+    let state = || vec![b(3), b(4), b(5), u(6)];
+    blocks.push(Block {
+        id: "sense".into(),
+        params: state(),
+        instructions: vec![i(10, literal(b"/sys/resource-status"))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![10],
+            next: "learn".into(),
+            next_args: vec![3, 4, 5, 6],
+        },
+    });
+    let mut params = state();
+    params.push(b(2));
+    blocks.push(Block {
+        id: "learn".into(),
+        params,
+        instructions: vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::Len(2)),
+            i(12, Op::Sub(11, 10)),
+            i(13, Op::Slice(2, 10, 12)),
+            i(14, literal(b"a_available")),
+            i(15, Op::JsonFieldU32(13, 14)),
+            i(16, Op::ConstU32(16)),
+            i(17, Op::Div(15, 16)),
+            i(18, Op::ConstU32(mode)),
+            i(19, Op::ConstU32(1 - mode)),
+            i(20, Op::Add(6, 18)),
+            i(21, Op::Add(6, 19)),
+            i(22, Op::ReplaceByte(4, 20, 17)),
+            i(23, Op::ByteAt(4, 21)),
+            i(24, Op::Concat(3, 22)),
+            i(25, Op::Concat(24, 5)),
+            i(26, Op::ConstU32(0)),
+            i(27, Op::EqU32(23, 26)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 27,
+            if_true: "select".into(),
+            true_args: vec![25, 19],
+            if_false: "better".into(),
+            false_args: vec![25, 17, 23, 18, 19],
+        },
+    });
+    blocks.push(Block {
+        id: "better".into(),
+        params: vec![b(3), u(17), u(23), u(18), u(19)],
+        instructions: vec![
+            i(10, Op::Div(17, 23)),
+            i(11, Op::ConstU32(0)),
+            i(12, Op::EqU32(10, 11)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 12,
+            if_true: "select".into(),
+            true_args: vec![3, 19],
+            if_false: "select".into(),
+            false_args: vec![3, 18],
+        },
+    });
+    root.validate().unwrap();
+    root
+}
+
+fn learn_chain(positions: &[u8]) -> String {
+    let mut memory = vec![0u8; 6];
+    let mut path = String::new();
+    let mut net = 0;
+    for &pos in positions {
+        let current = memory[5];
+        let p = if current == 0 {
+            Policy::Marginal
+        } else {
+            Policy::Recheck
+        };
+        let (r, out) = execute_batch(p, 64, 8, &orders(pos), 120, learner(p), Some(&memory));
+        let balance = r.measured.unwrap();
+        let bin = u8::try_from(balance / 16).unwrap();
+        assert!(bin > 0);
+        let slot = if (2..=21).contains(&pos) { 2 } else { 0 };
+        let other = memory[slot + usize::from(1 - current)];
+        memory[slot + usize::from(current)] = bin;
+        memory[4] = if pos == 0 { 0 } else { 25 - pos };
+        memory[5] = if other == 0 || other > bin {
+            1 - current
+        } else {
+            current
+        };
+        assert_eq!(out, memory);
+        memory = out;
+        path.push(if current == 0 { 'M' } else { 'R' });
+        let profit = 2880 - r.total() as i64;
+        net += profit;
+        println!("BALANCE pos={pos} mode={p:?} measured={balance} net={profit} memory={memory:?}");
+    }
+    println!("LEARN path={path} net={net}");
+    path
+}
+
+#[test]
+fn timing_balance() {
+    for (a, b) in [(4, 23), (23, 4)] {
+        learn_chain(&[a, a, a, a, b, b, b, b, a, a]);
+    }
+}
