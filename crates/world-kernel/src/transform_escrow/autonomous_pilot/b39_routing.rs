@@ -2577,3 +2577,116 @@ fn cohort_policy_expiry25() {
         );
     }
 }
+
+// Joint mass of capped streak and mode at the PREVIOUS opportunity.
+// The new gap is independent of both. A saturated streak means >= cap.
+fn streak_mass25(study: &DelayStudy, entry: f64, drift: f64, cap: usize) -> Vec<[f64; 2]> {
+    let flip = (1. - gap25(entry, drift)) / 2.;
+    let mut tail = [0.5; 2];
+    let mut mass = vec![];
+    for _ in 0..cap {
+        let before = change(tail, flip);
+        let longer = [0, 1].map(|j| before[j] * (1. - study.signal[0][j] / entry));
+        mass.push([tail[0] - longer[0], tail[1] - longer[1]]);
+        tail = longer;
+    }
+    mass.push(tail);
+    assert!(mass.iter().flatten().all(|&x| x >= -1e-12));
+    assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-10);
+    mass
+}
+
+fn price25() -> (f64, f64) {
+    let mut w = routing_world(false);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let key = "/self/route".to_string();
+    let bytes = 43u16.to_le_bytes().to_vec();
+    let mut costs = vec![];
+    for action in [
+        Action::Write {
+            actor: ORGANISM_ID,
+            key: key.clone(),
+            bytes: bytes.clone(),
+            expected_version: None,
+        },
+        Action::Read {
+            actor: ORGANISM_ID,
+            key,
+        },
+    ] {
+        let t = w.tick(Some(action.clone()));
+        assert_eq!(t, replay.tick(Some(action)));
+        assert_eq!(t.code, Code::Ok);
+        if !costs.is_empty() {
+            assert_eq!(t.payload, bytes);
+        }
+        costs.push(t.gas_charged);
+    }
+    assert_eq!(
+        w.state.nodes[&NodeId::A].gas_available,
+        3000 - costs.iter().sum::<u64>()
+    );
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    (costs[0] as f64, costs[1] as f64)
+}
+
+#[test]
+fn cohort_policy_purchase25() {
+    let entry = entry25();
+    let study = DelayStudy::new(0.05);
+    let (write, read) = price25();
+    let base = decision25(study.payoff, [0.5; 2]).0;
+    for drift in [0., 0.001, 0.01, 0.05] {
+        let mut direct = 0.;
+        let mut gains = [0.; 3];
+        let mut rates = [0.; 3];
+        let mut thresholds = vec![];
+        for (s, w) in streak_mass25(&study, entry, drift, 8)
+            .into_iter()
+            .enumerate()
+        {
+            let blind = decision25(study.payoff, change(w, (1. - gap25(entry, drift)) / 2.)).0;
+            let mut timed = 0.;
+            let mut mass = entry;
+            let mut limit = 0;
+            for gap in 1..=4096 {
+                let flip = (1. - (1. - 2. * drift).powi(gap)) / 2.;
+                let (v, a) = decision25(study.payoff, change(w, flip));
+                timed += mass * v;
+                mass *= 1. - entry;
+                if a == 1 {
+                    limit = gap;
+                }
+            }
+            direct += blind;
+            let benefit = (timed - blind) / entry;
+            assert!(benefit >= -1e-9);
+            for (i, fee) in [0., read, write + read].into_iter().enumerate() {
+                let q = w[0] + w[1];
+                if benefit - fee * q > 1e-10 {
+                    gains[i] += benefit - fee * q;
+                    rates[i] += q;
+                    if i == 1 {
+                        thresholds.push((s, limit));
+                    }
+                }
+            }
+        }
+        let extra = (direct - base) / entry;
+        assert!(gains[0] >= gains[1] && gains[1] >= gains[2]);
+        if drift == 0. {
+            assert_eq!(rates, [0.; 3]);
+        }
+        if drift == 0.001 {
+            let benchmark = clean25(
+                &study,
+                entry,
+                3,
+                recent25(entry, drift, 4096),
+                recent25(entry, drift, 43),
+            );
+            assert!(extra + gains[0] >= benchmark - 1e-9);
+        }
+        println!("BUY25 drift={drift} write={write} read={read} blind={extra:.6} increments={gains:.7?} rates={rates:.6?} thresholds={thresholds:?} always_write={:.6}",extra+gains[1]-write);
+    }
+}
