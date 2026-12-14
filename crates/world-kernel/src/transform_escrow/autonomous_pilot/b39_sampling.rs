@@ -247,6 +247,7 @@ fn check_compact(cost: f64, rounds: usize, tapes: [&str; 2]) -> i64 {
         }
         if rounds == 16 {
             assert_eq!(state, u8::from(index == 0));
+            deploy(state);
         }
     }
     price.unwrap()
@@ -256,5 +257,38 @@ fn check_compact(cost: f64, rounds: usize, tapes: [&str; 2]) -> i64 {
 fn sampling_compact() {
     assert_eq!(check_compact(548., 1, ["CCCH", "CHCH"]), 234);
     let price = check_compact(234., 1, ["CCHC", "HHCC"]);
-    println!("REPRICE cost={price}");
+    assert_eq!(price, 244);
+}
+
+fn deploy(state: u8) {
+    let mode = match state {
+        0 => Pairing::Never,
+        1 => Pairing::Always,
+        _ => panic!("still sampling"),
+    };
+    let entry = probes();
+    let continuation = [8, 120].map(|fee| isolated(renewal_probe(true, mode), fee));
+    let mut counts = [0; 4];
+    let mut train = 0;
+    for _ in 0..2 {
+        let t = market("CH", counts, true, &entry);
+        counts = prior(&t);
+        train += t.net;
+    }
+    assert_eq!(counts, [0, 1, 0, 0]);
+    for tape in ["CCCCCC", "CHCHCH"] {
+        let t = monitored(tape, counts, true, &entry, Some((mode, &continuation)));
+        assert_eq!(&t.path[..3], "C-C");
+        assert_eq!(t.path.as_bytes()[3] != b'-', state == 1);
+        println!(
+            "DEPLOY_SAMPLE state={state} training={train} tape={tape} path={} net={}",
+            t.path, t.net
+        );
+    }
+}
+
+#[test]
+fn sampling_deploy() {
+    assert_eq!(plan(244., true).edges, plan(234., true).edges);
+    assert_eq!(check_compact(244., 16, ["CCCH", "CHCH"]), 244);
 }
