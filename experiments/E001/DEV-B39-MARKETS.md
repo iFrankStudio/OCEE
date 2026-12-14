@@ -61,3 +61,41 @@ Select-String '^B39_(PRICE|PROB|SCORE)|^test result' experiments/E001/local/B39-
 ## 9k 让首笔验证跨越购买阈值
 
 更正 9j 检查点末句的算术错误。96 对应 K=0，64 对应 K=1，二者都不会主动购买。左移六位也改变其他价格，第二市 12 变为 20，K 都为 2。新增左移三位，第二市改为 96。沿用 9j 的 12 市场、四条目标和三策略，新增 144 次访问。固定价格估计的两组仍须逐项满足价差恒等式。预期 Decay 第二市购买后第三市立即放弃，验证价格反应是否改变净收益排序。
+
+## 9l 全相位离线核算
+
+只对不读取价格的 Compact 和 Recent，沿用每市 3000 A、相同目标与预算，依照验证时点的价格差调整 9k 账本，遍历 12 种循环平移。假设稀变组稳健优于全查表，下降反转的排名可能随相位变化。用偏移 0/3/6 的原生费用交叉核验，任一不符就停止推算。剩余相位是反事实计算，不能计入原生市场数。先按上方复跑命令将日志名改为 B39-9k.log，在仓库根目录运行以下脚本。
+
+```powershell
+$log='experiments/E001/local/B39-9k.log'
+$rows=foreach($line in Get-Content $log){
+    if($line -match '^B39_(PROB|PRICE) strategy=(\w+) tape=(\w+) path=([HSM]+) cost=(\d+) credits=(\d+)$'){
+        [pscustomobject]@{panel=$Matches[1];strategy=$Matches[2];tape=$Matches[3];path=$Matches[4];cost=[int]$Matches[5];credits=[int]$Matches[6];net=[int]$Matches[6]-[int]$Matches[5]}
+    }
+}
+if($rows.Count -ne 92){throw 'missing data'}
+$rows | Sort-Object panel,strategy,tape | Export-Csv experiments/E001/local/B39-9k.csv -NoTypeInformation -Encoding utf8
+$prices=12,12,96,96,96,20,20,20,64,64,12,12
+$phaseRows=foreach($row in $rows){
+    if($row.strategy -notin 'Recent','Compact' -or $row.tape -notin 'rare','often','rise','fall'){continue}
+    for($offset=0; $offset -lt 12; $offset++){
+        $cost=$row.cost
+        for($j=0; $j -lt 12; $j++){
+            if($row.path[$j] -ne 'S'){$cost+=$prices[($j+$offset)%12]-$prices[$j]}
+        }
+        if($offset -in 0,3,6){
+            $tag=if($offset){$row.tape+$offset}else{$row.tape}
+            $actual=@($rows | Where-Object {$_.strategy -eq $row.strategy -and $_.tape -eq $tag})
+            if($actual.Count -ne 1 -or $cost -ne $actual[0].cost){throw "phase mismatch $tag"}
+        }
+        [pscustomobject]@{strategy=$row.strategy;tape=$row.tape;offset=$offset;cost=$cost;net=7200-$cost;gainVsSearch=6882-$cost}
+    }
+}
+if($phaseRows.Count -ne 96){throw 'missing phases'}
+$phaseRows | Export-Csv experiments/E001/local/B39-9l.csv -NoTypeInformation -Encoding utf8
+$phaseRows | Group-Object strategy,tape | ForEach-Object {
+    $stats=$_.Group | Measure-Object cost -Minimum -Maximum -Average
+    $wins=@($_.Group | Where-Object {$_.gainVsSearch -gt 0}).Count
+    "$($_.Name) $($stats.Minimum) $($stats.Maximum) $($stats.Average) wins=$wins"
+}
+```
