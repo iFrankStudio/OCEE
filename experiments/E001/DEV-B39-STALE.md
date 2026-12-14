@@ -122,3 +122,41 @@ foreach($i in 0..8){
 ## 14f 保留完整计数的增益界
 
 复用 14e 的两期计数模型，只为整套 13v 开或关决策估值。段对数似然逐项向下取整到 0.0001 网格，再向上补每段一个网格得到收益下界。利用 ε=0 下概率卷积，收益为 0.5×E₀[max(0,3148.22849−3942.49666 exp(总对数似然))]。比较 1、4、8、16 段，核对总质量和对 14e 的支配。这里的完整计数仍然只包含各市场对的翻转一致信息。
+
+## 14g 在部署前重新采样
+
+沿用 13v 一万次任务的候选策略，现允许在潜在切换之后、部署开始之前立即购买 0–4 对新样本，按每对 244 A 预算。假定采样期间类型固定且没有丢失部署机会。历史包括过去 16 段的分类差异 j，以及本次切换前 n 对连续一致的记录，两部分独立。旧类型为重抽的概率 p=1/(1+(4/3)^n)，新类型概率 r=p+(1−2p)E[ε|j]。比较直接启用 13t、放弃、续买至多四对。n=0、6、8、9、10、12、16，j=0、3、4、16。另查所有 j 是否存在只因旧经验可靠程度不同而改变初始动作的 n。
+
+```powershell
+function Get-Renewal([double]$r,[int]$limit,[double]$cost){
+    $v=@{}
+    for($i=$limit;$i -ge 0;$i--){
+        foreach($s in 0..$i){
+            $key=$i*10+$s
+            $p=$r/($r+(1-$r)*[math]::Pow(2,$s)*[math]::Pow(2/3,$i))
+            $net=117500*(1-$p)-77120000/90*$p
+            $act=[int]($net -gt 0)
+            $v[$key]=[math]::Max(0.0,$net)
+            if($i -lt $limit){
+                $match=2/3-$p/6
+                $buy=$match*$v[($key+11)]+(1-$match)*$v[($key+10)]-$cost
+                if($buy -gt $v[$key]){$v[$key]=$buy;$act=2}
+            }
+        }
+    }
+    [pscustomobject]@{action=$act;value=$v[0];immediate=$net}
+}
+foreach($n in 0..16){
+    $old=1/(1+[math]::Pow(4/3,$n))
+    $path=foreach($j in 0..16){
+        $e=0.1/(1+[math]::Pow(0.42305796593485423/0.4373515944480599,$j)*[math]::Pow((1-0.42305796593485423)/(1-0.4373515944480599),(16-$j)))
+        $r=$old+(1-2*$old)*$e
+        $out=Get-Renewal $r 4 244
+        if($n -in 0,6,8,9,10,12,16 -and $j -in 0,3,4,16){Write-Host $n $j $r $out.action $out.value $out.immediate}
+        $out.action
+    }
+    Write-Host $n ($path -join '')
+}
+```
+
+0 放弃，1 启用，2 购买新样本。
