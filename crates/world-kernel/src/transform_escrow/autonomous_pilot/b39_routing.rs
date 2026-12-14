@@ -1197,6 +1197,16 @@ fn run_delayed(
     trace: &[(u8, u8, Option<u8>)],
     expected: u8,
 ) -> (u64, u64) {
+    let (install, run, bytes) = read_publications(root, checked, trace);
+    assert_eq!(bytes, [expected]);
+    (install, run)
+}
+
+fn read_publications(
+    root: Program,
+    checked: bool,
+    trace: &[(u8, u8, Option<u8>)],
+) -> (u64, u64, Vec<u8>) {
     let mut w = routing_world(false);
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
@@ -1253,16 +1263,15 @@ fn run_delayed(
     assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
     assert_eq!(t.code, Code::Ok);
     run += t.gas_charged + t.vm_gas_charged;
-    assert_eq!(
-        w.state.organisms[&ORGANISM_ID].last_return,
-        Some(Value::Bytes(vec![expected]))
-    );
+    let Some(Value::Bytes(bytes)) = &w.state.organisms[&ORGANISM_ID].last_return else {
+        panic!("expected VM byte result")
+    };
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
     assert_eq!(
         w.state.nodes[&NodeId::A].gas_available,
         3000 - setup - writes - run
     );
-    (setup, run)
+    (setup, run, bytes.clone())
 }
 
 #[test]

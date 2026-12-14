@@ -632,3 +632,99 @@ fn cohort_policy_route26() {
         println!("ROUTE26 n={n} paths={} native={samples} bytes={} fixed={fixed} adaptive={adaptive:.6} eight={eight:.6} delta={:.6}",paths.leaves,table.len(),adaptive-eight);
     }
 }
+
+// Latch a mismatch on the existing failed-read branch. The extra
+// register starts at zero and never resets until the program returns.
+fn observed26() -> Program {
+    let mut root = delay_screen(true);
+    let flag = || Param {
+        id: 18,
+        ty: Type::U32,
+    };
+    for b in &mut root.functions[0].blocks {
+        match (&*b.id, &mut b.terminator) {
+            ("entry", Terminator::Jump { args, .. }) => args.push(1),
+            (
+                "head",
+                Terminator::RepeatBounded {
+                    body_args,
+                    done_args,
+                    ..
+                },
+            ) => {
+                b.params.push(flag());
+                body_args.push(18);
+                done_args.push(18);
+            }
+            ("read", Terminator::Yield { next_args, .. }) => {
+                b.params.push(flag());
+                next_args.push(18);
+            }
+            (
+                "check",
+                Terminator::Branch {
+                    true_args,
+                    false_args,
+                    ..
+                },
+            ) => {
+                b.params.insert(10, flag());
+                true_args.push(18);
+                false_args.push(2);
+            }
+            (
+                "first" | "last",
+                Terminator::Branch {
+                    true_args,
+                    false_args,
+                    ..
+                },
+            ) => {
+                b.params.push(flag());
+                true_args.push(18);
+                false_args.push(18);
+            }
+            ("off" | "end", Terminator::Return { value }) => {
+                b.params.push(flag());
+                b.instructions.push(Instruction {
+                    id: 19,
+                    op: Op::PackByte(18),
+                });
+                b.instructions.push(Instruction {
+                    id: 20,
+                    op: Op::Concat(19, *value),
+                });
+                *value = 20;
+            }
+            _ => unreachable!(),
+        }
+    }
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_source26() {
+    let mut trace = vec![];
+    let mut fee = None;
+    for (i, old) in [0, 1, 2, 0, 59, 0, 0, 1].into_iter().enumerate() {
+        let (first, last, len, action) = match i {
+            2 | 3 => (1, 10, 8, KEEP),
+            4 | 5 => (10, 1, 60 - old, KEEP),
+            _ => (1, 1, 4, SWITCH_RULE),
+        };
+        let mut window = vec![(first, last, Some(0))];
+        window.extend(vec![(first, last, None); old]);
+        window.extend((1..len).map(|s| (first, last, Some(s as u8))));
+        let (setup, run) = run_delayed(delay_screen(true), true, &window, action);
+        let (install, paid, out) = read_publications(observed26(), true, &window);
+        assert_eq!(out, [u8::from(old > 0), action]);
+        let delta = (install - setup, paid - run);
+        assert_eq!(*fee.get_or_insert(delta), delta);
+        trace.push((out[0], out[1], Some(0)));
+    }
+    let table: Vec<_> = (248..=255).collect();
+    // 01101001 has five adjacent changes.
+    let bill = run_delayed(loop_flags(&table, 0), false, &trace, 253);
+    println!("SOURCE26 fee={fee:?} downstream={bill:?}");
+}
