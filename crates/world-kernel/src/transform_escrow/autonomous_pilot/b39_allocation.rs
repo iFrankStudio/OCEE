@@ -510,7 +510,11 @@ fn tagged_paths(
 }
 
 fn terminal_table() -> (Schedule, u8, Vec<u8>, Vec<u8>) {
-    let (initial, nodes) = allocate(235.);
+    terminal_table_for(0.05)
+}
+
+fn terminal_table_for(risk: f64) -> (Schedule, u8, Vec<u8>, Vec<u8>) {
+    let (initial, nodes) = plan_risk(235., risk);
     let mut schedule = Schedule {
         table: vec![0, 1],
         phases: vec![],

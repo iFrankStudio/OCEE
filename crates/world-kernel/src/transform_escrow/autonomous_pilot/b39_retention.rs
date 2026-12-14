@@ -332,9 +332,12 @@ fn retention_prices() {
         personalized - no_memory
     );
 }
-fn alternatives() -> [[f64; 2]; 2] {
+fn alternative_belief() -> f64 {
     let dist = average(&count_laws());
-    let p = dist[14][1] / (dist[14][0] + dist[14][1]);
+    dist[14][1] / (dist[14][0] + dist[14][1])
+}
+fn alternatives() -> [[f64; 2]; 2] {
+    let p = alternative_belief();
     [(0.5, 42, 235.), (p, 41, 234.)].map(|(belief, size, fee)| {
         let (s, r) = forecast(belief);
         assert_eq!(s.phases.len(), size);
@@ -385,5 +388,109 @@ fn retention_window() {
                 switch.first()
             );
         }
+    }
+}
+// Joint law of risk state and installed sampler. An edge selects the
+// next sampler before the environment transitions to its next state.
+fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, f64) {
+    let mut mass = [[0.5; 2], [0.; 2]];
+    let mut gain = 0.;
+    let mut used = 0.;
+    for _ in 0..n {
+        let mut next = [[0.; 2]; 2];
+        for a in 0..2 {
+            for k in 0..2 {
+                gain += mass[a][k] * (v[a][k] - v[0][k]);
+                if a == 1 {
+                    used += mass[a][k];
+                }
+                for b in 0..2 {
+                    let w = mass[a][k]
+                        * if b == 1 {
+                            switch[a][k]
+                        } else {
+                            1. - switch[a][k]
+                        };
+                    next[b][k] += w * (1. - h);
+                    next[b][1 - k] += w * h;
+                }
+            }
+        }
+        mass = next;
+        for k in 0..2 {
+            assert!((mass[0][k] + mass[1][k] - 0.5).abs() < 1e-9);
+        }
+    }
+    (gain, used)
+}
+
+fn signal_program(p: f64, v: [[f64; 2]; 2]) -> (Schedule, u8, Vec<u8>, [f64; 2]) {
+    let (schedule, start, mut tags, actions) = terminal_table_for(p * 0.1);
+    let edges: Vec<_> = (2..tags.len())
+        .step_by(5)
+        .map(|i| [tags[i + 1], tags[i]])
+        .collect();
+    let mut groups = vec![[0.; 4]; actions.len()];
+    tagged_paths(&edges, start, [1.; 4], &schedule, &mut groups);
+    let law: Law = groups
+        .iter()
+        .map(|&g| [mixture(g, 0.), mixture(g, 0.1)])
+        .collect();
+    let (ids, _) = selection(&latest(&law), v);
+    let switch = [0, 1].map(|k| ids.iter().map(|&i| law[i][k]).sum());
+    let size = tags.len();
+    assert!(size <= 240);
+    for code in &mut tags {
+        if usize::from(*code) >= size {
+            let i = usize::from(*code) - size;
+            *code = 240 + 2 * u8::from(ids.contains(&i)) + actions[i];
+        }
+    }
+    println!("SIGNAL start={start} ids={ids:?} switch={switch:?}");
+    (schedule, start, tags, switch)
+}
+
+#[test]
+fn retention_feedback() {
+    let v = alternatives();
+    let programs = [0.5, alternative_belief()].map(|p| signal_program(p, v));
+    let switch = programs.each_ref().map(|p| p.3);
+    for (a, (s, _, tags, _)) in programs.iter().enumerate() {
+        let root = compact_sampler(Some(tags));
+        let ps = [8, 120].map(|fee| isolated(root.clone(), fee));
+        let mut seen = [false; 2];
+        for i in 2..tags.len() {
+            let x = usize::from((i - 2) % 5 == 4);
+            let input = (i - x) as u8;
+            let code = transition(&ps, input, x);
+            assert_eq!(code, tags[i]);
+            if s.table[i] >= 2 {
+                assert_eq!(code, s.table[i]);
+                continue;
+            }
+            assert!(code >= 240 && code <= 243);
+            assert_eq!(code % 2, s.table[i]);
+            let dest = usize::from((code - 240) / 2);
+            if !seen[dest] {
+                let (old, cost) = charge(compact_sampler(Some(&s.table)), input, x);
+                let (out, new_cost) = charge(root.clone(), input, x);
+                assert_eq!((old, cost), (out % 2, new_cost));
+                assert_eq!(new_cost, [94, 93][a]);
+                let selected = &programs[usize::from((out - 240) / 2)];
+                let (state, fee) = charge(compact_sampler(None), selected.1, 1);
+                assert_eq!((state, fee), (selected.1 + 1, 47));
+                println!(
+                    "HANDOFF from={a} code={out} next={dest} initial={} cost={new_cost}",
+                    selected.1
+                );
+                seen[dest] = true;
+            }
+        }
+        assert_eq!(seen, [true, true]);
+    }
+    for h in HAZARDS {
+        let (gain, used) = feedback(h, v, switch, 64);
+        let fixed = 32. * (v[1][0] + v[1][1] - v[0][0] - v[0][1]);
+        println!("FEEDBACK h={h} gain={gain} used={used} fixed={fixed}");
     }
 }
