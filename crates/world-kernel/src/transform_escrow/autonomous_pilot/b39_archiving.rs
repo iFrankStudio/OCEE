@@ -1056,28 +1056,45 @@ fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
             *m += x / draw.len() as f64;
         }
     }
-    let gap = |a: &[f64]| {
+    let gap = |a: &[f64], threshold: usize| {
         let mut prob = 0.;
         for (i, x) in a.iter().enumerate() {
             for (j, y) in a.iter().enumerate() {
-                if i.abs_diff(j) >= 8 {
+                if i.abs_diff(j) >= threshold {
                     prob += x * y;
                 }
             }
         }
         prob
     };
-    let stable = draw.iter().map(|a| gap(a)).sum::<f64>() / draw.len() as f64;
-    let signal = [stable, 0.7 * stable + 0.3 * gap(&marginal)];
     // Keep the continuation policy fixed when unmixing its two returns.
     let fresh = (prior - 0.15 * reset) / 0.85;
     let payoff = [fresh, 0.7 * fresh + 0.3 * reset];
     let ceiling = payoff.map(|x| x.max(0.) / 2.).iter().sum::<f64>();
-    println!("SIGNAL18 gap={signal:.6?} pay={payoff:.5?} ceiling={ceiling:.5}");
+    for threshold in 1..=32 {
+        let stable = draw.iter().map(|a| gap(a, threshold)).sum::<f64>() / draw.len() as f64;
+        let signal = [stable, 0.7 * stable + 0.3 * gap(&marginal, threshold)];
+        assert!(signal.iter().all(|p| (0.0..=1.0).contains(p)));
+        if threshold == 8 {
+            println!("SIGNAL18 gap={signal:.6?} pay={payoff:.5?} ceiling={ceiling:.5}");
+        }
+        let fixed = fixed_history(signal, payoff, prior, ceiling, threshold == 8);
+        paid_history(signal, payoff, &fixed, threshold);
+    }
+}
+
+fn fixed_history(
+    signal: [f64; 2],
+    payoff: [f64; 2],
+    prior: f64,
+    ceiling: f64,
+    trace: bool,
+) -> Vec<f64> {
+    let mut fixed = Vec::new();
     let mut dist = vec![[1., 1.]];
     let mut last = prior.max(0.);
     for n in 0usize..=128 {
-        if n == 0 || n.is_power_of_two() {
+        {
             let mut enter = [0.; 2];
             let mut total = [0.; 2];
             for mass in &dist {
@@ -1096,7 +1113,10 @@ fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
                 assert!((net - last).abs() < 1e-8);
             }
             last = net;
-            println!("ENTRY18 n={n} enter={enter:.5?} net={net:.5}");
+            fixed.push(net);
+            if trace && (n == 0 || n.is_power_of_two()) {
+                println!("ENTRY18 n={n} enter={enter:.5?} net={net:.5}");
+            }
         }
         let mut next = vec![[0.; 2]; n + 2];
         for (k, mass) in dist.iter().enumerate() {
@@ -1107,24 +1127,12 @@ fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
         }
         dist = next;
     }
-    paid_history(signal, payoff, last);
+    fixed
 }
 
-fn paid_history(signal: [f64; 2], payoff: [f64; 2], free: f64) {
-    let mut fixed = Vec::new();
-    let mut dist = vec![[0.5, 0.5]];
+fn paid_history(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64], threshold: usize) {
     let value = |w: [f64; 2]| (w[0] * payoff[0] + w[1] * payoff[1]).max(0.);
-    for n in 0..=128 {
-        fixed.push(dist.iter().copied().map(value).sum::<f64>());
-        let mut next = vec![[0.; 2]; n + 2];
-        for (k, mass) in dist.iter().enumerate() {
-            for j in 0..2 {
-                next[k][j] += mass[j] * (1. - signal[j]);
-                next[k + 1][j] += mass[j] * signal[j];
-            }
-        }
-        dist = next;
-    }
+    let free = fixed[128];
     let mut previous = (free, 128.);
     for fee in [0., 0.1, 0.2, 0.25, 0.5, 1., 113.] {
         let mut best = (fixed[0], 0);
@@ -1158,6 +1166,8 @@ fn paid_history(signal: [f64; 2], payoff: [f64; 2], free: f64) {
             assert!((net - free).abs() < 1e-8);
         }
         previous = (net, reads);
-        println!("PAID18 fee={fee} fixed={best:.5?} net={net:.5} reads={reads:.4}");
+        println!(
+            "PAID18 fee={fee} fixed={best:.5?} net={net:.5} reads={reads:.4} threshold={threshold}"
+        );
     }
 }
