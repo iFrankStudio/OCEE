@@ -215,11 +215,70 @@ fn experiment(options: &[OptionPay], blind: f64, fee: f64, expected: f64) {
         for h in SWITCH {
             let policy = solve20(&model, h, fee, 64);
             let score = replay(&model, &policy, h);
+            if size == 2048 {
+                compare(&model, &policy, &score);
+            }
             assert!(score.net <= policy.upper + 1e-7);
             if h == 0. {
                 assert!(expected <= policy.upper + 1e-7 && score.net <= expected + 1e-7);
             }
             println!("LIVE20 size={size} fee={fee} h={h} upper={:.5} net={:.5} buy={:.4} checks={:.4} restart={:.4}",policy.upper,score.net,score.buys,score.checks,score.restart);
         }
+    }
+}
+
+// After the first pause this control can still change its order every round.
+fn compare(model: &Model, policy: &Policy20, score: &Score) {
+    let size = model.size();
+    let (fee, h) = (policy.fee, policy.h);
+    let mut active = vec![0.; size + 1];
+    let mut closed = active.clone();
+    for _ in &policy.actions {
+        let mut a = vec![];
+        let mut c = vec![];
+        for (i, &[lo, hi]) in model.reward.iter().enumerate() {
+            let q = i as f64 / size as f64;
+            let p = accuracy(q);
+            let net = (1. - q) * lo + q * hi;
+            let [idle, wrong, right] = steps(q, h);
+            let stop = net.max(0.) + interpolate(&closed, idle);
+            let verify = net - fee
+                + (1. - p) * interpolate(&active, wrong)
+                + p * interpolate(&active, right);
+            a.push(stop.max(verify));
+            c.push(stop);
+        }
+        active = a;
+        closed = c;
+    }
+    let bound = active[size / 2];
+    assert!(bound <= policy.upper + 1e-8);
+    assert!(!policy.actions[0].contains(&Action20::Verify));
+    println!(
+        "RIGHT20 fee={fee} h={h} bound={bound:.5} minimum={:.5}",
+        (score.net - bound).max(0.)
+    );
+    if (fee == 24. && h == 0.02) || (fee == 71. && h == 0.005) {
+        for t in [64, 32, 8, 1] {
+            let row = &policy.actions[t - 1];
+            let starts: Vec<_> = row
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| *i == 0 || row[*i - 1] != **a)
+                .map(|(i, a)| (i, a))
+                .collect();
+            println!("BAND20 fee={fee} h={h} remaining={t} starts={starts:?}");
+        }
+        let mut i = size / 2;
+        let mut checks = vec![];
+        for (t, row) in policy.actions.iter().rev().enumerate() {
+            let verify = row[i] == Action20::Verify;
+            if verify {
+                checks.push((t + 1, i));
+            }
+            let q = steps(i as f64 / size as f64, h)[if verify { 2 } else { 0 }];
+            i = (q * size as f64).round() as usize;
+        }
+        println!("TRACE20 fee={fee} h={h} right={checks:?}");
     }
 }
