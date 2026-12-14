@@ -196,3 +196,7 @@ cargo test --offline --locked -p ocee-world-kernel --lib cohort_policy -- --noca
 ## 24c 主动等待与携带状态
 
 基线 5165a3a。使用内核可选 local_wait 世界，VM 读 /self/in，按终态选择等待 D 或 D+1 tick，转发退出位和状态，醒来返回。D=1/15/63，覆盖未退出和退出，和同一读取及输出但无等待对照，冷启动安装分开。每条轨迹重放且中途快照恢复，核对余额、等待时长与状态。tick 不是合同，不能把 WaitLocal 当作继续做合同的后台时钟。运行 cohort_policy_wait。
+
+## 24d 同一世界条件读取
+
+基线 1f655cb。用原生 tick_autonomous 读取 /self/in 的首份终态与状态。对照只需输出首份退出位的基线、总是读 /self/last、首份未退出才读。首份退出不能更新计数。固定 23g 表。覆盖 3 种输入分支与 0/62 两状态，重放核对真实读取、返回和余额。分别核算冷安装、运行增量、末份摘要专用写入 3 A 和共享写入。初态由夹具提供，先不收组间传递费用。运行 cohort_policy_lookup。

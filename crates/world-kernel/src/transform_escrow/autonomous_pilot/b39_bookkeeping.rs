@@ -3174,3 +3174,231 @@ fn cohort_policy_wait() {
         }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lookup24 {
+    Base,
+    Always,
+    Conditional,
+}
+
+fn lookup_program(mode: Lookup24) -> Program {
+    let mut root = wait_screen(0);
+    let blocks = &mut root.functions[0].blocks;
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let ins = |id, op| Instruction { id, op };
+    if mode == Lookup24::Base {
+        blocks[1].instructions.retain(|x| x.id <= 14);
+        blocks[1].terminator = Terminator::Return { value: 14 };
+        root.validate().unwrap();
+        return root;
+    }
+    let route = &mut blocks[1];
+    route.instructions.push(ins(27, Op::EqU32(13, 10)));
+    let branch = |skip, read| Terminator::Branch {
+        condition: 27,
+        if_true: "skip".into(),
+        true_args: vec![skip],
+        if_false: read,
+        false_args: vec![26],
+    };
+    if mode == Lookup24::Conditional {
+        route.terminator = branch(26, "read".into());
+        blocks.push(Block {
+            id: "read".into(),
+            params: vec![bytes(26)],
+            instructions: vec![ins(28, literal(b"/self/last"))],
+            terminator: Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![28],
+                next: "check".into(),
+                next_args: vec![26],
+            },
+        });
+    } else {
+        route.instructions.push(ins(28, literal(b"/self/last")));
+        route.terminator = Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![28],
+            next: "choose".into(),
+            next_args: vec![26, 27],
+        };
+        blocks.push(Block {
+            id: "choose".into(),
+            params: vec![
+                bytes(26),
+                Param {
+                    id: 27,
+                    ty: Type::Bool,
+                },
+                bytes(29),
+            ],
+            instructions: vec![],
+            terminator: Terminator::Branch {
+                condition: 27,
+                if_true: "skip".into(),
+                true_args: vec![26],
+                if_false: "check".into(),
+                false_args: vec![26, 29],
+            },
+        });
+    }
+    blocks.push(Block {
+        id: "skip".into(),
+        params: vec![bytes(26)],
+        instructions: vec![],
+        terminator: Terminator::Return { value: 26 },
+    });
+    blocks.push(Block {
+        id: "check".into(),
+        params: vec![bytes(26), bytes(29)],
+        instructions: vec![
+            ins(30, Op::ConstU32(0)),
+            ins(31, Op::ByteAt(29, 30)),
+            ins(32, Op::EqU32(30, 31)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 32,
+            if_true: "update".into(),
+            true_args: vec![26, 29],
+            if_false: "skip".into(),
+            false_args: vec![26],
+        },
+    });
+    blocks.push(Block {
+        id: "update".into(),
+        params: vec![bytes(26), bytes(29)],
+        instructions: vec![
+            ins(10, Op::ConstU32(1)),
+            ins(11, Op::ByteAt(29, 10)),
+            ins(12, Op::ConstU32(10)),
+            ins(13, Op::Div(11, 12)),
+            ins(20, Op::ByteAt(26, 10)),
+            ins(21, Op::Add(20, 13)),
+            ins(22, literal(&recovery_table())),
+            ins(23, Op::Slice(22, 21, 10)),
+            ins(24, Op::ConstU32(0)),
+            ins(25, Op::PackByte(24)),
+            ins(33, Op::Concat(25, 23)),
+        ],
+        terminator: Terminator::Return { value: 33 },
+    });
+    root.validate().unwrap();
+    root
+}
+
+fn lookup_cost(mode: Lookup24, x: u8, id: u8, last: Option<u8>) -> (i64, i64) {
+    let root = lookup_program(mode);
+    let mut w = routing_world(false);
+    let hash = root.content_hash().unwrap();
+    let mut setup = 0;
+    let mut data = 0;
+    let mut writes = vec![
+        (format!("/self/versions/{hash}"), root.canonical_bytes()),
+        ("/self/active".into(), hash.into_bytes()),
+        ("/self/in".into(), vec![x, id]),
+    ];
+    if let Some(y) = last {
+        writes.push(("/self/last".into(), vec![y]));
+    }
+    for (key, bytes) in writes {
+        let input = key == "/self/in" || key == "/self/last";
+        let t = w.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        }));
+        assert_eq!(t.code, Code::Ok);
+        if input {
+            assert_eq!(t.gas_charged, 3);
+            data += t.gas_charged;
+        } else {
+            setup += t.gas_charged;
+        }
+    }
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut reads = vec![];
+    let mut runtime = 0;
+    for _ in 0..4 {
+        let t = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+        if let Some(Action::Read { key, .. }) = &w.audit.last().unwrap().action {
+            reads.push(key.clone());
+            if key == "/self/last" && last.is_none() {
+                assert_eq!(t.code, Code::NotFound);
+            } else {
+                assert_eq!(t.code, Code::Ok);
+            }
+        }
+        runtime += t.vm_gas_charged + t.gas_charged;
+        if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+            break;
+        }
+    }
+    let mut expected = vec![u8::from(x == 10)];
+    if mode != Lookup24::Base {
+        expected.push(match last {
+            Some(y) if x != 10 => recovery_table()[id as usize + usize::from(y == 10)],
+            _ => id,
+        });
+    }
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::Bytes(expected))
+    );
+    if mode == Lookup24::Always || (mode == Lookup24::Conditional && x != 10) {
+        assert_eq!(reads, ["/self/in", "/self/last"]);
+    } else {
+        assert_eq!(reads, ["/self/in"]);
+    }
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(
+        w.state.nodes[&NodeId::A].gas_available,
+        3000 - setup - data - runtime
+    );
+    (setup as i64, runtime as i64)
+}
+
+#[test]
+fn cohort_policy_lookup() {
+    let mut measured = vec![];
+    for mode in [Lookup24::Base, Lookup24::Always, Lookup24::Conditional] {
+        let mut price = None;
+        for id in [0, 62] {
+            let [skip, hit, miss] =
+                [(10, 1), (1, 1), (1, 10)].map(|(x, y)| lookup_cost(mode, x, id, Some(y)));
+            assert_eq!(hit, miss);
+            let row = (skip.0, skip.1, hit.1);
+            assert_eq!(*price.get_or_insert(row), row);
+        }
+        measured.push(price.unwrap());
+    }
+    lookup_cost(Lookup24::Conditional, 1, 62, None);
+    let (install, base, _) = measured[0];
+    let envs = [0., 0.0005].map(Pause::new);
+    for (setup, skip, hit) in measured {
+        let gain = |extra| {
+            envs.iter()
+                .map(|e| {
+                    recovery_value(
+                        e,
+                        &recovery_table(),
+                        (skip - base) as f64 + extra,
+                        (hit - skip) as f64,
+                    )
+                })
+                .sum::<f64>()
+                / 2.
+        };
+        println!(
+            "LOOK24 install={setup} extra={} skip={skip} hit={hit} shared={:.6} dedicated={:.6}",
+            setup - install,
+            gain(0.),
+            gain(3.)
+        );
+    }
+}
