@@ -264,46 +264,56 @@ fn planner(policy: Policy, protected: bool) -> Program {
     root
 }
 
+fn transition(id: u8, pos: u8, protected: bool) -> (i64, Vec<u8>) {
+    let mut next = Vec::new();
+    let policy = match id {
+        0 | 2 => Policy::Marginal,
+        1 | 3 => Policy::Recheck,
+        _ => panic!("unknown program"),
+    };
+    let batch = if id >= 2 {
+        let (batch, out) = execute_batch(
+            policy,
+            64,
+            8,
+            &orders(pos),
+            120,
+            planner(policy, protected),
+            Some(&[]),
+        );
+
+        let k = if pos == 0 { 0 } else { 25 - pos };
+        let choice = u8::from(k >= 4);
+        assert_eq!(
+            out,
+            [
+                k,
+                choice,
+                choice,
+                choice,
+                if protected { 3 } else { choice + 2 }
+            ]
+        );
+        next.extend(&out[1..]);
+        batch
+    } else {
+        paid_batch(policy, 64, 8, &orders(pos), 120)
+    };
+    (2880 - batch.total() as i64, next)
+}
+
 fn itinerary(positions: &[u8], protected: bool) -> (String, i64) {
     let mut queue = std::collections::VecDeque::from([3u8]);
     let mut net = 0;
     let mut path = String::new();
     for &pos in positions {
         let id = queue.pop_front().unwrap();
-        let policy = match id {
-            0 | 2 => Policy::Marginal,
-            1 | 3 => Policy::Recheck,
-            _ => panic!("unknown program"),
-        };
-        let batch = if id >= 2 {
-            let (batch, out) = execute_batch(
-                policy,
-                64,
-                8,
-                &orders(pos),
-                120,
-                planner(policy, protected),
-                Some(&[]),
-            );
+        let (profit, next) = transition(id, pos, protected);
+        if !next.is_empty() {
             assert!(queue.is_empty());
-            let k = if pos == 0 { 0 } else { 25 - pos };
-            let choice = u8::from(k >= 4);
-            assert_eq!(
-                out,
-                [
-                    k,
-                    choice,
-                    choice,
-                    choice,
-                    if protected { 3 } else { choice + 2 }
-                ]
-            );
-            queue.extend(&out[1..]);
-            batch
-        } else {
-            paid_batch(policy, 64, 8, &orders(pos), 120)
-        };
-        net += 2880 - batch.total() as i64;
+        }
+        queue.extend(next);
+        net += profit;
         path.push(char::from(b'0' + id));
     }
     (path, net)
@@ -329,5 +339,61 @@ fn timing_protected() {
         let (path, net) = itinerary(&positions, true);
         assert_eq!(path.bytes().step_by(4).collect::<Vec<_>>(), b"333");
         println!("PROTECTED early={first_early} path={path} net={net} fixed=207");
+    }
+}
+
+#[test]
+fn timing_space() {
+    // Finite transition table, no cloned balances or VM states.
+    let mut table = std::collections::BTreeMap::new();
+    let mut verify = [0; 2];
+    for (i, pos) in [23, 4].into_iter().enumerate() {
+        verify[i] = 2880 - paid_batch(Policy::BareVerify, 64, 8, &orders(pos), 120).total() as i64;
+        for (id, guard) in [(0, false), (1, false), (2, false), (3, false), (3, true)] {
+            table.insert((id, pos, guard), transition(id, pos, guard));
+        }
+    }
+    let evaluate = |mask: usize, guard: bool| {
+        let mut queue = std::collections::VecDeque::from([3u8]);
+        let mut total = [0i64; 4];
+        for j in 0..9 {
+            let early = (mask >> j) & 1;
+            let pos = [23, 4][early];
+            let id = queue.pop_front().unwrap();
+            let (profit, next) = &table[&(id, pos, guard && id >= 2)];
+            if !next.is_empty() {
+                assert!(queue.is_empty());
+            }
+            queue.extend(next);
+            total[0] += profit;
+            total[1] += table[&(0, pos, false)].0;
+            total[2] += table[&(1, pos, false)].0;
+            total[3] += verify[early];
+        }
+        total
+    };
+    // Frozen native reference totals, including the final unused itinerary.
+    for (early, plain, guarded) in [
+        (10, Some(607), 411),
+        (1, Some(-147), -147),
+        (5, Some(-1233), 132),
+        (6, Some(-5245), -3978),
+        (2, None, -4257),
+        (3, None, -2794),
+        (4, None, -1331),
+    ] {
+        let mask = (511usize << (early - 1)) & 511;
+        if let Some(net) = plain {
+            assert_eq!(evaluate(mask, false)[0], net);
+        }
+        assert_eq!(evaluate(mask, true)[0], guarded);
+    }
+    for guard in [false, true] {
+        let rows: Vec<_> = (0..512).map(|mask| evaluate(mask, guard)).collect();
+        let sums = [0, 1, 2, 3].map(|col| rows.iter().map(|r| r[col]).sum::<i64>());
+        let wins = [1, 2, 3].map(|col| rows.iter().filter(|r| r[0] > r[col]).count());
+        let lo = rows.iter().map(|r| r[0]).min().unwrap();
+        let hi = rows.iter().map(|r| r[0]).max().unwrap();
+        println!("SPACE protected={guard} sums={sums:?} wins={wins:?} lo={lo} hi={hi}");
     }
 }
