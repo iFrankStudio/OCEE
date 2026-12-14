@@ -2,6 +2,10 @@ use super::*;
 
 // Input byte zero is the sampler signal. The remaining bytes are count pairs.
 fn reader(limit: u32) -> Program {
+    scan(limit, 1)
+}
+fn scan(limit: u32, width: u32) -> Program {
+    assert!(width > 0 && limit % width == 0);
     let mut program = batch_program(&[0], 1, false);
     let blocks = &mut program.functions[0].blocks;
     let plan = blocks.iter_mut().find(|b| b.id == "plan").unwrap();
@@ -39,27 +43,35 @@ fn reader(limit: u32) -> Program {
         params: params.clone(),
         instructions: vec![],
         terminator: Terminator::RepeatBounded {
-            limit,
+            limit: limit / width,
             body: "pair".into(),
             body_args: args,
             done: "summary".into(),
             done_args: vec![3, 14],
         },
     });
+    let mut body = vec![];
+    let (mut pos, mut count) = (13, 14);
+    for i in 0..width {
+        let r = 20 + 8 * i;
+        body.extend([
+            ins(r, Op::ByteAt(2, pos)),
+            ins(r + 1, Op::Add(pos, 12)),
+            ins(r + 2, Op::ByteAt(2, r + 1)),
+            ins(r + 3, Op::Add(r + 1, 12)),
+            ins(r + 4, Op::Add(r, 11)),
+            ins(r + 5, Op::Sub(r + 4, r + 2)),
+            ins(r + 6, Op::ByteAt(10, r + 5)),
+            ins(r + 7, Op::Add(count, r + 6)),
+        ]);
+        pos = r + 3;
+        count = r + 7;
+    }
     blocks.push(Block {
         id: "pair".into(),
         params,
-        instructions: vec![
-            ins(20, Op::ByteAt(2, 13)),
-            ins(21, Op::Add(13, 12)),
-            ins(22, Op::ByteAt(2, 21)),
-            ins(23, Op::Add(21, 12)),
-            ins(24, Op::Add(20, 11)),
-            ins(25, Op::Sub(24, 22)),
-            ins(26, Op::ByteAt(10, 25)),
-            ins(27, Op::Add(14, 26)),
-        ],
-        terminator: jump(vec![2, 3, 10, 11, 12, 23, 27]),
+        instructions: body,
+        terminator: jump(vec![2, 3, 10, 11, 12, pos, count]),
     });
     blocks.push(Block {
         id: "summary".into(),
@@ -170,7 +182,10 @@ pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
 const GATES: [(usize, usize); 2] = [(64, 5), (128, 10)];
 
 fn choose(n: usize, cut: usize) -> Program {
-    let mut root = reader(n as u32);
+    decision(n, cut, 1)
+}
+fn decision(n: usize, cut: usize, width: u32) -> Program {
+    let mut root = scan(n as u32, width);
     let summary = root.functions[0].blocks.last_mut().unwrap();
     let table: Vec<u8> = (0..=n).map(|i| u8::from(i <= cut)).collect();
     let ins = |id, op| Instruction { id, op };
@@ -336,5 +351,48 @@ fn lifetime(n: usize, cut: usize, signal: [f64; 2], payoff: [f64; 2], fixed: &[f
             assert!((total - (fresh - initial + 255. * (stale - 1.))).abs() < 1e-8);
         }
         println!("DRIFT19 n={n} hazard={hazard} first={first:?} best={best:.4?} full={total:.4} skip={skip:.5?}");
+    }
+}
+
+#[test]
+fn history_unroll() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for width in [1, 2, 4, 8] {
+        let root = decision(128, 11, width);
+        let vm = isolated(root.clone(), 120);
+        for k in 0..=128 {
+            let tape: Vec<u8> = (0..128)
+                .flat_map(|i| {
+                    let gap = if (i * 37) % 128 < k { 8 } else { 7 };
+                    if i % 2 == 0 {
+                        [gap, 0]
+                    } else {
+                        [0, gap]
+                    }
+                })
+                .collect();
+            let expected = [u8::from(k <= 11)];
+            assert_eq!(isolated_bytes(&vm, &tape), expected);
+            if k == 11 || k == 12 {
+                let (batch, out) = execute_batch(
+                    Policy::Calibrate,
+                    64,
+                    120,
+                    &orders(4),
+                    120,
+                    root.clone(),
+                    Some(&tape),
+                );
+                assert_eq!(batch.path, raw.path);
+                assert_eq!(batch.costs, raw.costs);
+                assert_eq!(out, expected);
+                println!(
+                    "WIDTH19 width={width} k={k} setup={} tail={} total={}",
+                    batch.setup - raw.setup,
+                    batch.tail - raw.tail,
+                    batch.total() - raw.total()
+                );
+            }
+        }
     }
 }
