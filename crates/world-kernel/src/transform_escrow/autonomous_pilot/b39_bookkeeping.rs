@@ -1917,9 +1917,7 @@ fn two_screens(a: u8, b: u8) -> Vec<u8> {
     }
     table
 }
-
-#[test]
-fn cohort_policy_carry() {
+fn carry_program() -> Program {
     let mut root = running(None);
     let plan = root.functions[0]
         .blocks
@@ -1933,6 +1931,11 @@ fn cohort_policy_carry() {
         .unwrap()
         .op = Op::PackByte(21);
     root.validate().unwrap();
+    root
+}
+#[test]
+fn cohort_policy_carry() {
+    let root = carry_program();
     let vm = isolated(root.clone(), 120);
     for id in 0..=255 {
         for x in [0, 1, 2, 4, 6, 8, 10] {
@@ -2355,5 +2358,95 @@ fn cohort_policy_passive() {
             }
             println!("ENDS23 flip={flip} label={label} full_one={raw:.5} best={best:.5?} all={all:.5} max_info={info:.5}");
         }
+    }
+}
+
+fn miss_program(finish: bool) -> Program {
+    let mut root = running(finish.then_some(128));
+    let body = &mut root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap()
+        .instructions;
+    let pos = body.iter().position(|x| x.id == 22).unwrap();
+    body[pos].op = Op::Add(21, 27);
+    body.insert(
+        pos,
+        Instruction {
+            id: 27,
+            op: Op::Sub(10, 13),
+        },
+    );
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_counter() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let [carry, add, finish] = [carry_program(), miss_program(false), miss_program(true)]
+        .into_iter()
+        .enumerate()
+        .map(|(mode, root)| {
+            let vm = isolated(root.clone(), 120);
+            let mut fee = None;
+            for old in 0..=254u8 {
+                for x in [0, 1, 2, 4, 6, 8, 10] {
+                    let count = old + u8::from(x != 10);
+                    let result = match mode {
+                        0 => old,
+                        1 => count,
+                        _ => count / 128,
+                    };
+                    let out = isolated_bytes(&vm, &[x, old]);
+                    assert_eq!(out, [u8::from(x == 10), result]);
+                    if old == 127 && (x == 1 || x == 10) {
+                        let (actual, cost) = native(&raw, root.clone(), 120, &[x, old]);
+                        assert_eq!(actual, out);
+                        assert_eq!(*fee.get_or_insert(cost - base), cost - base);
+                    }
+                }
+            }
+            fee.unwrap() as f64
+        })
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap_or_else(|_| unreachable!());
+    let first_miss = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let p = [0.0005, 0.0025].map(|h| bookends(h)[0]);
+    println!("COUNT23 carry={carry} add={add} finish={finish}");
+    let stable = Pause::new(0.);
+    for flip in [0.0005, 0.001, 0.0025] {
+        let moving = Pause::new(flip);
+        let mut best = (f64::NEG_INFINITY, 0, 0, 0., 0.);
+        for n in 1..=128 {
+            let mut gross = vec![0.; n + 1];
+            let mut cost = 0.;
+            for env in [&stable, &moving] {
+                let rewards = count_rewards(env, n, p);
+                for k in 0..=n {
+                    gross[k] += rewards[k] / 2.;
+                }
+                for (r, w) in env.stop.iter().enumerate() {
+                    let paid = carry * r.min(n) as f64
+                        + first_miss * add * r.min(n - 1) as f64
+                        + if r >= n { finish } else { 0. };
+                    cost += (w[0] + w[1]) * paid / 2.;
+                }
+            }
+            let mut value = 0.;
+            for cut in (1..=n).rev() {
+                value += gross[cut];
+                if value - cost > best.0 {
+                    best = (value - cost, n, cut, value, cost);
+                }
+            }
+        }
+        println!(
+            "COUNT23 flip={flip} best={best:.6?} combined={:.6}",
+            best.0 + (stable.net + moving.net) / 2.
+        );
     }
 }
