@@ -671,6 +671,7 @@ impl Route {
 
 fn price_native(options: &[OptionPay], blind: f64) {
     direction(options, blind);
+    split_route(options, blind);
     let original = Route {
         start: 1,
         pause: Pause::Fixed(3),
@@ -752,5 +753,103 @@ fn history_recheck_event() {
         };
         assert_eq!(state, expected);
         println!("BIT20 t={t} state={state}");
+    }
+}
+
+fn event_table(entry_error: u8, recheck_error: u8) -> [u8; 10] {
+    [1, recheck_error, 4, 10, 6, 10, 8, 10, 1, entry_error]
+}
+
+// Use the exact bytecodes seen by the host. State 10 is absorbing.
+fn event_mass(table: &[u8; 10], start: usize, h: f64) -> [[f64; 2]; 11] {
+    let mut mass = [[0.; 2]; 11];
+    mass[start] = [0.5, 0.5];
+    let mut total = [[0.; 2]; 11];
+    for _ in 0..64 {
+        let mut next = [[0.; 2]; 11];
+        for i in [0, 1, 2, 4, 6, 8, 10] {
+            for (j, p) in RATES.into_iter().enumerate() {
+                let w = mass[i][j];
+                total[i][j] += w;
+                match i {
+                    10 => next[10][j] += w,
+                    1 => {
+                        next[0][j] += w * 0.5;
+                        next[1][j] += w * 0.5;
+                    }
+                    _ => {
+                        next[table[i] as usize][j] += w * p;
+                        next[table[i + 1] as usize][j] += w * (1. - p);
+                    }
+                }
+            }
+        }
+        mass = next.map(|m| change(m, h));
+    }
+    assert!((total.iter().flatten().sum::<f64>() - 64.).abs() < 1e-7);
+    total
+}
+
+fn split_route(options: &[OptionPay], blind: f64) {
+    let mut best = [f64::NEG_INFINITY; 2];
+    let mut records = [String::new(), String::new()];
+    for start in [2, 4, 6, 8] {
+        for entry in [10, 2, 4, 6] {
+            for retry in [10, 2, 4, 6] {
+                let table = event_table(entry, retry);
+                let counts = HAZARDS.map(|h| event_mass(&table, start, h));
+                for fast in [0., 0.25, 0.5, 0.75, 1.] {
+                    let mut nets = [0.; 2];
+                    let mut plan = vec![];
+                    for i in [0, 1, 2, 4, 6, 8] {
+                        let [a, b] =
+                            [0, 1].map(|r| counts[0][i][r] * (1. - fast) + counts[1][i][r] * fast);
+                        if a + b == 0. {
+                            continue;
+                        }
+                        let p = accuracy(b / (a + b));
+                        let actions = after_forecast(options, p);
+                        assert_eq!(actions[1].1, 0);
+                        plan.push((i, actions[0].1, actions[0].2));
+                        let reward = realized(options, blind, p);
+                        for j in 0..2 {
+                            for r in 0..2 {
+                                nets[j] +=
+                                    counts[j][i][r] * (reward[r] - if i == 1 { 0. } else { 25. });
+                            }
+                        }
+                    }
+                    for (id, score) in [(nets[0] + nets[1]) / 2., nets[0].min(nets[1])]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if score > best[id] {
+                            best[id] = score;
+                            records[id]=format!("start={start} entry={entry} retry={retry} fast={fast} nets={nets:.5?} plan={plan:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for i in 0..2 {
+        println!("SPLIT20 objective={i} value={:.5} {}", best[i], records[i]);
+    }
+}
+
+#[test]
+fn history_recheck_relearn() {
+    let root = settlement(&event_table(2, 2));
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut state = 0;
+    for (i, expected) in [2, 4, 6, 8, 1].into_iter().enumerate() {
+        let f = (i % 2) as u8;
+        let (order, price) = native(&raw, arithmetic(false), 120, &[f]);
+        assert_eq!((order, price), (vec![1 - f], 41));
+        let actual = if i == 0 { 1 - f } else { f };
+        let (result, paid) = native(&raw, root.clone(), 120, &[f, actual, state]);
+        assert_eq!(paid, 72);
+        assert_eq!(result, [f ^ actual, expected]);
+        state = result[1];
     }
 }
