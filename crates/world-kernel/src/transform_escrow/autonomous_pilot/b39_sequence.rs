@@ -1094,7 +1094,7 @@ fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
     });
     let mut spare = 0.;
     let mut result = [[Risk::default(); 3]; 2];
-    for c in choices {
+    for c in &choices {
         let need = c.probability * (c.harm - 0.1);
         let fraction = if need <= spare { 1. } else { spare / need };
         for (j, accept) in [fraction.floor(), fraction].into_iter().enumerate() {
@@ -1120,6 +1120,7 @@ fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
         result[0][0].extra + 1e-8 >= strict.extra
             && result[1][0].extra + 1e-8 >= result[0][0].extra
     );
+    interval_gate(counts, &choices, result[1][0].extra);
     for (j, tests) in result.into_iter().enumerate() {
         assert!(tests[0].harmful <= 0.1 * tests[0].buy + 1e-9);
         let metrics = tests.map(|x| {
@@ -1139,4 +1140,80 @@ fn pooled_gate(counts: &[Vec<f64>], mut choices: Vec<Candidate>, strict: Risk) {
             strict.extra
         );
     }
+}
+
+fn interval_gate(
+    counts: &[Vec<f64>],
+    choices: &[Candidate],
+    ceiling: f64,
+) -> Option<(usize, usize)> {
+    let mut best = 0.;
+    let mut interval = None;
+    let mut selected = [Risk::default(); 2];
+    let mut items = choices.to_vec();
+    items.sort_by_key(|x| x.k);
+    let contributions: Vec<_> = items
+        .iter()
+        .map(|c| {
+            let mut ends = [Risk::default(); 2];
+            for (i, row) in counts.iter().enumerate() {
+                let p = i as f64 / 100.;
+                let delta = advantage(c.policy, p);
+                for (s, w) in ends.iter_mut().zip([2. * (1. - p), 2. * p]) {
+                    let mass = w * row[c.k] / 101.;
+                    s.buy += mass;
+                    s.extra += mass * delta;
+                    if delta < 0. {
+                        s.harmful += mass;
+                    }
+                }
+            }
+            ends
+        })
+        .collect();
+    for (i, start) in items.iter().enumerate() {
+        let mut ends = [Risk::default(); 2];
+        for j in i..items.len() {
+            if items[j].k - start.k != j - i {
+                break;
+            }
+            for (s, t) in ends.iter_mut().zip(contributions[j]) {
+                s.buy += t.buy;
+                s.extra += t.extra;
+                s.harmful += t.harmful;
+            }
+            let score = (ends[0].extra + ends[1].extra) / 2.;
+            if score > best && ends.iter().all(|x| x.harmful <= 0.1 * x.buy) {
+                best = score;
+                interval = Some((start.k, items[j].k));
+                selected = ends;
+            }
+        }
+    }
+    assert!(best <= ceiling + 1e-8);
+    let mut worst = f64::INFINITY;
+    let mut check = 0.;
+    for (i, row) in counts.iter().enumerate() {
+        let mut gain = 0.;
+        for c in &items {
+            if interval.is_some_and(|(l, h)| l <= c.k && c.k <= h) {
+                gain += row[c.k] * advantage(c.policy, i as f64 / 100.);
+            }
+        }
+        check += gain / 101.;
+        worst = worst.min(gain);
+    }
+    assert!((check - best).abs() < 1e-8);
+    let rates = selected.map(|s| {
+        if s.buy > 0. {
+            Some(s.harmful / s.buy)
+        } else {
+            None
+        }
+    });
+    println!(
+        "BAND n={} gate={interval:?} extra={best:.6} rates={rates:.6?} worst={worst:.6}",
+        counts[0].len() - 1
+    );
+    interval
 }
