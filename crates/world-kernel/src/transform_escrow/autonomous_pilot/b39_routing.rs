@@ -2474,7 +2474,8 @@ fn cohort_policy_frozen25() {
 // geometric. Its market-mode kernel has eigenvalues 1 and E[z^gap].
 fn gap25(entry: f64, drift: f64) -> f64 {
     let z = 1. - 2. * drift;
-    entry * z / (1. - (1. - entry) * z)
+    // Preserve the exact identity kernel when drift is zero.
+    entry * z / (2. * drift + entry * z)
 }
 
 fn previous25(study: &DelayStudy, memory: f64) -> (f64, usize) {

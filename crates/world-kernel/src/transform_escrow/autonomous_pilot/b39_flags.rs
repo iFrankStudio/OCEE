@@ -830,3 +830,93 @@ fn cohort_policy_lifetime26() {
         }
     }
 }
+
+struct Prefix26 {
+    k: usize,
+    install: f64,
+    start: f64,
+    step: f64,
+    finish: f64,
+}
+
+impl Prefix26 {
+    fn measure(k: usize, report: f64) -> Self {
+        let root = freeze_program(k as u32, 2);
+        let bill = |count: usize, clean: bool| {
+            let mut trace = vec![(0, KEEP, Some(0)); count];
+            if !clean {
+                trace[count - 1].0 = 1;
+            }
+            let (setup, run) = run_delayed(root.clone(), false, &trace, if clean { 1 } else { 2 });
+            (setup, run + 3 * count as u64)
+        };
+        let (setup, first) = bill(1, false);
+        let step = bill(2, false).1 - first;
+        let last = bill(k, false).1;
+        let clean = bill(k, true).1;
+        assert_eq!(last, first + (k as u64 - 1) * step);
+        let middle = (k + 1) / 2;
+        assert_eq!(bill(middle, false).1, first + (middle as u64 - 1) * step);
+        Self {
+            k,
+            install: setup as f64,
+            start: (first - step) as f64,
+            step: step as f64 + report,
+            finish: (clean - last) as f64,
+        }
+    }
+
+    fn value(&self, study: &DelayStudy, entry: f64, d: f64, n: usize) -> (f64, f64, f64) {
+        assert!(n >= self.k);
+        let flip = (1. - gap25(entry, d)) / 2.;
+        let clean = study.signal[0].map(|q| 1. - q / entry);
+        let mut w = [0.5; 2];
+        let mut reads = 0.;
+        for _ in 0..self.k {
+            reads += w[0] + w[1];
+            w = change([w[0] * clean[0], w[1] * clean[1]], flip);
+        }
+        let accept = w[0] + w[1];
+        let cost = self.install + self.start + self.step * reads + self.finish * accept;
+        let delta = study.payoff.map(|v| (v[1] - v[2]) / entry);
+        let mut gross = 0.;
+        for _ in self.k..n {
+            gross += w[0] * delta[0] + w[1] * delta[1];
+            w = change(w, flip);
+        }
+        if d == 0. {
+            let check = (0..2)
+                .map(|i| clean[i].powi(self.k as i32) * delta[i] / 2.)
+                .sum::<f64>()
+                * (n - self.k) as f64;
+            assert!((gross - check).abs() < 1e-6);
+        }
+        (gross - cost, reads, accept)
+    }
+}
+
+#[test]
+fn cohort_policy_prefix26() {
+    let (a, b) = report_cost26(true);
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    for n in [512, 1024, 4096] {
+        let mut best = (f64::NEG_INFINITY, 0);
+        for arm in &arms {
+            let mut by_drift = [0.; 4];
+            let mut reads = 0.;
+            for (j, d) in [0., 0.001, 0.01, 0.05].into_iter().enumerate() {
+                let (v, count, _) = arm.value(&study, entry, d, n);
+                by_drift[j] = v;
+                reads += count / 4.;
+            }
+            let avg = by_drift.iter().sum::<f64>() / 4.;
+            if avg > best.0 {
+                best = (avg, arm.k);
+            }
+            println!("PREFIX26 n={n} k={} setup={} step={} reads={reads:.4} net={avg:.4} by_drift={by_drift:.3?}",arm.k,arm.install,arm.step);
+        }
+        println!("PICK26 n={n} best={best:.6?} deploy={:.6}", best.0.max(0.));
+    }
+}
