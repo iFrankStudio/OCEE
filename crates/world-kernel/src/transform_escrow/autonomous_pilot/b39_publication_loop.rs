@@ -2,7 +2,7 @@ use super::*;
 
 // The loop carries its expected base, its intended replacement, and the
 // completed answers. Only the end of the second batch advances the round.
-fn cycling_root(mut p: Program) -> Program {
+pub(super) fn cycling_root(mut p: Program) -> Program {
     let b = |id| Param {
         id,
         ty: Type::Bytes,
