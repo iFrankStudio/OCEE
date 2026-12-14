@@ -531,6 +531,12 @@ fn price_root(plan: Option<(i32, bool)>) -> Program {
             _ => {}
         }
     }
+    attach_estimator(p, plan)
+}
+
+fn attach_estimator(mut p: Program, plan: Option<(i32, bool)>) -> Program {
+    let i = |id, op| Instruction { id, op };
+    let blocks = &mut p.functions[0].blocks;
     let mut estimator = monitor(
         Policy::Marginal,
         if plan.is_some() {
@@ -783,5 +789,58 @@ fn duration_price_space() {
         });
         assert!((weighted[0] - 1.0).abs() < 1e-9);
         println!("PRICE_WEIGHT q={q} nets={:.2?}", &weighted[1..]);
+    }
+}
+
+// The existing calibration trader keeps the last paid verification price
+// in register 81 even after it stops buying. Export only on loop exit.
+fn probe_root(plan: Option<(i32, bool)>) -> Program {
+    let mut p = trader(Policy::Calibrate, 24);
+    for q in &mut p.functions[0].blocks {
+        if let Terminator::RepeatBounded { done_args, .. } = &mut q.terminator {
+            done_args.push(81);
+        }
+        if q.id == "done" {
+            q.params.push(Param {
+                id: 81,
+                ty: Type::U32,
+            });
+            q.instructions.push(Instruction {
+                id: 11,
+                op: literal(b"/self/in"),
+            });
+            q.terminator = Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![11],
+                next: "plan".into(),
+                next_args: vec![81, 10],
+            };
+        }
+    }
+    attach_estimator(p, plan)
+}
+
+#[test]
+fn duration_probe() {
+    for fee in [8, 120] {
+        let values = orders(4);
+        let policy = Policy::Calibrate;
+        let raw = paid_batch(policy, 64, fee, &values, 120);
+        for plan in [None, Some((326, true))] {
+            let (r, out) =
+                execute_batch(policy, 64, fee, &values, 120, probe_root(plan), Some(&COLD));
+            assert_eq!(r.path, raw.path);
+            assert_eq!(
+                r.path.bytes().filter(|&b| b != b'S').count(),
+                if fee == 8 { 23 } else { 1 }
+            );
+            assert_eq!(out[7], u8::from(fee == 120));
+            println!(
+                "PROBE fee={fee} plan={plan:?} raw={} total={} net={}",
+                raw.total(),
+                r.total(),
+                2880 - r.total() as i64
+            );
+        }
     }
 }
