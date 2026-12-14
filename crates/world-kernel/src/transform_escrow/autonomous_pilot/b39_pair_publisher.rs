@@ -178,6 +178,8 @@ enum Race {
     Burst,
     Aba,
     SameBytes,
+    ReplaceRule,
+    ReplaceData,
 }
 
 #[test]
@@ -214,6 +216,11 @@ fn s29_b39_depth_handoff_native_versioned_pair_retry() {
 fn s29_b39_depth_handoff_native_pair_version_aba() {
     measure_publisher(false, &[(0, Race::Aba)]);
     measure_publisher(true, &[(0, Race::Aba), (7, Race::SameBytes)]);
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_superseded_publication() {
+    measure_publisher(true, &[(0, Race::ReplaceRule), (0, Race::ReplaceData)]);
 }
 
 fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
@@ -270,7 +277,11 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
                         assert_eq!(reads, writes + 1);
                         seen = data.clone();
                         if matches!(race, Race::Twice)
-                            || (reads == 1 && !matches!(race, Race::None))
+                            || (reads == 1
+                                && !matches!(
+                                    race,
+                                    Race::None | Race::ReplaceRule | Race::ReplaceData
+                                ))
                         {
                             if !matches!(race, Race::SameBytes) {
                                 data[0] = if reads == 1 { 99 } else { 123 };
@@ -320,6 +331,14 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
                         rule = Rule::First;
                     }
                     assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
+                    if published && matches!(race, Race::ReplaceRule | Race::ReplaceData) {
+                        if matches!(race, Race::ReplaceRule) {
+                            rule = Rule::Last;
+                        } else {
+                            data[0] = 99;
+                        }
+                        t.write(PAIR, packet(rule, &data));
+                    }
                 }
                 Some(Action::Exec {
                     program_hash,
@@ -353,6 +372,7 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
         }
         let expected = match race {
             Race::None => (3, 1, 0, true, 1),
+            Race::ReplaceRule | Race::ReplaceData => (3, 1, 0, true, 2),
             Race::Once | Race::SameBytes => (4, 2, 1, true, 2),
             Race::Twice => (2, 2, 2, false, 2),
             Race::OtherRule => (2, 1, 1, false, 1),
@@ -372,7 +392,20 @@ fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
         assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
         if published {
             assert_eq!(offsets, [0, 96]);
-            t.check(Rule::First.outputs(&data, 0, 24));
+            let produced = rule.outputs(&data, 0, 24);
+            let intended = Rule::First.outputs(&seen, 0, 24);
+            let mismatches = produced
+                .chunks_exact(2)
+                .zip(intended.chunks_exact(2))
+                .filter(|(a, b)| a != b)
+                .count();
+            if matches!(race, Race::ReplaceRule | Race::ReplaceData) {
+                assert!(mismatches > 0);
+                println!("B39_SUPERSEDED race={race:?} mismatches={mismatches}");
+            } else {
+                assert_eq!(mismatches, 0);
+            }
+            t.check(produced);
         } else {
             assert!(offsets.is_empty());
             t.check(vec![]);
