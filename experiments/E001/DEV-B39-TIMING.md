@@ -37,3 +37,47 @@ VM 在第一次已付验证失配时置位，每次结算累加该位。k 为从
 ## 11i 由个体选择结束计时
 
 同 11g 分组学习。部署版在同一上下文已见两种模式后，VM 返回精简程序编号，后续整个实验期使用该模式，不再导入额外历史、不再付计时和分组开销。若另一模式未见则继续学习。以 8 批全早、全晚、两批晚后转早、两批早后转晚验证回本及错误锁定；再用晚早早的交错开头确认不把不同上下文凑成一对。精简模式仍按批计安装费，批间按返回编号执行。冻结假设不能泛化到变化市场。
+
+## 11j 亏损后撤回关闭决定
+
+比较 11i 直接冻结和加入退出条件。对已冻结的 M 程序，批末读取资源状态，若低于启动额 3000 A，VM 返回 3 切换至原版 R，否则返回 2 继续 M。计入查询和程序成本，不读取未来时点。观察时点在余下 VM 收尾前，单列观察余额与净费的符号偏差。测 8 批全晚、前两批晚后转早、仅第三批早、最后一批才早。假设减少连续亏损，但稳定时会承担额外测量成本。
+
+## 复跑与核算
+
+在仓库根目录运行以下 PowerShell。主模块同时包含 10 系列的旧账本回归。日志中的净额逐批从实际结算额减去安装、动作、VM 以及退出费用，未把每次重置的启动余额当作收入。并行测试的日志行可能交错，完整序列使用各实验的汇总行。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+New-Item -ItemType Directory -Force experiments/E001/local | Out-Null
+cargo test --offline --locked -p ocee-world-kernel --lib b39_ledger -- --nocapture --test-threads=3 *> experiments/E001/local/B39-11-all.log
+if($LASTEXITCODE -ne 0){throw 'Ledger regression failed'}
+$log='experiments/E001/local/B39-11-all.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 665 -or ($summary | Measure-Object n -Sum).Sum -ne 12389){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-11-all.csv -NoTypeInformation -Encoding utf8
+Select-String '^(CHAIN|REVERSAL|COMPACT|PLAN|PROTECTED|SPACE|POOLED|DEPLOY|EXIT|test result)' $log | ForEach-Object {$_.Line}
+```
+
+### 怎么读输出
+
+- 每批路径中的 S 是查表，H 是命中，M 是验证失配后查表。批间路径中的大写 M/R 表示关闭/开启恢复；11i/j 的小写 m/r 表示结束分组计时后选用的模式。11j 的 m 仍做一次批末余额检查。
+- 11d/e 的 0、1 为精简 M、R，2、3 为计时 M、R。11i/j 使用独立程序编号，不能混用。程序由宿主安装，VM 自己给出后续选择。没有跨世界持续运行的单一进程。
+- 11f 的 SPACE 行按规划策略、固定 M、固定 R、不记账始终验证的顺序给出 512 条组合路径总和。均值分别为 −2696（保护版 −2062.5）、−5539.5、207、6111 A。每条组合均有九批。固定 R 在这个面板每批净得 23 A，始终验证每批净得 679 A。
+- 11g–j 的测量值来自个体读到的余额，读完后的比较、记录与退出另收费。余额量化为 16 A 一档，零档保留给未试过的选项，实验核对所有实际值可表示。选择位、记忆字节和付费路径均逐批核验。
+
+### 适用范围
+
+时点记忆限定为每批最多一次变化，且首次真实变化能在已购买验证时被看见。分界来自 10n；11g 起两种模式的余额比较来自自己的账本。价格、任务数量、目标标签与表大小都固定。精简程序的成本优势说明，当前证据支持个体能按经验改变选择，但不支持把这种机制宣称为通用最优策略。

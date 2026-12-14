@@ -779,7 +779,12 @@ fn execute_batch(
                     assert_eq!(t.gas_charged, fee);
                 }
                 if key == "/sys/resource-status" {
-                    assert!(imported && measured.is_none() && n == values.len());
+                    assert!(
+                        history.is_some()
+                            && imported == carried.is_some()
+                            && measured.is_none()
+                            && n == values.len()
+                    );
                     let v: serde_json::Value = serde_json::from_slice(&t.payload).unwrap();
                     measured = Some(w.state.nodes[&NodeId::A].gas_available);
                     assert_eq!(v["a_available"].as_u64(), measured);

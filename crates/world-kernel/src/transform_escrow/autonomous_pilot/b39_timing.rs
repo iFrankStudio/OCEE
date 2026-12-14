@@ -521,6 +521,15 @@ fn learn_chain(positions: &[u8], pooled: bool) -> (String, i64, Vec<i64>) {
 }
 
 fn balance_series(positions: &[u8], pooled: bool, freeze: bool) -> (String, i64, Vec<i64>) {
+    run_series(positions, pooled, freeze, false)
+}
+
+fn run_series(
+    positions: &[u8],
+    pooled: bool,
+    freeze: bool,
+    guard: bool,
+) -> (String, i64, Vec<i64>) {
     let mut profits = Vec::new();
     let mut memory = vec![0u8; 6];
     let mut path = String::new();
@@ -534,7 +543,21 @@ fn balance_series(positions: &[u8], pooled: bool, freeze: bool) -> (String, i64,
         };
         if current >= 2 {
             assert!(freeze);
-            let r = paid_batch(p, 64, 8, &orders(pos), 120);
+            let r = if current == 2 && guard {
+                let (r, choice) =
+                    execute_batch(p, 64, 8, &orders(pos), 120, loss_guard(), Some(&[]));
+                let observed = r.measured.unwrap();
+                assert_eq!(choice, [if observed < 3000 { 3 } else { 2 }]);
+                memory[5] = choice[0];
+                println!(
+                    "GUARD pos={pos} observed={observed} final={} next={}",
+                    5880 - r.total(),
+                    choice[0]
+                );
+                r
+            } else {
+                paid_batch(p, 64, 8, &orders(pos), 120)
+            };
             let profit = 2880 - r.total() as i64;
             path.push(if current == 2 { 'm' } else { 'r' });
             profits.push(profit);
@@ -614,5 +637,66 @@ fn timing_deploy() {
         let (path, net, profits) = balance_series(&tape, false, true);
         assert_eq!(path, expected);
         println!("DEPLOY tape={tape:?} path={path} net={net} profits={profits:?}");
+    }
+}
+
+// Sample before final VM cleanup. At most 3000 + 24*120 A can be held,
+// so division yields exactly zero (switch) or one (retain).
+fn loss_guard() -> Program {
+    let mut root = trader(Policy::Marginal, 24);
+    let blocks = &mut root.functions[0].blocks;
+    let i = |id, op| Instruction { id, op };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let done = blocks.iter_mut().find(|q| q.id == "done").unwrap();
+    done.instructions
+        .push(i(13, literal(b"/sys/resource-status")));
+    done.terminator = Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![13],
+        next: "guard".into(),
+        next_args: vec![12],
+    };
+    blocks.push(Block {
+        id: "guard".into(),
+        params: vec![b(3), b(2)],
+        instructions: vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::Len(2)),
+            i(12, Op::Sub(11, 10)),
+            i(13, Op::Slice(2, 10, 12)),
+            i(14, literal(b"a_available")),
+            i(15, Op::JsonFieldU32(13, 14)),
+            i(16, Op::ConstU32(3000)),
+            i(17, Op::Div(15, 16)),
+            i(18, Op::ConstU32(3)),
+            i(19, Op::Sub(18, 17)),
+            i(20, Op::PackByte(19)),
+            i(21, Op::Concat(3, 20)),
+        ],
+        terminator: Terminator::Return { value: 21 },
+    });
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn timing_loss_guard() {
+    for tape in [
+        [23; 8],
+        [23, 23, 4, 4, 4, 4, 4, 4],
+        [23, 23, 4, 23, 23, 23, 23, 23],
+        [23, 23, 23, 23, 23, 23, 23, 4],
+    ] {
+        let (path, net, profits) = run_series(&tape, false, true, true);
+        let plain: i64 = tape[2..]
+            .iter()
+            .map(|&pos| if pos == 4 { -1347 } else { 116 })
+            .sum::<i64>()
+            - 420;
+        assert_eq!(profits[..2], [-158, -262]);
+        println!("EXIT tape={tape:?} path={path} net={net} plain={plain}");
     }
 }
