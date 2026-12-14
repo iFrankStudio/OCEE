@@ -1171,3 +1171,6 @@ fn paid_history(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64], threshold: us
         );
     }
 }
+
+#[path = "b39_history.rs"]
+mod history;
