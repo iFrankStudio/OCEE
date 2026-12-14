@@ -55,6 +55,7 @@ enum Change {
     FirstSwap,
     Boundary,
     InteriorBit,
+    Same,
 }
 
 impl Change {
@@ -67,6 +68,7 @@ impl Change {
                 x[7] ^= 1;
             }
             Self::InteriorBit => x[1] ^= 1,
+            Self::Same => {}
         }
         x
     }
@@ -136,11 +138,9 @@ impl Trial {
         assert_eq!(self.w.audit, self.replay.audit);
     }
 
-    fn round(&mut self, rule: Rule, change: Change, repair: bool) {
+    fn round(&mut self, rule: Rule, change: Change, repair: bool, publish: Option<Rule>) -> usize {
         let start = self.w.state.step;
-        let original = (0..192usize)
-            .map(|k| ((k * 31 + 17 + k / 10) % 256) as u8)
-            .collect::<Vec<_>>();
+        let original = original_input();
         let update = change.apply(&original);
         self.write(B39_EXPANDED_RULE, rule.descriptor());
         self.write(B39_RUNTIME_PRODUCTION_INPUT, original.clone());
@@ -189,6 +189,9 @@ impl Trial {
                     );
                     offsets.push(offset);
                     if first {
+                        if let Some(next) = publish {
+                            self.write(B39_EXPANDED_RULE, next.descriptor());
+                        }
                         self.write(B39_RUNTIME_PRODUCTION_INPUT, update.clone());
                     }
                 }
@@ -206,6 +209,19 @@ impl Trial {
         assert_eq!((rules, reads), (1, 2));
         assert_eq!(offsets, if repair { vec![0, 0, 96] } else { vec![0, 96] });
         self.check(rule.outputs(&update, 0, 24));
+        let latest = publish.unwrap_or(rule);
+        assert_eq!(
+            self.w.state.objects[B39_EXPANDED_RULE].bytes,
+            latest.descriptor()
+        );
+        let Some(Value::Bytes(bytes)) = &self.w.state.organisms[&ORGANISM_ID].last_return else {
+            unreachable!()
+        };
+        bytes
+            .chunks_exact(2)
+            .zip(latest.outputs(&update, 0, 24).chunks_exact(2))
+            .filter(|(a, b)| a != b)
+            .count()
     }
 }
 
@@ -229,9 +245,7 @@ fn s29_b39_depth_handoff_native_cross_round_rules() {
         (First, InteriorBit),
         (FirstPlusLength, FirstSwap),
     ];
-    let original = (0..192usize)
-        .map(|k| ((k * 31 + 17 + k / 10) % 256) as u8)
-        .collect::<Vec<_>>();
+    let original = original_input();
     for masked in [false, true] {
         let mut t = trial(masked);
         let mut missed = 0;
@@ -245,10 +259,43 @@ fn s29_b39_depth_handoff_native_cross_round_rules() {
                 extra += usize::from(stale && !differs(rule));
             }
             let repair = !masked || differs(rule);
-            t.round(rule, change, repair);
+            assert_eq!(t.round(rule, change, repair, None), 0);
             assert_eq!(t.w.state.objects[B39_EXPANDED_RULE].version, round as u64);
             println!("B39_SWITCH masked={masked} round={round} rule={rule:?} change={change:?} repair={repair} cumulative_A={} step={}",t.fees,t.w.state.step);
         }
         assert_eq!((missed, extra), (3, 3));
+    }
+}
+
+fn original_input() -> Vec<u8> {
+    (0..192usize)
+        .map(|k| ((k * 31 + 17 + k / 10) % 256) as u8)
+        .collect()
+}
+
+const MID_ROUND: [(Rule, Rule, Change); 4] = [
+    (Rule::Length, Rule::First, Change::FirstSwap),
+    (Rule::First, Rule::Length, Change::FirstSwap),
+    (Rule::First, Rule::FirstPlusLength, Change::Same),
+    (Rule::First, Rule::First, Change::Same),
+];
+
+#[test]
+fn s29_b39_depth_handoff_native_mid_round_frozen_rules() {
+    for masked in [false, true] {
+        let mut t = trial(masked);
+        for (rule, next, change) in MID_ROUND {
+            let repair = matches!(change, Change::FirstSwap) && (!masked || rule == Rule::First);
+            let stale = t.round(rule, change, repair, Some(next));
+            // After swapping the first pair, first == 48 == the sixth prefix length.
+            let expected = match (rule, next) {
+                (Rule::Length, Rule::First) | (Rule::First, Rule::Length) => 23,
+                (Rule::First, Rule::FirstPlusLength) => 24,
+                (Rule::First, Rule::First) => 0,
+                _ => unreachable!(),
+            };
+            assert_eq!(stale, expected);
+            println!("B39_FROZEN masked={masked} rule={rule:?} published={next:?} stale={stale} cumulative_A={} step={}",t.fees,t.w.state.step);
+        }
     }
 }
