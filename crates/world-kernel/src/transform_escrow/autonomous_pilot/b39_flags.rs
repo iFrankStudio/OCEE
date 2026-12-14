@@ -1136,3 +1136,165 @@ fn cohort_policy_optional26() {
         }
     }
 }
+
+fn gate_tree26(
+    rows: &[[f64; 4]],
+    values: &[[f64; 4]],
+    w: [f64; 4],
+    left: usize,
+    fee: f64,
+) -> Flex26 {
+    let mut best = Flex26 {
+        value: 0.,
+        action: 0,
+        children: vec![],
+    };
+    for (i, v) in values.iter().enumerate() {
+        let value = (0..4).map(|j| w[j] * v[j]).sum::<f64>();
+        if value > best.value {
+            best.value = value;
+            best.action = i as u8;
+        }
+    }
+    if left > 0 {
+        let children: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                gate_tree26(
+                    rows,
+                    values,
+                    [0, 1, 2, 3].map(|j| w[j] * row[j]),
+                    left - 1,
+                    fee,
+                )
+            })
+            .collect();
+        let value = children.iter().map(|x| x.value).sum::<f64>() - fee * w.iter().sum::<f64>();
+        if value > best.value {
+            best = Flex26 {
+                value,
+                action: 0,
+                children,
+            };
+        }
+    }
+    best
+}
+
+// Compress only terminal actions reachable under the selected policy.
+// Rows have fixed width; the VM needs no resize instruction here.
+#[derive(Default)]
+struct Gate26 {
+    table: Vec<u8>,
+    actions: Vec<u8>,
+    leaves: Vec<Leaf25>,
+}
+impl Gate26 {
+    fn encode(&mut self, node: &Flex26, rows: &[[f64; 4]], path: &mut Vec<u8>, w: [f64; 4]) -> u8 {
+        if node.children.is_empty() {
+            let id = self
+                .actions
+                .iter()
+                .position(|&a| a == node.action)
+                .unwrap_or_else(|| {
+                    self.actions.push(node.action);
+                    self.actions.len() - 1
+                });
+            assert!(id < 8);
+            self.leaves.push(Leaf25 {
+                counts: path.clone(),
+                action: id as u8,
+                weights: w,
+            });
+            return 248 + id as u8;
+        }
+        let mut row = [0; 8];
+        for (i, child) in node.children.iter().enumerate() {
+            path.push(i as u8);
+            row[i] = self.encode(child, rows, path, [0, 1, 2, 3].map(|j| w[j] * rows[i][j]));
+            path.pop();
+        }
+        if let Some(i) = self.table.chunks_exact(8).position(|r| r == row) {
+            return (8 * i) as u8;
+        }
+        let offset = self.table.len();
+        assert!(offset < 248);
+        self.table.extend(row);
+        offset as u8
+    }
+}
+
+#[test]
+fn cohort_policy_deploy26() {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let (a, b) = report_cost26(true);
+    let fee = 119. + 8. * (a + b);
+    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    let mut rows = [[0.; 4]; 8];
+    for (bits, w) in sequences26(&study, entry).iter().enumerate() {
+        for j in 0..4 {
+            rows[flips(bits as u8) as usize][j] += w[j];
+        }
+    }
+    for n in [16384, 65536] {
+        let mut values = vec![[0.; 4]];
+        values.extend(
+            arms.iter()
+                .map(|arm| [0., 0.001, 0.01, 0.05].map(|d| arm.value(&study, entry, d, n).0)),
+        );
+        let tree = gate_tree26(&rows, &values, [0.25; 4], 3, fee);
+        let forced = optional26(&rows, &values, fee).0;
+        assert!((forced.max(0.) - tree.value).abs() < 1e-7);
+        if tree.children.is_empty() {
+            assert_eq!(tree.action, 0);
+            println!("DEPLOY26 n={n} skip");
+            continue;
+        }
+        let mut gate = Gate26::default();
+        let start = gate.encode(&tree, &rows, &mut vec![], [0.25; 4]);
+        let root = loop_flags(&gate.table, start);
+        let mut seen = [[false; 8]; 4];
+        let mut fixed = None;
+        let mut shared = [0.; 4];
+        let (mut reset, mut mass) = (0., 0.);
+        for leaf in &gate.leaves {
+            let depth = leaf.counts.len();
+            let id = leaf.action as usize;
+            let mut offset = start;
+            let mut raw = vec![];
+            for &count in &leaf.counts {
+                assert!(offset < 248);
+                offset = gate.table[(offset + count) as usize];
+                raw.push(0x55u8 >> (7 - count));
+            }
+            assert_eq!(offset, 248 + leaf.action);
+            if !seen[depth][id] {
+                seen[depth][id] = true;
+                let (install, run) = run_delayed(root.clone(), false, &flag_trace(&raw), offset);
+                let price = install + run + 24 * depth as u64 - 119 * depth as u64;
+                assert_eq!(*fixed.get_or_insert(price), price);
+            }
+            let payoff = values[gate.actions[id] as usize];
+            for j in 0..4 {
+                let w = leaf.weights[j];
+                mass += w;
+                shared[j] += 4. * w * (payoff[j] - depth as f64 * fee);
+                reset += w * (payoff.iter().sum::<f64>() / 4. - depth as f64 * fee);
+            }
+        }
+        assert!(
+            (mass - 1.).abs() < 1e-8 && (shared.iter().sum::<f64>() / 4. - tree.value).abs() < 1e-7
+        );
+        let fixed = fixed.unwrap() as f64;
+        let net = tree.value - fixed;
+        reset -= fixed;
+        let lengths: Vec<_> = gate
+            .actions
+            .iter()
+            .map(|&x| if x == 0 { 0 } else { arms[x as usize - 1].k })
+            .collect();
+        let native = seen.iter().flatten().filter(|&&v| v).count();
+        println!("DEPLOY26 n={n} paths={} native={native} lengths={lengths:?} fixed={fixed} net={net:.6} by_train={:.5?} reset={reset:.5} break_even={:.8}",gate.leaves.len(),shared.map(|v|v-fixed),-reset/(net-reset));
+    }
+}
