@@ -1763,6 +1763,9 @@ fn cohort_policy_adaptive() {
                 let (drift, _, drift_idle) = replay_groups(&table, g, fee as f64, 0.0005);
                 let adjusted = drift - carry * drift_idle;
                 assert!((actual - carry * idle - net).abs() < 1e-6);
+                if carry > 0. {
+                    uncertain_groups(g, &table, fee as f64);
+                }
                 println!("AUTO22 carry={carry} g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} idle={idle:.5} drift={adjusted:.4} table={table:?}");
             } else {
                 println!("AUTO22 carry={carry} g={g} ideal={ideal:.4} net=0");
@@ -1881,12 +1884,15 @@ fn cohort_policy_native() {
     }
 }
 fn screen_table(a: u8) -> Vec<u8> {
-    // Row i in 0..5 needs i+1 consecutive exits to keep the policy.
-    // Rows 5 and above implement the initial screen.
+    two_screens(a, 5)
+}
+fn two_screens(a: u8, b: u8) -> Vec<u8> {
+    // Row i in 0..b needs i+1 consecutive exits to keep the policy.
+    // Rows b and above implement the initial screen.
     let mut table = vec![];
-    for i in 0..5 + a {
-        let miss = if i < 5 { SWITCH_RULE } else { 8 };
-        let exit = if i == 0 || i == 5 { KEEP } else { 2 * (i - 1) };
+    for i in 0..b + a {
+        let miss = if i < b { SWITCH_RULE } else { 2 * (b - 1) };
+        let exit = if i == 0 || i == b { KEEP } else { 2 * (i - 1) };
         table.extend([miss, exit]);
     }
     table
@@ -1947,6 +1953,63 @@ fn cohort_policy_carry() {
             "CARRY22 fixed={n} g={g} idle={idle:.4} free={net:.4} paid={:.4} limit={:.4}",
             net - fee * idle,
             net / idle
+        );
+    }
+}
+
+// The choice is made before the drift regime is drawn. A=(0,0) denotes
+// no learning, B=0 with A>0 denotes the stationary adaptive plan.
+fn uncertain_groups(g: usize, adaptive: &[u8], price: f64) {
+    let evaluate = |table: &[u8], fee: f64| {
+        [0., 0.0005].map(|flip| {
+            let (net, _, idle) = replay_groups(table, g, fee, flip);
+            net - 13. * idle
+        })
+    };
+    let mut options = vec![
+        ((0, 0), [0.; 2]),
+        ((adaptive.len() as u8 / 2, 0), evaluate(adaptive, price)),
+    ];
+    for size in 2..=23 {
+        let fee = match size {
+            2..=7 => 25.,
+            8..=11 => 27.,
+            12..=15 => 28.,
+            16..=19 => 30.,
+            _ => 31.,
+        };
+        for a in 1..size {
+            let b = size - a;
+            let table = two_screens(a, b);
+            let scores = evaluate(&table, fee);
+            if g == 512 && b == 5 && a <= 2 {
+                let target = if a == 1 { 4.74326 } else { -104.38013 };
+                assert!((scores[0] - target).abs() < 0.001);
+            }
+            options.push(((a, b), scores));
+        }
+    }
+    let mut floor = 1_f64;
+    for (_, w) in &options {
+        if w[1] > 0. {
+            floor = 0.;
+        } else if w[0] > 0. {
+            floor = floor.min(-w[1] / (w[0] - w[1]));
+        }
+    }
+    for p in [0., 0.25, 0.5, 0.75, 0.95, 1.] {
+        let mean = |w: [f64; 2]| p * w[0] + (1. - p) * w[1];
+        let (rule, w) = options
+            .iter()
+            .max_by(|a, b| mean(a.1).total_cmp(&mean(b.1)))
+            .unwrap();
+        assert!(mean(*w) >= 0.);
+        if p < floor {
+            assert_eq!(mean(*w), 0.);
+        }
+        println!(
+            "RISK22 g={g} floor={floor:.6} p={p} rule={rule:?} net={:.4} ends={w:.4?}",
+            mean(*w)
         );
     }
 }
