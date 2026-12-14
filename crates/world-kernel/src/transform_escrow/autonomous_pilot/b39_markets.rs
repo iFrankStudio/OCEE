@@ -14,6 +14,7 @@ enum Strategy {
     Learn,
     Compact,
     Adaptive,
+    Refresh,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -272,7 +273,21 @@ fn market_root(strategy: Strategy) -> Program {
         vec![i(10, literal(b"code")), i(11, Op::JsonFieldString(2, 10))],
         Terminator::Return { value: 11 },
     ));
-    if strategy == Strategy::Adaptive {
+    let refresh = strategy == Strategy::Refresh;
+    if refresh {
+        blocks.push(block(
+            "refresh",
+            ctx(),
+            vec![
+                i(10, Op::ConstU32(3)),
+                i(11, Op::Mod(80, 10)),
+                i(12, Op::ConstU32(0)),
+                i(13, Op::EqU32(11, 12)),
+            ],
+            branch(13, "inspect", carry(), "source", carry()),
+        ));
+    }
+    if refresh || strategy == Strategy::Adaptive {
         // Thread the last paid price through the VM. Only verify sees a new receipt.
         for q in &mut blocks {
             match q.id.as_str() {
@@ -300,7 +315,13 @@ fn market_root(strategy: Strategy) -> Program {
                         i(19, Op::ConstU32(0)),
                         i(20, Op::EqU32(18, 19)),
                     ];
-                    q.terminator = branch(20, "source", carry(), "inspect", carry());
+                    q.terminator = branch(
+                        20,
+                        if refresh { "refresh" } else { "source" },
+                        carry(),
+                        "inspect",
+                        carry(),
+                    );
                 }
                 "inspect" => {
                     if let Terminator::Yield { call, .. } = &mut q.terminator {
@@ -576,7 +597,7 @@ fn market_probability_boundary() {
 
 #[test]
 fn market_price() {
-    for strategy in [Strategy::Compact, Strategy::Adaptive] {
+    for strategy in [Strategy::Compact, Strategy::Adaptive, Strategy::Refresh] {
         let root = market_root(strategy);
         for (name, tape, fees) in [
             ("low", [1; 8], [8; 8]),
@@ -598,7 +619,7 @@ fn market_price() {
                 } else {
                     119 / (29 + last)
                 };
-                let buy = k * (n - c) > n;
+                let buy = k * (n - c) > n || (strategy == Strategy::Refresh && n > 0 && n % 3 == 0);
                 let r = visit(&root, n as u8, v, &history, fees[n]);
                 assert_eq!(r.inspect, buy);
                 if buy {
