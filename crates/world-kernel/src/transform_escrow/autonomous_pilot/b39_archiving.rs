@@ -1080,6 +1080,9 @@ fn learn_entry(draw: &[Vec<f64>], prior: f64, reset: f64) {
         }
         let fixed = fixed_history(signal, payoff, prior, ceiling, threshold == 8);
         paid_history(signal, payoff, &fixed, threshold);
+        if threshold == 8 {
+            history::reuse(signal, payoff, &fixed);
+        }
     }
 }
 
@@ -1130,36 +1133,44 @@ fn fixed_history(
     fixed
 }
 
-fn paid_history(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64], threshold: usize) {
+fn priced(
+    signal: [f64; 2],
+    payoff: [f64; 2],
+    fixed: &[f64],
+    fee: f64,
+) -> ((f64, usize), (f64, f64)) {
     let value = |w: [f64; 2]| (w[0] * payoff[0] + w[1] * payoff[1]).max(0.);
+    let mut best = (fixed[0], 0);
+    let mut future: Vec<(f64, f64)> = vec![];
+    for n in (0..=128).rev() {
+        let net = fixed[n] - fee * n as f64;
+        if net >= best.0 {
+            best = (net, n);
+        }
+        let mut current = vec![];
+        for k in 0..=n {
+            // Joint weights for one ordered history, not all permutations.
+            let w = signal.map(|s| 0.5 * s.powi(k as i32) * (1. - s).powi((n - k) as i32));
+            let mass = w[0] + w[1];
+            let stop = value(w);
+            let mut choice = (stop, 0.);
+            if !future.is_empty() {
+                let read = future[k].0 + future[k + 1].0 - fee * mass;
+                if read > stop {
+                    choice = (read, mass + future[k].1 + future[k + 1].1);
+                }
+            }
+            current.push(choice);
+        }
+        future = current;
+    }
+    (best, future[0])
+}
+fn paid_history(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64], threshold: usize) {
     let free = fixed[128];
     let mut previous = (free, 128.);
     for fee in [0., 0.1, 0.2, 0.25, 0.5, 1., 113.] {
-        let mut best = (fixed[0], 0);
-        let mut future: Vec<(f64, f64)> = vec![];
-        for n in (0..=128).rev() {
-            let net = fixed[n] - fee * n as f64;
-            if net >= best.0 {
-                best = (net, n);
-            }
-            let mut current = vec![];
-            for k in 0..=n {
-                // Joint weights for one ordered history, not all permutations.
-                let w = signal.map(|s| 0.5 * s.powi(k as i32) * (1. - s).powi((n - k) as i32));
-                let mass = w[0] + w[1];
-                let stop = value(w);
-                let mut choice = (stop, 0.);
-                if !future.is_empty() {
-                    let read = future[k].0 + future[k + 1].0 - fee * mass;
-                    if read > stop {
-                        choice = (read, mass + future[k].1 + future[k + 1].1);
-                    }
-                }
-                current.push(choice);
-            }
-            future = current;
-        }
-        let (net, reads) = future[0];
+        let (best, (net, reads)) = priced(signal, payoff, fixed, fee);
         assert!(net + 1e-8 >= best.0 && net <= previous.0 + 1e-8);
         assert!(reads <= previous.1 + 1e-8);
         if fee == 0. {

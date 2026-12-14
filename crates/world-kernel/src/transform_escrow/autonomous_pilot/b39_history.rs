@@ -118,3 +118,44 @@ fn history_meter() {
         }
     }
 }
+
+// Total incremental charges over Calibrate from history_meter, prefix only.
+const PREFIX_FEES: [(usize, f64); 8] = [
+    (1, 134.),
+    (2, 144.),
+    (4, 164.),
+    (8, 204.),
+    (16, 285.),
+    (32, 447.),
+    (64, 772.),
+    (128, 1423.),
+];
+
+pub(super) fn reuse(signal: [f64; 2], payoff: [f64; 2], fixed: &[f64]) {
+    let mut last = [0.; 2];
+    for tasks in 1usize..=256 {
+        let t = tasks as f64;
+        let mut best = (0., 0);
+        for (n, cost) in PREFIX_FEES {
+            let gain = fixed[n] - fixed[0] - cost / t;
+            if gain > best.0 {
+                best = (gain, n);
+            }
+        }
+        let (_, (value, reads)) = priced(signal, payoff, fixed, 10. / t);
+        let dynamic = (value - fixed[0] - 143. / t).max(0.);
+        let gains = [best.0, dynamic];
+        let mut first = false;
+        for j in 0..2 {
+            assert!(gains[j] + 1e-8 >= last[j]);
+            first |= last[j] == 0. && gains[j] > 0.;
+        }
+        if first || tasks.is_power_of_two() {
+            println!(
+                "REUSE19 tasks={tasks} prefix={best:.5?} dynamic={dynamic:.5} reads={:.4}",
+                if dynamic > 0. { reads } else { 0. }
+            );
+        }
+        last = gains;
+    }
+}
