@@ -17,6 +17,9 @@ enum Policy {
     Recover,
     BareVerify,
     Calibrate,
+    Matched,
+    Commit,
+    Quit,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -110,7 +113,10 @@ fn trader(policy: Policy, count: u32) -> Program {
         offer.drain(..5);
         offer.push(i(44, Op::ConstU32(0)));
     }
-    let mut blocks = if matches!(policy, Policy::BareVerify | Policy::Calibrate) {
+    let mut blocks = if matches!(
+        policy,
+        Policy::BareVerify | Policy::Calibrate | Policy::Matched | Policy::Commit | Policy::Quit
+    ) {
         let plain = |next: &str, next_args| Terminator::Yield {
             call: WorldCall::ReadBinary,
             args: vec![10],
@@ -346,9 +352,12 @@ fn trader(policy: Policy, count: u32) -> Program {
                             | Policy::Settled
                             | Policy::Cached
                             | Policy::Recover => Op::Div(81, 80),
-                            Policy::Inspect | Policy::BareVerify | Policy::Calibrate => {
-                                Op::ConstU32(0)
-                            }
+                            Policy::Inspect
+                            | Policy::BareVerify
+                            | Policy::Calibrate
+                            | Policy::Matched
+                            | Policy::Commit
+                            | Policy::Quit => Op::ConstU32(0),
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
                     ),
@@ -555,7 +564,10 @@ fn trader(policy: Policy, count: u32) -> Program {
             ),
         ));
     }
-    if policy == Policy::Calibrate {
+    if matches!(
+        policy,
+        Policy::Calibrate | Policy::Matched | Policy::Commit | Policy::Quit
+    ) {
         // 80 is zero only before the first sale. 81 tracks the paid proof fee,
         // which is constant in this FIFO contract. Never parse later writes.
         for q in &mut blocks {
@@ -588,7 +600,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                     q.instructions.iter_mut().find(|i| i.id == 13).unwrap().op = Op::ConstU32(49);
                     q.instructions
                         .extend([i(17, Op::ConstU32(1)), i(18, Op::ByteAt(2, 17))]);
-                    paid = 18;
+                    paid = if policy == Policy::Commit { 17 } else { 18 };
                 }
                 "emit" => {
                     if let Terminator::Yield { next, .. } = &mut q.terminator {
@@ -609,14 +621,19 @@ fn trader(policy: Policy, count: u32) -> Program {
             vec![i(10, Op::ConstU32(0)), i(11, Op::EqU32(80, 10))],
             branch(11, "sample", vec![81, 82, 2], "round", vec![80, 81, 82, 2]),
         ));
+        let mut sample = vec![
+            i(10, literal(b"vm_gas_charged")),
+            i(11, Op::JsonFieldU32(2, 10)),
+        ];
+        if policy != Policy::Calibrate {
+            sample.push(i(12, Op::ConstU32(1)));
+        }
+        let threshold = if policy == Policy::Quit { 12 } else { 11 };
         blocks.push(block(
             "sample",
             vec![u(81), b(82), b(2)],
-            vec![
-                i(10, literal(b"vm_gas_charged")),
-                i(11, Op::JsonFieldU32(2, 10)),
-            ],
-            jump("round", vec![11, 81, 82, 2]),
+            sample,
+            jump("round", vec![threshold, 81, 82, 2]),
         ));
     }
     let p = Program {
@@ -744,7 +761,9 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                 }
                 let buy = n > 0
                     && match policy {
-                        Policy::Calibrate => n == 1 || fee < sample,
+                        Policy::Quit => n == 1,
+                        Policy::Commit => true,
+                        Policy::Matched | Policy::Calibrate => n == 1 || fee < sample,
                         Policy::Lean | Policy::Search => false,
                         Policy::Inspect | Policy::BareVerify => true,
                         Policy::Ledger
@@ -838,7 +857,12 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         Some(Value::Bytes(
             if matches!(
                 policy,
-                Policy::Lean | Policy::BareVerify | Policy::Calibrate
+                Policy::Lean
+                    | Policy::BareVerify
+                    | Policy::Calibrate
+                    | Policy::Matched
+                    | Policy::Commit
+                    | Policy::Quit
             ) {
                 vec![]
             } else {
@@ -1003,6 +1027,16 @@ fn ledger_transfer() {
                     .collect();
                 let totals = [Policy::Lean, Policy::BareVerify, Policy::Calibrate]
                     .map(|p| batch(p, rows, fee, &orders).total());
+                let arms = [Policy::Matched, Policy::Commit, Policy::Quit];
+                let sizes = arms.map(|p| trader(p, 16).canonical_bytes().len());
+                assert_eq!(sizes, [sizes[0]; 3]);
+                let runs = arms.map(|p| batch(p, rows, fee, &orders));
+                for other in &runs[1..] {
+                    assert_eq!(runs[0].setup, other.setup);
+                    assert_eq!(runs[0].costs[..2], other.costs[..2]);
+                }
+                let matched = runs.map(|r| r.total());
+                println!("MATCHED rows={rows} fee={fee} burst={burst} costs={matched:?}");
                 println!("TRANSFER rows={rows} fee={fee} burst={burst} costs={totals:?}");
             }
         }
