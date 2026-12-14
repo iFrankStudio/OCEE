@@ -1995,6 +1995,32 @@ enum Feed {
 }
 
 fn calendar_value(env: &Pause, p: f64, rho: f64, retry: bool, feed: Feed) -> f64 {
+    calendar_flow(
+        env,
+        p,
+        rho,
+        feed,
+        if retry {
+            Observation::Retry
+        } else {
+            Observation::First
+        },
+    )
+    .0
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Observation {
+    First,
+    Pair,
+    Retry,
+}
+
+// Absorb on the first signal. Pair is only a censored probability
+// calculation and has no deployable policy value.
+fn calendar_flow(env: &Pause, p: f64, rho: f64, feed: Feed, mode: Observation) -> (f64, f64) {
+    let retry = mode != Observation::First;
+    let mut signal = 0.;
     let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
     let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
     let mut net = 0.;
@@ -2036,7 +2062,7 @@ fn calendar_value(env: &Pause, p: f64, rho: f64, retry: bool, feed: Feed) -> f64
                             let old = w * late;
                             net -= eligible
                                 * (ok * (14. + 7. * first) + old * if retry { 7. } else { 8. });
-                            if retry {
+                            if retry && !(mode == Observation::Pair && prev == 1) {
                                 if feed == Feed::Latest {
                                     next[0][1][i][j] += old * (1. - env.flip);
                                     next[0][1][i][1 - j] += old * env.flip;
@@ -2044,6 +2070,7 @@ fn calendar_value(env: &Pause, p: f64, rho: f64, retry: bool, feed: Feed) -> f64
                                     next[lag + 1][1][i][j] += old;
                                 }
                             } else {
+                                signal += eligible * old;
                                 finished += old;
                             }
                             let hit = ok * both[j];
@@ -2081,7 +2108,14 @@ fn calendar_value(env: &Pause, p: f64, rho: f64, retry: bool, feed: Feed) -> f64
             live = next;
         }
     }
-    net
+    (
+        if mode == Observation::Pair {
+            f64::NAN
+        } else {
+            net
+        },
+        signal,
+    )
 }
 
 #[test]
@@ -2125,6 +2159,79 @@ fn cohort_policy_calendar() {
                 }
             }
             println!("CAL25 rho={rho} p={p} paused/fifo/latest/stop={values:.7?}");
+        }
+    }
+}
+
+struct DelayStudy {
+    // Per deployment: skip, stop on stale, keep trying.
+    payoff: [[f64; 3]; 2],
+    signal: [[f64; 2]; 2],
+}
+
+fn decision25(payoff: [[f64; 3]; 2], weights: [f64; 2]) -> (f64, usize) {
+    let mut best = (0., 0);
+    for i in 1..3 {
+        let v = weights[0] * payoff[0][i] + weights[1] * payoff[1][i];
+        if v > best.0 {
+            best = (v, i);
+        }
+    }
+    best
+}
+
+impl DelayStudy {
+    fn new(p: f64) -> Self {
+        let mut payoff = [[0.; 3]; 2];
+        let mut signal = [[0.; 2]; 2];
+        for env in [0., 0.0005].map(Pause::new) {
+            for (k, rho) in [0., 0.99].into_iter().enumerate() {
+                let (stop, one) = calendar_flow(&env, p, rho, Feed::Latest, Observation::First);
+                let pair = calendar_flow(&env, p, rho, Feed::Latest, Observation::Pair).1;
+                assert!(0. <= pair && pair <= one + 1e-10 && one <= 1.);
+                payoff[k][1] += stop / 2.;
+                payoff[k][2] += calendar_value(&env, p, rho, true, Feed::Latest) / 2.;
+                signal[0][k] += one / 2.;
+                signal[1][k] += pair / 2.;
+            }
+        }
+        Self { payoff, signal }
+    }
+
+    fn split(&self, seen: [f64; 2]) -> (f64, [usize; 2]) {
+        let (yes, a) = decision25(self.payoff, seen);
+        let (no, b) = decision25(self.payoff, seen.map(|q| 1. - q));
+        ((yes + no) / 2., [a, b])
+    }
+}
+
+#[test]
+fn cohort_policy_memory25() {
+    for p in [0.05, 0.10] {
+        let study = DelayStudy::new(p);
+        let base = decision25(study.payoff, [0.5; 2]).0;
+        let oracle = study.split([0., 1.]).0;
+        let train = base - (study.payoff[0][2] + study.payoff[1][2]) / 2.;
+        println!(
+            "INFO25 p={p} base={base:.7} oracle={oracle:.7} train={train:.7} signal={:.8?}",
+            study.signal
+        );
+        for (kind, q) in study.signal.into_iter().enumerate() {
+            for n in [1, 16, 64, 256, 1024] {
+                let seen = q.map(|v| 1. - (1. - v).powi(n));
+                let (v, actions) = study.split(seen);
+                assert!(v >= base - 1e-9 && v <= oracle + 1e-9);
+                let gain = v - base;
+                let fee = (seen[0] + seen[1]) / 2.;
+                let reuse = |cost: f64| {
+                    if gain > 1e-10 {
+                        (cost / gain).ceil()
+                    } else {
+                        f64::INFINITY
+                    }
+                };
+                println!("MEM25 p={p} kind={kind} n={n} actions={actions:?} gain={gain:.8} free={} paid={}",reuse(train*n as f64),reuse(train*n as f64+fee));
+            }
         }
     }
 }
