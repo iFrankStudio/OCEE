@@ -582,3 +582,37 @@ fn budget_equal_allocation() {
         println!("B39_ALLOCATION limit={limit} memory={memory} completed={completed} remaining={remaining}");
     }
 }
+
+#[test]
+fn budget_matched_after_history() {
+    for (limit, memory) in [(2150, false), (2387, false), (2150, true)] {
+        let mut groups = [(0usize, 0u64); 2];
+        for prior in [false, true] {
+            let first = usize::from(prior);
+            let rich = compare(limit, false, 12000, 4, first, prior, memory).0;
+            let before = 12000 - rich[1 + first];
+            for contention in [false, true] {
+                let starts = limit == 2150 && !(memory && prior);
+                let done = usize::from(starts && !contention);
+                let conflicts = first + usize::from(starts && contention);
+                let (balances, left) = compare(
+                    limit,
+                    contention,
+                    before + 2250,
+                    1 + done,
+                    conflicts,
+                    prior,
+                    memory,
+                );
+                assert_eq!(balances[1 + first], 2250);
+                let g = &mut groups[usize::from(prior != contention)];
+                g.0 += done;
+                g.1 += left;
+            }
+        }
+        println!(
+            "B39_MATCHED limit={limit} memory={memory} stable={:?} shifted={:?}",
+            groups[0], groups[1]
+        );
+    }
+}
