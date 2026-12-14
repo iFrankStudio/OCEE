@@ -2080,3 +2080,82 @@ fn cohort_policy_transfer() {
         println!("TRANSFER22 flip={flip} price={price} records={records:.5} idle={idle:.5} net={net:.5} mix={:.5}",(stable+net)/2.);
     }
 }
+
+fn transferred_screen() -> Vec<u8> {
+    let (_, sw, _) = cohort_inputs();
+    let arrivals = sw.map(|p| opportunities(p, 1024)[1024]);
+    sampling_plan(1024, 14, 31., 13., &arrivals).1
+}
+
+// Integrate out the unknown gaps between paid observations. Each row is
+// the distribution of h at the next purchase given h at the current group.
+fn purchase_kernel(sw: [f64; 2], flip: f64) -> [[f64; 2]; 2] {
+    [0, 1].map(|initial| {
+        let mut w = [0.; 2];
+        w[initial] = 1.;
+        let mut bought = [0.; 2];
+        for _ in 0..512 {
+            for j in 0..2 {
+                bought[j] += w[j] * sw[j];
+                w[j] *= 1. - sw[j];
+            }
+            w = change(w, flip);
+        }
+        assert!((bought[0] + bought[1] - 1.).abs() < 1e-12);
+        bought
+    })
+}
+
+#[test]
+fn cohort_policy_evidence() {
+    let table = transferred_screen();
+    let (_, sw, last) = cohort_inputs();
+    let mut incomplete = [0.; 14];
+    incomplete[0] = 1.;
+    let min = sw[0].min(sw[1]);
+    for _ in 0..2048 {
+        for i in (1..14).rev() {
+            incomplete[i] = incomplete[i] * (1. - min) + incomplete[i - 1] * min;
+        }
+        incomplete[0] *= 1. - min;
+    }
+    let bound = incomplete.iter().sum::<f64>();
+    for flip in [0.0005, 0.001, 0.01, 0.5] {
+        let rates = [0., flip];
+        let kernels = rates.map(|r| purchase_kernel(sw, r));
+        let mut stack = vec![(40u8, [[0.5_f64; 2]; 2], 0)];
+        let mut terminal = [[0.; 2]; 2];
+        let mut correct = 0.;
+        let mut range = [1_f64, 0_f64];
+        let mut leaves = 0;
+        while let Some((id, m, d)) = stack.pop() {
+            assert!(d <= 14);
+            if id >= KEEP {
+                let [a, b] = m.map(|w| w[0] + w[1]);
+                let row = &mut terminal[(id - KEEP) as usize];
+                row[0] += a;
+                row[1] += b;
+                correct += a.max(b) / 2.;
+                range = [range[0].min(a / (a + b)), range[1].max(a / (a + b))];
+                leaves += 1;
+                continue;
+            }
+            for flag in 0..2 {
+                let next = [0, 1].map(|r| {
+                    let w = [0, 1].map(|j| {
+                        let at = m[r][0] * kernels[r][0][j] + m[r][1] * kernels[r][1][j];
+                        at * if flag == 1 { last[j] } else { 1. - last[j] }
+                    });
+                    change(w, rates[r])
+                });
+                stack.push((table[id as usize + flag], next, d + 1));
+            }
+        }
+        for j in 0..2 {
+            assert!((terminal[0][j] + terminal[1][j] - 1.).abs() < 1e-10);
+        }
+        let bit = terminal.iter().map(|w| w[0].max(w[1]) / 2.).sum::<f64>();
+        assert!(correct >= bit - 1e-10);
+        println!("EVID23 flip={flip} leaves={leaves} full={correct:.9} bit={bit:.9} posterior={range:.7?} skip={:.7?} censor={bound:.3e}",terminal[1]);
+    }
+}
