@@ -169,3 +169,109 @@ fn archive_counter() {
         );
     }
 }
+
+fn group_program(t: &Tagged, n: u32, count: bool) -> Program {
+    let mut p = batch_program(&t.table, 8, false);
+    let blocks = &mut p.functions[0].blocks;
+    let plan = blocks.iter_mut().find(|b| b.id == "plan").unwrap();
+    let ins = |id, op| Instruction { id, op };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let u = |id| Param { id, ty: Type::U32 };
+    let mut params = vec![b(2), b(3), b(10), u(11), u(12)];
+    let mut args = vec![2, 3, 10, 11, 12];
+    plan.instructions = vec![
+        ins(10, literal(&t.table)),
+        ins(11, Op::ConstU32(1)),
+        ins(12, Op::ConstU32(1)),
+    ];
+    let mut body = vec![];
+    let mut pos = 11;
+    // State zero makes the first index equal to the first vote.
+    let mut state = 0;
+    for i in 0..8 {
+        let id = 100 + 4 * i;
+        body.push(ins(id, Op::ByteAt(2, pos)));
+        let index = if i == 0 {
+            id
+        } else {
+            body.push(ins(id + 1, Op::Add(id, state)));
+            id + 1
+        };
+        body.push(ins(id + 2, Op::ByteAt(10, index)));
+        body.push(ins(id + 3, Op::Add(pos, 12)));
+        state = id + 2;
+        pos = id + 3;
+    }
+    body.extend([ins(20, Op::PackByte(state)), ins(21, Op::Concat(3, 20))]);
+    let mut next = vec![2, 21, 10, pos, 12];
+    let mut done_args = vec![3];
+    let mut done_params = vec![b(3)];
+    let mut finish = vec![];
+    if count {
+        plan.instructions.extend([
+            ins(13, Op::ConstU32(t.cut.into())),
+            ins(14, Op::ConstU32(0)),
+        ]);
+        params.extend([u(13), u(14)]);
+        args.extend([13, 14]);
+        body.extend([ins(22, Op::Div(state, 13)), ins(23, Op::Add(14, 22))]);
+        next.extend([13, 23]);
+        done_args.push(14);
+        done_params.push(u(14));
+        finish.extend([ins(15, Op::PackByte(14)), ins(16, Op::Concat(3, 15))]);
+    }
+    let jump = |args| Terminator::Jump {
+        target: "group".into(),
+        args,
+    };
+    plan.terminator = jump(args.clone());
+    blocks.push(Block {
+        id: "group".into(),
+        params: params.clone(),
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: n,
+            body: "record".into(),
+            body_args: args,
+            done: "finish".into(),
+            done_args,
+        },
+    });
+    blocks.push(Block {
+        id: "record".into(),
+        params,
+        instructions: body,
+        terminator: jump(next),
+    });
+    blocks.push(Block {
+        id: "finish".into(),
+        params: done_params,
+        instructions: finish,
+        terminator: Terminator::Return {
+            value: if count { 16 } else { 3 },
+        },
+    });
+    p.validate().unwrap();
+    p
+}
+
+#[test]
+fn archive_group() {
+    let t = tagged();
+    let raw = paid_batch(Policy::Calibrate, 64, 8, &orders(4), 120);
+    for n in [4, 8, 16, 32] {
+        let input: Vec<u8> = (0..n)
+            .flat_map(|i| t.examples[[0, 1, 1, 0][i % 4]].clone())
+            .collect();
+        let mut expected: Vec<_> = input.chunks_exact(8).map(|x| walk(&t.table, x)).collect();
+        let [(a, base), (b, paid)] =
+            [false, true].map(|count| native(&raw, group_program(&t, n as u32, count), 8, &input));
+        assert_eq!(a, expected);
+        expected.push((n / 2) as u8);
+        assert_eq!(b, expected);
+        println!("GROUP n={n} base={base} paid={paid} delta={}", paid - base);
+    }
+}
