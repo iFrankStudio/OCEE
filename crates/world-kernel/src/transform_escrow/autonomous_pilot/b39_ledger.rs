@@ -12,6 +12,7 @@ enum Policy {
     Ledger,
     Lean,
     Marginal,
+    Settled,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -97,7 +98,7 @@ fn trader(policy: Policy, count: u32) -> Program {
         i(18, Op::ConstU32(29)),
         i(19, Op::Slice(2, 17, 18)),
     ]);
-    let marginal = policy == Policy::Marginal;
+    let marginal = matches!(policy, Policy::Marginal | Policy::Settled);
     if marginal {
         offer.drain(..5);
         offer.push(i(44, Op::ConstU32(0)));
@@ -221,7 +222,7 @@ fn trader(policy: Policy, count: u32) -> Program {
                     i(
                         11,
                         match policy {
-                            Policy::Ledger | Policy::Marginal => Op::Div(81, 80),
+                            Policy::Ledger | Policy::Marginal | Policy::Settled => Op::Div(81, 80),
                             Policy::Inspect => Op::ConstU32(0),
                             Policy::Lean | Policy::Search => Op::ConstU32(1),
                         },
@@ -330,12 +331,22 @@ fn trader(policy: Policy, count: u32) -> Program {
                 }
                 "book" => {
                     q.instructions = vec![i(22, Op::ConstU32(0)), i(23, Op::EqU32(87, 22))];
+                    let debit = if policy == Policy::Settled {
+                        q.instructions.extend([
+                            i(10, literal(b"vm_gas_charged")),
+                            i(11, Op::JsonFieldU32(2, 10)),
+                            i(12, Op::Add(86, 11)),
+                        ]);
+                        12
+                    } else {
+                        86
+                    };
                     q.terminator = branch(
                         23,
                         "round",
-                        vec![86, 81, 82, 83],
+                        vec![debit, 81, 82, 83],
                         "round",
-                        vec![80, 86, 82, 83],
+                        vec![80, debit, 82, 83],
                     );
                 }
                 "done" => {
@@ -436,6 +447,8 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     let mut path = String::new();
     let mut journal = vec![];
     let (mut direct, mut checked) = (0, 0);
+    let mut fixed = None;
+    let mut offer_fee = 0;
     let mut route = 0;
     let mut subtotal = 0;
     let mut reads = vec![];
@@ -449,6 +462,9 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
             Some(Action::Read { key, .. }) => {
                 assert!(t.gas_charged < 256 && t.vm_gas_charged < 256);
                 assert_eq!(t.a_credited, 0);
+                if key == OFFER {
+                    offer_fee = t.gas_charged;
+                }
                 if key == PROOF || key == SOURCE {
                     route += t.gas_charged + t.vm_gas_charged;
                 }
@@ -471,7 +487,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                     && match policy {
                         Policy::Lean | Policy::Search => false,
                         Policy::Inspect => true,
-                        Policy::Ledger | Policy::Marginal => checked < direct,
+                        Policy::Ledger | Policy::Marginal | Policy::Settled => checked < direct,
                     };
                 let mut expected = vec![OFFER];
                 if buy {
@@ -483,7 +499,14 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                 }
                 assert_eq!(reads, expected);
                 reads.clear();
-                let observed = if policy == Policy::Marginal {
+                assert_eq!(
+                    *fixed.get_or_insert((offer_fee, t.gas_charged)),
+                    (offer_fee, t.gas_charged)
+                );
+                if policy == Policy::Settled {
+                    route += t.vm_gas_charged;
+                }
+                let observed = if matches!(policy, Policy::Marginal | Policy::Settled) {
                     route
                 } else {
                     subtotal
@@ -522,7 +545,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
         }
     }
     assert_eq!(costs.len(), values.len());
-    if policy == Policy::Marginal {
+    if matches!(policy, Policy::Marginal | Policy::Settled) {
         journal = [direct, checked]
             .into_iter()
             .flat_map(|a| u16::try_from(a).unwrap().to_le_bytes())
@@ -598,6 +621,20 @@ fn ledger_margin() {
         for fee in [8, 120] {
             batch(Policy::Marginal, rows, fee, &[7; 6]);
             batch(Policy::Marginal, rows, fee, &[1, 2, 3, 4, 5, 6]);
+        }
+    }
+}
+
+#[test]
+fn ledger_settlement() {
+    for fee in [8, 40, 80, 120] {
+        for policy in [
+            Policy::Lean,
+            Policy::Marginal,
+            Policy::Settled,
+            Policy::Ledger,
+        ] {
+            batch(policy, 64, fee, &[7; 12]);
         }
     }
 }
