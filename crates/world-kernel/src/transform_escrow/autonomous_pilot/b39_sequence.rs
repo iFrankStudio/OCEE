@@ -837,7 +837,8 @@ fn sequence_reprice() {
         branches.push((weight, joint));
     }
     let direct = [(32, 484.), (65, 903.)].map(|(n, c)| (fixed_run(e, &table, n).0, c));
-    for p in [0., 0.25, 0.45, 0.49, 0.5, 0.51, 0.55, 0.75, 0.90, 0.95, 1.] {
+    for point in 0..=100 {
+        let p = point as f64 / 100.;
         let score = |history: &[[f64; 2]]| {
             let weighted: Law = history
                 .iter()
@@ -847,6 +848,7 @@ fn sequence_reprice() {
         };
         let base = score(&[[1., 1.]]);
         let mut net = -182. - base;
+        let mut short = net;
         let mut prob = 0.;
         for &(x, ref joint) in &branches {
             let mass = p * x[0] + (1. - p) * x[1];
@@ -855,6 +857,7 @@ fn sequence_reprice() {
             if read > stop {
                 prob += mass;
             }
+            short += stop;
             net += stop.max(read);
         }
         let other = direct.each_ref().map(|(x, c)| score(x) - c - base);
@@ -864,6 +867,12 @@ fn sequence_reprice() {
         if p == 0.5 {
             assert!((net - 8.73076003636).abs() < 1e-7);
         }
+        assert!(net + 1e-8 >= short);
+        let fixed = short.max(other[0]).max(other[1]).max(0.);
+        println!(
+            "GRID point={point} short={short:.8} staged={net:.8} fixed={fixed:.8} delta={:.8}",
+            net - fixed
+        );
         println!("REPRICE p={p} base={base:.5} staged={net:.5} direct={other:.5?} renewal={prob:.5} best={:.5}",net.max(other[0]).max(other[1]).max(0.));
     }
 }
