@@ -487,3 +487,97 @@ fn contracts(model: &Model, policies: &[Policy20]) {
         }
     }
 }
+
+// The forecast alone is available at purchase. Settlement receives the outcome
+// only when the previous state requested verification.
+fn settlement(table: &[u8]) -> Program {
+    let mut root = feedback(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    plan.instructions.pop();
+    plan.instructions.extend([
+        ins(20, Op::ConstU32(3)),
+        ins(21, Op::ByteAt(2, 20)),
+        ins(22, Op::Add(21, 14)),
+        ins(23, literal(table)),
+        ins(24, Op::ByteAt(23, 22)),
+        ins(25, Op::PackByte(24)),
+        ins(26, Op::Concat(15, 25)),
+        ins(19, Op::Concat(3, 26)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+fn unverified() -> Program {
+    let mut root = arithmetic(false);
+    let plan = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap();
+    let ins = |id, op| Instruction { id, op };
+    plan.instructions.pop();
+    plan.instructions.extend([
+        ins(20, Op::ConstU32(2)),
+        ins(21, Op::ByteAt(2, 20)),
+        ins(22, Op::Sub(21, 20)),
+        ins(23, Op::PackByte(22)),
+        ins(24, Op::Concat(18, 23)),
+        ins(19, Op::Concat(3, 24)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_recheck() {
+    let table = [0, 0, 4, 0, 6, 0, 8, 0, 14, 4];
+    let settle = settlement(&table);
+    let skip = unverified();
+    let vm = isolated(settle.clone(), 120);
+    let passive = isolated(skip.clone(), 120);
+    for f in [0, 1] {
+        for s in [2, 4, 6, 8] {
+            for actual in [0, 1] {
+                let wrong = f ^ actual;
+                assert_eq!(
+                    isolated_bytes(&vm, &[f, actual, s]),
+                    [wrong, table[(s + wrong) as usize]]
+                );
+            }
+        }
+        for s in [10, 12, 14] {
+            assert_eq!(isolated_bytes(&passive, &[f, s]), [1 - f, s - 2]);
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let mut state = 2;
+    for (t, expected) in [4, 6, 8, 14, 12, 10, 8, 4, 0].into_iter().enumerate() {
+        let f = (t % 2) as u8;
+        if state > 8 {
+            let (out, price) = native(&raw, skip.clone(), 120, &[f, state]);
+            assert_eq!(out, [1 - f, expected]);
+            state = out[1];
+            println!("ROUTE20 t={t} state={state} passive={price}");
+        } else {
+            assert_ne!(state, 0);
+            let (order, import) = native(&raw, arithmetic(false), 120, &[f]);
+            assert_eq!(order, [1 - f]);
+            let actual = if t < 4 { f } else { 1 - f };
+            let (old, base) = native(&raw, feedback(false), 120, &[f, actual]);
+            let (out, paid) = native(&raw, settle.clone(), 120, &[f, actual, state]);
+            assert_eq!(out, [old[0], expected]);
+            state = out[1];
+            println!(
+                "ROUTE20 t={t} state={state} import={import} base={base} paid={paid} extra={}",
+                paid - base
+            );
+        }
+    }
+    assert_eq!(state, 0);
+}
