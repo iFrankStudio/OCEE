@@ -445,3 +445,80 @@ fn contract_policy_native_value() {
         }
     }
 }
+
+fn first_stop(l: i16, u: i16, h: f64, t: usize) -> [[f64; 2]; 2] {
+    // Rows are decisions, columns are the true type of the following contract.
+    let mut decided = [[0.; 2]; 2];
+    let mut mass = vec![[0.; 2]; (l + u - 1) as usize];
+    mass[(l - 1) as usize] = [0.5, 0.5];
+    for _ in 1..t {
+        let mut next = vec![[0.; 2]; mass.len()];
+        for (i, pair) in mass.iter().enumerate() {
+            for (shift, exit) in [(-4, false), (1, true)] {
+                let signal = [0, 1].map(|j| {
+                    let p = EXIT_PROBS[0][j];
+                    pair[j] * if exit { p } else { 1. - p }
+                });
+                let after = change(signal, h);
+                let dest = i as i16 + shift;
+                let target = if dest < 0 {
+                    &mut decided[0]
+                } else if dest >= mass.len() as i16 {
+                    &mut decided[1]
+                } else {
+                    &mut next[dest as usize]
+                };
+                for j in 0..2 {
+                    target[j] += after[j];
+                }
+            }
+        }
+        mass = next;
+    }
+    let remaining = mass.iter().flatten().sum::<f64>();
+    assert!((decided.iter().flatten().sum::<f64>() + remaining - 1.).abs() < 1e-8);
+    decided
+}
+
+#[test]
+fn contract_policy_link() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for (l, u, t, fee) in [(2, 14, 128, 28), (5, 15, 256, 30)] {
+        let table = weighted(l, u, 4);
+        let root = decision_vm(&table);
+        for (x, target) in [(10, SWITCH_RULE), (1, KEEP)] {
+            let mut id = code(0, l, u);
+            let mut rounds = 0;
+            while id < KEEP {
+                let (out, paid) = native(&raw, root.clone(), 120, &[x, id]);
+                assert_eq!(paid, 44 + fee);
+                assert_eq!(out[0], u8::from(x == 10));
+                id = out[1];
+                rounds += 1;
+                assert!(rounds <= u);
+            }
+            assert_eq!(id, target);
+            assert_eq!(rounds, if x == 10 { u } else { (l + 3) / 4 });
+            let retry = match id {
+                KEEP => 2,
+                SWITCH_RULE => 10,
+                _ => unreachable!(),
+            };
+            let (decision, debit) =
+                native(&raw, settlement(&event_table(10, retry)), 120, &[0, 1, 0]);
+            assert_eq!(debit, 72);
+            assert_eq!(decision, [1, if x == 10 { 10 } else { 2 }]);
+            println!("LINK21 t={t} x={x} rounds={rounds} id={id} failed={decision:?}");
+        }
+        let counts = first_stop(l, u, 0.001, t);
+        let switched = counts[1].iter().sum::<f64>();
+        let score = stopped(&table, code(0, l, u), 0.001)[t / 128 - 1];
+        let pending = 1. - counts.iter().flatten().sum::<f64>();
+        assert!(switched <= score.switched + 1e-9 && score.switched <= switched + pending + 1e-9);
+        println!(
+            "ERROR21 t={t} joint={counts:.6?} precision={:.6} pending={pending:.6} slack={:.5}",
+            counts[1][1] / switched,
+            score.net(fee) / score.records
+        );
+    }
+}
