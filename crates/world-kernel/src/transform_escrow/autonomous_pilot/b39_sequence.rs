@@ -87,3 +87,101 @@ fn sequence_confidence() {
         }
     }
 }
+
+struct Menu {
+    mass: f64,
+    payoff: Vec<(usize, [f64; 2])>,
+}
+
+fn menus(law: &Law) -> Vec<Menu> {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    let mut menus = vec![];
+    for &[s, f] in law {
+        let mass = (s + f) / 2.;
+        let first = -(a * s + b * f) / 2.;
+        let cold = -(a + b) * mass / 2.;
+        let mut w = [1.; 2];
+        let mut value = [-47. * mass; 2];
+        let mut payoff = vec![];
+        for length in 1..=32 {
+            for h in 0..2 {
+                value[h] += cold + w[h] * (first - cold);
+                w[h] *= 1. - RATES[h];
+            }
+            if value[0] > 0. || value[1] > 0. {
+                payoff.push((length, value));
+            }
+        }
+        if !payoff.is_empty() {
+            menus.push(Menu { mass, payoff });
+        }
+    }
+    menus
+}
+
+#[derive(Default, Debug)]
+struct Outcome {
+    pay: [f64; 2],
+    mean: f64,
+    sent: f64,
+    length: f64,
+}
+
+fn evaluate_history(menu: &[Menu], actual: &Law, belief: &Law) -> Outcome {
+    assert_eq!(actual.len(), belief.len());
+    let mut result = Outcome::default();
+    for (truth, model) in actual.iter().zip(belief) {
+        for m in menu {
+            let mut best = (0., 0, [0.; 2]);
+            for &(n, pay) in &m.payoff {
+                let score = pay[0] * model[0] + pay[1] * model[1];
+                if score > best.0 {
+                    best = (score, n, pay);
+                }
+            }
+            if best.1 == 0 {
+                continue;
+            }
+            let mass = m.mass * (truth[0] + truth[1]) / 2.;
+            result.sent += mass;
+            result.length += mass * best.1 as f64;
+            for h in 0..2 {
+                result.pay[h] += truth[h] * best.2[h];
+            }
+        }
+    }
+    result.mean = result.pay.iter().sum::<f64>() / 2.;
+    if result.sent > 0. {
+        result.length /= result.sent;
+    }
+    result
+}
+
+#[test]
+fn sequence_value() {
+    for pairs in [128, 256] {
+        let law = market(pairs);
+        let menu = menus(&law);
+        for n in [4, 16, 64] {
+            let [exact, ind] = training(classifier(&law), n);
+            let correct = evaluate_history(&menu, &exact, &exact);
+            let naive = evaluate_history(&menu, &exact, &ind);
+            let old = evaluate_history(&menu, &ind, &ind);
+            if n == 64 {
+                let expected = if pairs == 128 {
+                    0.08917317632936139
+                } else {
+                    2.1510660766367327
+                };
+                assert!((old.mean - expected).abs() < 1e-9);
+            }
+            assert!(correct.mean + 1e-9 >= naive.mean);
+            println!(
+                "VALUE pairs={pairs} n={n} exact={correct:.6?} naive={naive:.6?} old={:.6}",
+                old.mean
+            );
+        }
+    }
+}
