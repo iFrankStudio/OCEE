@@ -646,6 +646,10 @@ fn prices(tape: &str, fee: i32, adaptive: bool) -> Trial {
 }
 
 fn price_trial(tape: &str, fee: Option<i32>, adaptive: bool) -> Trial {
+    run_prices(tape, fee, adaptive, true)
+}
+
+fn run_prices(tape: &str, fee: Option<i32>, adaptive: bool, pair: bool) -> Trial {
     let (program, policy, charges) = match fee {
         Some(f) => (
             price_root(Some((f, adaptive))),
@@ -653,7 +657,7 @@ fn price_trial(tape: &str, fee: Option<i32>, adaptive: bool) -> Trial {
             [2527, 5103],
         ),
         None => (
-            probe_root(Some((960, 689, adaptive))),
+            renewal_probe(adaptive, pair),
             Policy::Calibrate,
             [2697, 4346],
         ),
@@ -697,7 +701,7 @@ fn price_trial(tape: &str, fee: Option<i32>, adaptive: bool) -> Trial {
         let dc = (cc + ch + 2) / (ch + 1);
         let dh = (hh + hc + 2) / (hc + 1);
         let [cheap, expensive] = counts[high].map(|n| i32::from(n) + 1);
-        let renew = last.is_none()
+        let renew = (pair && last.is_none())
             || match fee {
                 Some(f) => 1456 * cheap - 1120 * expensive > f * (cheap + expensive),
                 None => 1649 * cheap > 689 * (cheap + expensive),
@@ -735,7 +739,7 @@ fn price_trial(tape: &str, fee: Option<i32>, adaptive: bool) -> Trial {
             r.total()
         );
     }
-    println!("PRICE_RUN policy={policy:?} tape={tape} adaptive={adaptive} path={path} net={net}");
+    println!("PRICE_RUN policy={policy:?} tape={tape} adaptive={adaptive} pair={pair} path={path} net={net}");
     Trial { path, net, memory }
 }
 
@@ -908,6 +912,62 @@ fn duration_exposure() {
         println!("EXPOSURE tape={tape} path={} nets={nets:?}", a.path);
     }
     println!("RISK sums={sums:?} worst={worst:?} losses_ties_wins={stats:?}");
+}
+
+// Keep identical opcode counts. The previous state is 0, 1, or 2 (gap).
+// Dividing by 3 instead of 2 removes the compulsory renewal after a gap.
+fn renewal_probe(adaptive: bool, pair: bool) -> Program {
+    let mut p = probe_root(Some((960, 689, adaptive)));
+    if !pair {
+        let count = p.functions[0]
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "count")
+            .unwrap();
+        let bonus = &mut count
+            .instructions
+            .iter_mut()
+            .find(|i| i.id == 69)
+            .unwrap()
+            .op;
+        assert!(matches!(*bonus, Op::Div(15, 11)));
+        *bonus = Op::Div(15, 12);
+        p.validate().unwrap();
+    }
+    p
+}
+
+#[test]
+fn duration_optional() {
+    let programs =
+        [true, false].map(|pair| [8, 120].map(|fee| isolated(renewal_probe(true, pair), fee)));
+    let mut stats = [0; 3];
+    let mut sum = 0;
+    let mut transitions = [0u32; 2];
+    for mask in 0..256 {
+        let tape: String = (0..8)
+            .map(|bit| if mask & (1 << bit) == 0 { 'C' } else { 'H' })
+            .collect();
+        let [forced, free] = [0, 1].map(|j| replay_decisions(&tape, &programs[j], [183, -1466]));
+        let diff = free.net - forced.net;
+        stats[(1 + diff.signum()) as usize] += 1;
+        sum += diff;
+        for (j, r) in [&forced, &free].into_iter().enumerate() {
+            transitions[j] += r.memory[..4].iter().map(|&v| u32::from(v)).sum::<u32>();
+            if matches!(tape.as_str(), "HHHHHHHH" | "HHHHHCCC") {
+                let native = run_prices(&tape, None, true, j == 0);
+                assert_eq!(
+                    (&native.path, native.net, &native.memory),
+                    (&r.path, r.net, &r.memory)
+                );
+            }
+        }
+        println!(
+            "PAIR tape={tape} forced={} free={} delta={diff}",
+            forced.path, free.path
+        );
+    }
+    println!("PAIR_SUM losses_ties_wins={stats:?} delta={sum} transitions={transitions:?}");
 }
 
 #[test]
