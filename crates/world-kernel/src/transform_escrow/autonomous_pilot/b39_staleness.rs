@@ -322,29 +322,57 @@ fn staleness_refresh() {
         }
     }
 }
-fn linked_tables() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    let mut end = segment_table(3);
-    for code in &mut end {
-        *code = if *code == 0 { 2 } else { 7 };
+// Merge equivalent reachable subtrees. The four-receipt parity is
+// evaluated in the VM, never by the host during execution.
+fn intern(src: &[u8], node: u8, dst: &mut Vec<u8>) -> u8 {
+    if node < 2 {
+        return node;
     }
-    let mut pre = vec![0, 1];
-    let mut joint = vec![0, 1];
-    for j in 0..=1 {
-        let (_, single) = refresh(6, j);
-        let offset = joint.len() as u8 - 2;
-        let shift = |x: u8| if x >= 2 { x + offset } else { x };
-        joint.extend(single[2..].iter().copied().map(shift));
-        for h in 0..5 {
-            pre.push(if h % 2 == 0 { shift(single[0]) } else { 0 });
+    let a = intern(src, src[node as usize], dst);
+    let b = intern(src, src[node as usize + 1], dst);
+    for i in (2..dst.len()).step_by(5) {
+        if dst[i] == a && dst[i + 1] == b {
+            return i as u8;
         }
     }
-    (end, pre, joint)
+    let id = dst.len();
+    dst.extend([a, b, a, b, a]);
+    assert!(dst.len() <= 256);
+    id as u8
 }
 
-#[test]
-fn staleness_link() {
-    let (end, pre, joint) = linked_tables();
-    let repeat = [0, 1, 2, 0, 2, 0, 2, 7, 0, 7, 0, 7];
+fn run_link(n: usize, limit: u8, quote: f64, example: u8, matches: usize) {
+    let mut end = segment_table(3);
+    for code in &mut end {
+        *code = 2 + 5 * (*code / 60).min(limit);
+    }
+    let mut pre = vec![0, 1];
+    let mut repeat = vec![0, 1];
+    let mut joint = vec![0, 1];
+    let mut starts = vec![];
+    for j in 0..=limit {
+        let (_, single) = priced_refresh(n as i32, j, quote);
+        let id = if n == 6 {
+            // Reproduce the original 14i program size and measured fee.
+            let offset = joint.len() as u8 - 2;
+            let shift = |x: u8| if x >= 2 { x + offset } else { x };
+            joint.extend(single[2..].iter().copied().map(shift));
+            shift(single[0])
+        } else {
+            intern(&single, single[0], &mut joint)
+        };
+        starts.push(id);
+        for h in 0..5 {
+            repeat.push(if h % 2 == 0 { 2 + 5 * j } else { 0 });
+            pre.push(if h % 2 == 0 { id } else { 0 });
+        }
+    }
+    let mut policies = Vec::new();
+    for id in starts {
+        joint[0] = id;
+        policies.push(replay_refresh(&joint));
+    }
+    joint[0] = 0;
     let tables = [
         None,
         Some(segment_table(1)),
@@ -359,17 +387,13 @@ fn staleness_link() {
     let ps = roots
         .each_ref()
         .map(|p| [8, 120].map(|fee| isolated(p.clone(), fee)));
-    let expected = replay_refresh(&refresh(6, 1).1);
-    for j in 2..=16 {
-        assert_eq!(replay_refresh(&refresh(6, j).1), expected);
-    }
     let mut cache = std::collections::BTreeMap::new();
     let mut price = None;
-    for j in 0..=1 {
+    for j in [0, example] {
         let mut state = 0;
-        for i in 0..1048 {
+        for i in 0..1024 + 4 * n {
             let (slot, x) = if i < 1024 {
-                let votes = if j == 1 && (32..64).contains(&i) {
+                let votes = if i / 64 < usize::from(j) && i % 64 >= 32 {
                     4
                 } else {
                     5
@@ -378,7 +402,7 @@ fn staleness_link() {
                 (stage_at(i), [0, usize::from(same), 0, 1][i % 4])
             } else {
                 (
-                    if i == 1047 {
+                    if i == 1023 + 4 * n {
                         6
                     } else if i % 4 == 3 {
                         5
@@ -400,7 +424,10 @@ fn staleness_link() {
         while state >= 2 {
             assert!(pairs < 4);
             let mut cost = 0;
-            for (i, x) in [0, usize::from(pairs < 3), 0, 1].into_iter().enumerate() {
+            for (i, x) in [0, usize::from(pairs < matches), 0, 1]
+                .into_iter()
+                .enumerate()
+            {
                 let slot = if i == 3 { 7 } else { 0 };
                 let (out, fee) = charge(roots[slot].clone(), state, x);
                 assert_eq!(out, transition(&ps[slot], state, x));
@@ -410,9 +437,31 @@ fn staleness_link() {
             assert_eq!(*price.get_or_insert(cost), cost);
             pairs += 1;
         }
-        assert_eq!((pairs, state), if j == 0 { (3, 1) } else { (4, 0) });
+        assert_eq!((pairs, state), if j == 0 { (matches, 1) } else { (4, 0) });
         let fee = price.unwrap();
-        let repriced = replay_refresh(&priced_refresh(6, j, fee as f64).1)[7];
-        println!("LINK j={j} pairs={pairs} state={state} fee={fee} repriced={repriced:?}");
+        let repriced =
+            replay_refresh(&priced_refresh(n as i32, j, fee as f64).1)[(1 << matches) - 1];
+        if n == 15 {
+            assert_eq!(repriced, (pairs, state));
+        };
+        println!("LINK n={n} j={j} pairs={pairs} state={state} fee={fee} repriced={repriced:?}");
     }
+
+    let mut changed = 0;
+    for j in 0..=16 {
+        let planned = &policies[usize::from(j.min(limit))];
+        assert_eq!(
+            &replay_refresh(&priced_refresh(n as i32, j, quote).1),
+            planned
+        );
+        let actual = replay_refresh(&priced_refresh(n as i32, j, price.unwrap() as f64).1);
+        changed += actual.iter().zip(planned).filter(|(a, b)| a != b).count();
+    }
+    println!("LINK_CHECK n={n} changed={changed}");
+}
+
+#[test]
+fn staleness_link() {
+    run_link(6, 1, 244., 1, 3);
+    run_link(15, 2, 202., 3, 1);
 }

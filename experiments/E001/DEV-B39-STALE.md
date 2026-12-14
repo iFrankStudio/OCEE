@@ -170,3 +170,31 @@ foreach($n in 0..16){
 ## 14i 风险证据与实际收费联动
 
 选择探索发现的 n=6，比较 j=0 与 j=1。旧记录在隔离 VM 中串行生成，最后一批原生核验；只区分零不一致和至少一次。再经过六对一致的旧市场对，若有任何不一致则退出这条条件路径。新市场先连续三次一致、再一次不一致。编译时按 244 A 报价，原生跑实际需要的三或四对，预期 j=0 三对后启用，j=1 四对后放弃。合并两套策略为同一个表，个体状态选路径。核对 j=1–16 的所有可达停止规则等价。再按实付增量检查差异是否仍存在。
+
+## 14j 用真实报价核对差异
+
+选择 n=15、j=0 与 3，按 202 A 规划。合并 j=0、1、≥2 的三个程序，只编译实际可达的节点。个体用同一状态连续处理 1024 批旧记录及 15 对一致的近期记录。每类最后一批历史和全部新样本原生执行，第一对一致，随后三对不一致。要求实付价格下两条路径的停止时刻和动作不变。检测 j=0–16 全部 16 种新路径与真实价格规划偏差，区分代表路径和所有路径。
+
+复跑并核账。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --offline --locked -p ocee-world-kernel --lib staleness:: -- --nocapture --test-threads=3 *> experiments/E001/local/B39-14j.log
+$log='experiments/E001/local/B39-14j.log'
+$summary=foreach($line in Get-Content $log){
+    if($line -notmatch '^LEDGER '){continue}
+    $fields=[ordered]@{}
+    foreach($pair in [regex]::Matches($line,'(\w+)=(\[[^\]]+\]|\S+)')){
+        $fields[$pair.Groups[1].Value]=$pair.Groups[2].Value
+    }
+    $debits=@($fields.costs.Trim('[]').Split(',') | ForEach-Object {[int]$_})
+    if($debits.Count -ne [int]$fields.n -or $fields.path.Length -ne $debits.Count){throw 'Length mismatch'}
+    $cost=[int]$fields.setup+($debits | Measure-Object -Sum).Sum+[int]$fields.tail
+    if($cost -ne [int]$fields.total){throw 'Debit mismatch'}
+    $fields['credited']=[int]$fields.price*$debits.Count
+    $fields['net']=$fields.credited-$cost
+    [pscustomobject]$fields
+}
+if($summary.Count -ne 78 -or ($summary | Measure-Object n -Sum).Sum -ne 1872){throw 'Missing batches'}
+$summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-14j.csv -NoTypeInformation -Encoding utf8
+```
