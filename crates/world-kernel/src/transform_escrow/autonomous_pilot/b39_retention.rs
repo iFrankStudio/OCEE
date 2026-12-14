@@ -950,6 +950,42 @@ fn retention_transfer_value() {
     };
     assert!(value(64, 0.).abs() < 1e-9);
     println!("TRANSFER stable={a} iid={b} prior={prior} ceiling={ceiling}");
+    assert!(a + b > 0.);
+    let min_ratio = |n: usize| {
+        let log_ratio = |k: usize| {
+            let term =
+                |p: f64| k as f64 * (p / q).ln() + (n - k) as f64 * ((1. - p) / (1. - q)).ln();
+            let (x, y) = (term(q - delta), term(q + delta));
+            x.max(y) + (-(x - y).abs()).exp().ln_1p() - 2_f64.ln()
+        };
+        let (mut l, mut r) = (0, n);
+        while l < r {
+            let m = (l + r) / 2;
+            if log_ratio(m) <= log_ratio(m + 1) {
+                r = m;
+            } else {
+                l = m + 1;
+            }
+        }
+        log_ratio(l).exp()
+    };
+    let first = |condition: &dyn Fn(usize) -> bool| {
+        let (mut l, mut r) = (0, 262144);
+        while r - l > 1 {
+            let m = (l + r) / 2;
+            if condition(m) {
+                r = m;
+            } else {
+                l = m;
+            }
+        }
+        assert!(!condition(l) && condition(r));
+        r
+    };
+    let change = first(&|n| min_ratio(n) < -b / a);
+    let paid = first(&|n| value(n, delta) >= 3.);
+    assert!(value(change - 1, delta).abs() < 1e-9 && value(change, delta) > 1e-9);
+    println!("BOUND ratio={} threshold={} change={change} before={} after={} gain={} paid={paid} prev={} now={}", min_ratio(35381), -b/a, min_ratio(change-1), min_ratio(change), value(change,delta), value(paid-1,delta), value(paid,delta));
     let mut last = 0.;
     for n in [64, 4096, 16384, 35381, 65536, 262144] {
         let gain = value(n, delta);
