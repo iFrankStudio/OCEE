@@ -118,3 +118,37 @@ $timing | Format-Table
 | Calibrate | 首单提交的 VM 扣费和实付验证费 | 代理估值忽略失配风险，初次验证后费率固定 |
 
 回本有两种不同含义。10c 在相同付款下与 Lean 比较总支出，测出何时抵消相对部署成本。10k 起从买方真实转账扣除全部费用，检查批末余额能否达到启动余额。所有批次以完整资金启动，未证明更低预算也能完成首笔交易。
+
+## 10o 变化概率门槛
+
+只用 10m 稳定场景和 10n 的 23 个单变场景。令 p 为整个 24 单批次恰有一次变化的概率，其余批次稳定。给定变化，分别在全部位置、早段 2–12、晚段 13–24、末三单内等权。计算恢复相对压缩账本的平均增益，并求期望增益过零的 p。用 p=0、0.1、0.2、0.5、1 检查符号。此为离线决策分析，不计为新增原生轨迹，也不把概率交给个体。
+
+在 10n 的脚本之后运行，沿用同一日志与已核验时点表。若稳定时损失 L、发生一次变化时平均获益 G，恢复策略的期望增益为 pG−(1−p)L。G 为正时门槛为 L/(L+G)，否则两种情形都不占优。
+
+```powershell
+$stable=Select-String '^RECHECK pattern=stable old=(-?\d+) new=(-?\d+)' $log
+if($stable.Count -ne 1){throw 'Expected one stable batch pair'}
+$loss=[int]$stable.Matches[0].Groups[1].Value-[int]$stable.Matches[0].Groups[2].Value
+if($loss -le 0){throw 'Re-evaluate baseline'}
+$grid=foreach($band in @(@(2,24),@(2,12),@(13,24),@(22,24))){
+    $part=@($timing | Where-Object {$_.position -ge $band[0] -and $_.position -le $band[1]})
+    $gain=($part | Measure-Object gain -Average).Average
+    $threshold=if($gain -gt 0){$loss/($loss+$gain)}else{'none'}
+    foreach($prob in 0,0.1,0.2,0.5,1){
+        $delta=$prob*$gain-(1-$prob)*$loss
+        if(($delta -gt 0) -ne ($gain -gt 0 -and $prob -gt $threshold)){throw 'Sign mismatch'}
+        [pscustomobject]@{positions=$band -join '-';gain=$gain;threshold=$threshold;p=$prob;delta=$delta}
+    }
+}
+$grid | Export-Csv experiments/E001/local/B39-10o.csv -NoTypeInformation -Encoding utf8
+$grid | Format-Table
+```
+
+| 条件变化位置 | 发生变化时平均增益 A | 批次变化概率盈亏平衡点 |
+| --- | ---: | ---: |
+| 2–24 | 680.57 | 11.33% |
+| 2–12 | 1139.00 | 7.10% |
+| 13–24 | 260.33 | 25.05% |
+| 22–24 | −65.67 | 无 |
+
+同一个 20% 的批次变化概率，早段等权可多得 158.20 A，晚段等权则少得 17.53 A。时间分布是额外假设。这个门槛只比较 Marginal 和 Recheck，不能据此推断胜过始终验证。周期变化、重复变化和浮动报价不符合此模型。
