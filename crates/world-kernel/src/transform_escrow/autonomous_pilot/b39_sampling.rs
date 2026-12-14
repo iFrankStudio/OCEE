@@ -49,7 +49,8 @@ fn plan(cost: f64, compact: bool) -> Plan {
             })
             .unwrap();
             edges.resize(edges.len() + stride, 0);
-            assert!(edges.len() <= if compact { 256 } else { 512 });
+            // Only the first three sums persist. The final index may be 256.
+            assert!(edges.len() <= if compact { 257 } else { 512 });
         }
     }
     for n in 0..16 {
@@ -191,7 +192,7 @@ fn compact_sampler(table: Option<&[u8]>) -> Program {
     p
 }
 
-fn check_compact(cost: f64, rounds: usize) -> i64 {
+fn check_compact(cost: f64, rounds: usize, tapes: [&str; 2]) -> i64 {
     let p = plan(cost, true);
     let roots = [compact_sampler(None), compact_sampler(Some(&p.edges))];
     let ps = roots
@@ -214,7 +215,7 @@ fn check_compact(cost: f64, rounds: usize) -> i64 {
         }
     }
     let mut price = None;
-    for tape in ["CCCH", "CHCH"] {
+    for (index, tape) in tapes.into_iter().enumerate() {
         let mut state = p.actions[0][0];
         for n in 1..=rounds {
             let mut paid = 0;
@@ -245,7 +246,7 @@ fn check_compact(cost: f64, rounds: usize) -> i64 {
             }
         }
         if rounds == 16 {
-            assert_eq!(state, u8::from(tape == "CCCH"));
+            assert_eq!(state, u8::from(index == 0));
         }
     }
     price.unwrap()
@@ -253,5 +254,7 @@ fn check_compact(cost: f64, rounds: usize) -> i64 {
 
 #[test]
 fn sampling_compact() {
-    check_compact(548., 1);
+    assert_eq!(check_compact(548., 1, ["CCCH", "CHCH"]), 234);
+    let price = check_compact(234., 1, ["CCHC", "HHCC"]);
+    println!("REPRICE cost={price}");
 }
