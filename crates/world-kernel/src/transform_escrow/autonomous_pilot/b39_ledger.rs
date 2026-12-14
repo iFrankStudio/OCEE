@@ -10,6 +10,7 @@ enum Policy {
     Search,
     Inspect,
     Ledger,
+    Lean,
 }
 
 fn trader(policy: Policy, count: u32) -> Program {
@@ -95,148 +96,224 @@ fn trader(policy: Policy, count: u32) -> Program {
         i(18, Op::ConstU32(29)),
         i(19, Op::Slice(2, 17, 18)),
     ]);
-    let blocks = vec![
-        block(
-            "start",
-            vec![b(0)],
-            vec![i(10, Op::ConstU32(0)), i(11, literal(b""))],
-            jump("round", vec![10, 10, 11, 11]),
-        ),
-        block(
-            "round",
-            state(),
-            vec![],
-            Terminator::RepeatBounded {
-                limit: count,
-                body: "offer".into(),
-                body_args: vec![80, 81, 82, 83],
-                done: "done".into(),
-                done_args: vec![83],
-            },
-        ),
-        block(
-            "offer",
-            state(),
-            vec![i(10, literal(OFFER.as_bytes()))],
-            read("decide", vec![80, 81, 82, 83]),
-        ),
-        block(
-            "decide",
-            vec![u(80), u(81), b(82), b(83), b(2)],
-            offer,
-            branch(
-                15,
-                "source",
-                vec![80, 81, 82, 83, 84, 85, 44, 14],
-                "compare",
-                vec![80, 81, 82, 83, 84, 85, 44, 14],
+    let blocks = if policy == Policy::Lean {
+        // Direct lookup baseline pays for neither a journal nor a verifier.
+        let plain = |next: &str, next_args| Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![10],
+            next: next.into(),
+            next_args,
+        };
+        vec![
+            block("start", vec![b(0)], vec![], jump("round", vec![0])),
+            block(
+                "round",
+                vec![b(2)],
+                vec![],
+                Terminator::RepeatBounded {
+                    limit: count,
+                    body: "offer".into(),
+                    body_args: vec![],
+                    done: "done".into(),
+                    done_args: vec![],
+                },
             ),
-        ),
-        block(
-            "compare",
-            ctx(),
-            vec![
-                i(
-                    11,
-                    match policy {
-                        Policy::Ledger => Op::Div(81, 80),
-                        Policy::Inspect => Op::ConstU32(0),
-                        Policy::Search => Op::ConstU32(1),
-                    },
+            block(
+                "offer",
+                vec![],
+                vec![i(10, literal(OFFER.as_bytes()))],
+                plain("source", vec![]),
+            ),
+            block(
+                "source",
+                vec![b(2)],
+                vec![
+                    i(10, literal(SOURCE.as_bytes())),
+                    i(11, Op::ConstU32(1)),
+                    i(12, Op::ConstU32(16)),
+                    i(13, Op::ConstU32(17)),
+                    i(84, Op::Slice(2, 11, 12)),
+                    i(85, Op::ByteAt(2, 13)),
+                ],
+                plain("lookup", vec![84, 85]),
+            ),
+            block(
+                "lookup",
+                vec![b(84), u(85), b(2)],
+                vec![
+                    i(11, Op::ConstU32(1)),
+                    i(12, Op::ConstU32(32)),
+                    i(13, Op::Len(2)),
+                    i(14, Op::Div(13, 12)),
+                    i(15, Op::FindByteStrided(2, 11, 12, 14, 85)),
+                    i(16, Op::ConstU32(3)),
+                    i(17, Op::Add(15, 16)),
+                    i(18, Op::ConstU32(29)),
+                    i(19, Op::Slice(2, 17, 18)),
+                    i(20, literal(PREFIX.as_bytes())),
+                    i(21, Op::HexEncode(84)),
+                    i(22, Op::Concat(20, 21)),
+                    i(23, Op::Concat(84, 19)),
+                    i(24, Op::ConstU32(u32::MAX)),
+                ],
+                Terminator::Yield {
+                    call: WorldCall::Write,
+                    args: vec![22, 23, 24],
+                    next: "round".into(),
+                    next_args: vec![],
+                },
+            ),
+            block(
+                "done",
+                vec![],
+                vec![i(10, literal(b""))],
+                Terminator::Return { value: 10 },
+            ),
+        ]
+    } else {
+        vec![
+            block(
+                "start",
+                vec![b(0)],
+                vec![i(10, Op::ConstU32(0)), i(11, literal(b""))],
+                jump("round", vec![10, 10, 11, 11]),
+            ),
+            block(
+                "round",
+                state(),
+                vec![],
+                Terminator::RepeatBounded {
+                    limit: count,
+                    body: "offer".into(),
+                    body_args: vec![80, 81, 82, 83],
+                    done: "done".into(),
+                    done_args: vec![83],
+                },
+            ),
+            block(
+                "offer",
+                state(),
+                vec![i(10, literal(OFFER.as_bytes()))],
+                read("decide", vec![80, 81, 82, 83]),
+            ),
+            block(
+                "decide",
+                vec![u(80), u(81), b(82), b(83), b(2)],
+                offer,
+                branch(
+                    15,
+                    "source",
+                    vec![80, 81, 82, 83, 84, 85, 44, 14],
+                    "compare",
+                    vec![80, 81, 82, 83, 84, 85, 44, 14],
                 ),
-                i(12, Op::ConstU32(0)),
-                i(13, Op::EqU32(11, 12)),
-                i(14, Op::ConstU32(1)),
-            ],
-            branch(
-                13,
+            ),
+            block(
+                "compare",
+                ctx(),
+                vec![
+                    i(
+                        11,
+                        match policy {
+                            Policy::Ledger => Op::Div(81, 80),
+                            Policy::Inspect => Op::ConstU32(0),
+                            Policy::Lean | Policy::Search => Op::ConstU32(1),
+                        },
+                    ),
+                    i(12, Op::ConstU32(0)),
+                    i(13, Op::EqU32(11, 12)),
+                    i(14, Op::ConstU32(1)),
+                ],
+                branch(
+                    13,
+                    "inspect",
+                    vec![80, 81, 82, 83, 84, 85, 86, 14],
+                    "source",
+                    carry(),
+                ),
+            ),
+            block(
                 "inspect",
-                vec![80, 81, 82, 83, 84, 85, 86, 14],
-                "source",
-                carry(),
+                ctx(),
+                vec![i(10, literal(PROOF.as_bytes()))],
+                read("verify", carry()),
             ),
-        ),
-        block(
-            "inspect",
-            ctx(),
-            vec![i(10, literal(PROOF.as_bytes()))],
-            read("verify", carry()),
-        ),
-        block(
-            "verify",
-            feedback(),
-            verify,
-            branch(
-                16,
+            block(
+                "verify",
+                feedback(),
+                verify,
+                branch(
+                    16,
+                    "emit",
+                    vec![80, 81, 82, 83, 84, 45, 87],
+                    "source",
+                    vec![80, 81, 82, 83, 84, 85, 45, 87],
+                ),
+            ),
+            block(
+                "source",
+                ctx(),
+                vec![i(10, literal(SOURCE.as_bytes()))],
+                read("lookup", carry()),
+            ),
+            block(
+                "lookup",
+                feedback(),
+                lookup,
+                jump("emit", vec![80, 81, 19, 83, 84, 45, 87]),
+            ),
+            block(
                 "emit",
-                vec![80, 81, 82, 83, 84, 45, 87],
-                "source",
-                vec![80, 81, 82, 83, 84, 85, 45, 87],
+                vec![u(80), u(81), b(82), b(83), b(84), u(86), u(87)],
+                vec![
+                    i(10, literal(PREFIX.as_bytes())),
+                    i(11, Op::HexEncode(84)),
+                    i(12, Op::Concat(10, 11)),
+                    i(13, Op::Concat(84, 82)),
+                    i(14, Op::ConstU32(u32::MAX)),
+                ],
+                Terminator::Yield {
+                    call: WorldCall::Write,
+                    args: vec![12, 13, 14],
+                    next: "book".into(),
+                    next_args: vec![80, 81, 82, 83, 86, 87],
+                },
             ),
-        ),
-        block(
-            "source",
-            ctx(),
-            vec![i(10, literal(SOURCE.as_bytes()))],
-            read("lookup", carry()),
-        ),
-        block(
-            "lookup",
-            feedback(),
-            lookup,
-            jump("emit", vec![80, 81, 19, 83, 84, 45, 87]),
-        ),
-        block(
-            "emit",
-            vec![u(80), u(81), b(82), b(83), b(84), u(86), u(87)],
-            vec![
-                i(10, literal(PREFIX.as_bytes())),
-                i(11, Op::HexEncode(84)),
-                i(12, Op::Concat(10, 11)),
-                i(13, Op::Concat(84, 82)),
-                i(14, Op::ConstU32(u32::MAX)),
-            ],
-            Terminator::Yield {
-                call: WorldCall::Write,
-                args: vec![12, 13, 14],
-                next: "book".into(),
-                next_args: vec![80, 81, 82, 83, 86, 87],
-            },
-        ),
-        block(
-            "book",
-            vec![u(80), u(81), b(82), b(83), u(86), u(87), b(2)],
-            vec![
-                i(10, literal(b"gas_charged")),
-                i(11, literal(b"vm_gas_charged")),
-                i(12, literal(b"a_credited")),
-                i(13, Op::JsonFieldU32(2, 10)),
-                i(14, Op::JsonFieldU32(2, 11)),
-                i(15, Op::JsonFieldU32(2, 12)),
-                i(16, Op::Add(86, 13)),
-                i(17, Op::Add(16, 14)),
-                i(18, Op::PackU16Le(17)),
-                i(19, Op::PackU16Le(15)),
-                i(20, Op::Concat(18, 19)),
-                i(21, Op::Concat(83, 20)),
-                i(22, Op::ConstU32(0)),
-                i(23, Op::EqU32(87, 22)),
-            ],
-            branch(
-                23,
-                "round",
-                vec![17, 81, 82, 21],
-                "round",
-                vec![80, 17, 82, 21],
+            block(
+                "book",
+                vec![u(80), u(81), b(82), b(83), u(86), u(87), b(2)],
+                vec![
+                    i(10, literal(b"gas_charged")),
+                    i(11, literal(b"vm_gas_charged")),
+                    i(12, literal(b"a_credited")),
+                    i(13, Op::JsonFieldU32(2, 10)),
+                    i(14, Op::JsonFieldU32(2, 11)),
+                    i(15, Op::JsonFieldU32(2, 12)),
+                    i(16, Op::Add(86, 13)),
+                    i(17, Op::Add(16, 14)),
+                    i(18, Op::PackU16Le(17)),
+                    i(19, Op::PackU16Le(15)),
+                    i(20, Op::Concat(18, 19)),
+                    i(21, Op::Concat(83, 20)),
+                    i(22, Op::ConstU32(0)),
+                    i(23, Op::EqU32(87, 22)),
+                ],
+                branch(
+                    23,
+                    "round",
+                    vec![17, 81, 82, 21],
+                    "round",
+                    vec![80, 17, 82, 21],
+                ),
             ),
-        ),
-        block(
-            "done",
-            vec![b(83)],
-            vec![],
-            Terminator::Return { value: 83 },
-        ),
-    ];
+            block(
+                "done",
+                vec![b(83)],
+                vec![],
+                Terminator::Return { value: 83 },
+            ),
+        ]
+    };
     let p = Program {
         format_version: 1,
         entry_function: "main".into(),
@@ -348,7 +425,7 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
                 assert_eq!(t.a_credited, 300);
                 let buy = n > 0
                     && match policy {
-                        Policy::Search => false,
+                        Policy::Lean | Policy::Search => false,
                         Policy::Inspect => true,
                         Policy::Ledger => checked < direct,
                     };
@@ -397,7 +474,11 @@ fn batch(policy: Policy, rows: u8, fee: u64, values: &[u8]) -> Batch {
     assert_eq!(costs.len(), values.len());
     assert_eq!(
         w.state.organisms[&ORGANISM_ID].last_return,
-        Some(Value::Bytes(journal))
+        Some(Value::Bytes(if policy == Policy::Lean {
+            vec![]
+        } else {
+            journal
+        }))
     );
     assert_eq!(w.state.table_escrow.as_ref().unwrap().remaining_a, 0);
     assert_eq!(w.snapshot_json(), replay.snapshot_json());
@@ -420,5 +501,28 @@ fn ledger_prices() {
                 batch(policy, rows, fee, &[7; 6]);
             }
         }
+    }
+}
+
+#[test]
+fn ledger_batch() {
+    let mut reset = 0;
+    for n in 1..=20 {
+        reset += batch(Policy::Ledger, 64, 8, &[7]).total();
+        if ![1, 2, 4, 8, 12, 20].contains(&n) {
+            continue;
+        }
+        let orders = vec![7; n];
+        let ledger = batch(Policy::Ledger, 64, 8, &orders).total();
+        let lean = batch(Policy::Lean, 64, 8, &orders).total();
+        if n == 1 {
+            assert_eq!(ledger, reset);
+        } else {
+            assert!(ledger < reset);
+        }
+        println!(
+            "AMORT n={n} reset={reset} ledger={ledger} lean={lean} credits={}",
+            300 * n
+        );
     }
 }
