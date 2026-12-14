@@ -1,0 +1,89 @@
+use super::*;
+
+const RATES: [f64; 2] = [0.1, 0.5];
+
+fn market(pairs: usize) -> Law {
+    let (q, d) = best_counter(&receipt_channels(0, Some(pair_error(pairs))));
+    let [lo, hi, iid] = [q - d, q + d, q].map(|p| count_law(16384, p));
+    (0..iid.len())
+        .map(|k| [(lo[k] + hi[k]) / 2., iid[k]])
+        .collect()
+}
+
+fn classifier(law: &Law) -> [f64; 2] {
+    [0, 1].map(|i| law.iter().filter(|x| x[0] >= x[1]).map(|x| x[i]).sum())
+}
+
+fn differences([u, v]: [f64; 2], r: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
+    let p = (u + v) / 2.;
+    let rate = (1. - r) * (u * (1. - u) + v * (1. - v)) + 2. * r * p * (1. - p);
+    let independent = count_law(n, rate);
+    let emit = [[1. - u, u], [1. - v, v]];
+    let mut dist = vec![emit.map(|row| row.map(|x| 0.5 * x))];
+    for _ in 0..n {
+        let mut next = vec![[[0.; 2]; 2]; dist.len() + 1];
+        for (k, state) in dist.iter().enumerate() {
+            for h in 0..2 {
+                for prev in 0..2 {
+                    let w = (1. - r / 2.) * state[h][prev] + r / 2. * state[1 - h][prev];
+                    for bit in 0..2 {
+                        next[k + (bit ^ prev)][h][bit] += w * emit[h][bit];
+                    }
+                }
+            }
+        }
+        dist = next;
+    }
+    let exact: Vec<f64> = dist.iter().map(|x| x.iter().flatten().sum()).collect();
+    assert!((exact.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    let mean: f64 = exact.iter().enumerate().map(|(i, x)| i as f64 * x).sum();
+    assert!((mean - n as f64 * rate).abs() < 1e-9);
+    if n == 1 || (u == 1. && v == 0.) {
+        assert!(exact
+            .iter()
+            .zip(&independent)
+            .all(|(x, y)| (x - y).abs() < 1e-10));
+    }
+    (exact, independent)
+}
+
+fn training(emission: [f64; 2], n: usize) -> [Law; 2] {
+    let [(a, b), (c, d)] = RATES.map(|r| differences(emission, r, n));
+    [(a, c), (b, d)].map(|(x, y)| x.into_iter().zip(y).map(|(s, f)| [s, f]).collect())
+}
+
+fn calibration(actual: &Law, model: &Law) -> (f64, f64, f64) {
+    let (mut brier, mut confident, mut wrong) = (0., 0., 0.);
+    for (&[s, f], &[x, y]) in actual.iter().zip(model) {
+        let p = x / (x + y);
+        brier += 0.5 * (s * (1. - p).powi(2) + f * p * p);
+        if p.max(1. - p) >= 0.9 {
+            confident += 0.5 * (s + f);
+            wrong += 0.5 * if p > 0.5 { f } else { s };
+        }
+    }
+    (
+        brier,
+        confident,
+        if confident > 0. {
+            wrong / confident
+        } else {
+            0.
+        },
+    )
+}
+
+#[test]
+fn sequence_confidence() {
+    training([1., 0.], 64);
+    for pairs in [128, 256] {
+        let emission = classifier(&market(pairs));
+        for n in [1, 4, 16, 64] {
+            let [exact, ind] = training(emission, n);
+            let a = calibration(&exact, &exact);
+            let b = calibration(&exact, &ind);
+            assert!(a.0 <= b.0 + 1e-10 && a.2 <= 0.1 + 1e-10);
+            println!("CONF pairs={pairs} n={n} correct={a:.6?} naive={b:.6?}");
+        }
+    }
+}

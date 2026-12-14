@@ -1400,3 +1400,6 @@ fn duration_values(lo: &[f64], hi: &[f64], iid: &[f64], a: f64, b: f64) -> f64 {
     }
     base
 }
+
+#[path = "b39_sequence.rs"]
+mod sequence;
