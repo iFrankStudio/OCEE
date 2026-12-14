@@ -400,7 +400,7 @@ fn timing_space() {
 
 // Memory = four observed balance bins (late M/R, early M/R), age, next mode.
 // Only the deployed arm gets a new observation. Zero denotes an untried arm.
-fn learner(policy: Policy) -> Program {
+fn learner(policy: Policy, pooled: bool) -> Program {
     let mut root = timed(policy, false);
     let blocks = &mut root.functions[0].blocks;
     blocks.retain(|q| q.id != "plan");
@@ -421,7 +421,7 @@ fn learner(policy: Policy) -> Program {
             i(13, Op::Div(88, 11)),
             i(14, Op::ConstU32(0)),
             i(15, Op::EqU32(13, 14)),
-            i(16, Op::ConstU32(2)),
+            i(16, Op::ConstU32(if pooled { 0 } else { 2 })),
             i(17, Op::PackByte(88)),
         ],
         terminator: Terminator::Branch {
@@ -497,7 +497,8 @@ fn learner(policy: Policy) -> Program {
     root
 }
 
-fn learn_chain(positions: &[u8]) -> String {
+fn learn_chain(positions: &[u8], pooled: bool) -> (String, i64, Vec<i64>) {
+    let mut profits = Vec::new();
     let mut memory = vec![0u8; 6];
     let mut path = String::new();
     let mut net = 0;
@@ -508,11 +509,23 @@ fn learn_chain(positions: &[u8]) -> String {
         } else {
             Policy::Recheck
         };
-        let (r, out) = execute_batch(p, 64, 8, &orders(pos), 120, learner(p), Some(&memory));
+        let (r, out) = execute_batch(
+            p,
+            64,
+            8,
+            &orders(pos),
+            120,
+            learner(p, pooled),
+            Some(&memory),
+        );
         let balance = r.measured.unwrap();
         let bin = u8::try_from(balance / 16).unwrap();
         assert!(bin > 0);
-        let slot = if (2..=21).contains(&pos) { 2 } else { 0 };
+        let slot = if !pooled && (2..=21).contains(&pos) {
+            2
+        } else {
+            0
+        };
         let other = memory[slot + usize::from(1 - current)];
         memory[slot + usize::from(current)] = bin;
         memory[4] = if pos == 0 { 0 } else { 25 - pos };
@@ -526,15 +539,30 @@ fn learn_chain(positions: &[u8]) -> String {
         path.push(if current == 0 { 'M' } else { 'R' });
         let profit = 2880 - r.total() as i64;
         net += profit;
-        println!("BALANCE pos={pos} mode={p:?} measured={balance} net={profit} memory={memory:?}");
+        profits.push(profit);
+        println!("BALANCE pooled={pooled} pos={pos} mode={p:?} measured={balance} net={profit} memory={memory:?}");
     }
-    println!("LEARN path={path} net={net}");
-    path
+    println!("LEARN pooled={pooled} path={path} net={net}");
+    (path, net, profits)
 }
 
 #[test]
 fn timing_balance() {
     for (a, b) in [(4, 23), (23, 4)] {
-        learn_chain(&[a, a, a, a, b, b, b, b, a, a]);
+        let tape = [a, a, a, a, b, b, b, b, a, a];
+        for p in [Policy::Marginal, Policy::Recheck] {
+            assert_eq!(
+                learner(p, false).canonical_bytes().len(),
+                learner(p, true).canonical_bytes().len()
+            );
+        }
+        let (path, net, profits) = learn_chain(&tape, false);
+        let (mixed, baseline, control) = learn_chain(&tape, true);
+        assert_eq!(profits[..4], control[..4]);
+        assert_eq!(path, if a == 4 { "MRRRRMMMMR" } else { "MRMMMRRRRM" });
+        println!(
+            "POOLED first={a} path={path} mixed={mixed} gain={}",
+            net - baseline
+        );
     }
 }
