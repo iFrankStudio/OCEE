@@ -553,3 +553,46 @@ fn sampling_export() {
         );
     }
 }
+fn select_next(ids: [u8; 2]) -> Program {
+    let mut root = export_price();
+    let b = root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "done")
+        .unwrap();
+    let i = |id, op| Instruction { id, op };
+    b.instructions.retain(|i| i.id != 11 && i.id != 12);
+    b.instructions.extend([
+        i(11, Op::ConstU32(120)),
+        i(12, Op::Div(81, 11)),
+        i(13, literal(&ids)),
+        i(14, Op::ByteAt(13, 12)),
+        i(15, Op::PackByte(14)),
+        i(16, Op::Concat(10, 15)),
+    ]);
+    b.terminator = Terminator::Return { value: 16 };
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn sampling_select() {
+    for ids in [[1, 2], [2, 1]] {
+        for x in 0..2 {
+            let (r, out) = execute_batch(
+                Policy::Calibrate,
+                64,
+                [8, 120][x],
+                &orders(4),
+                120,
+                select_next(ids),
+                Some(&[]),
+            );
+            assert_eq!(out, [ids[x]]);
+            println!(
+                "SELECT_NEXT ids={ids:?} x={x} cost={}",
+                r.total() as i64 - [2431, 4080][x]
+            );
+        }
+    }
+}
