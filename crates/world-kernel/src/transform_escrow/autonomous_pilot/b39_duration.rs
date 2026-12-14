@@ -411,3 +411,37 @@ fn duration_space() {
         println!("WEIGHT q={q} gain={gain:.3}");
     }
 }
+
+// An optimistic bound: one reading, then free perfect action selection.
+// Use native charges, including the final return, rather than a fee label.
+#[test]
+fn duration_bound() {
+    let mut best = 0i64;
+    let mut cheapest = i64::MAX;
+    for pos in [4, 23] {
+        let values = orders(pos);
+        let [m, r, bare] = [Policy::Marginal, Policy::Recheck, Policy::BareVerify]
+            .map(|p| 2880 - paid_batch(p, 64, 8, &values, 120).total() as i64);
+        let [cm, cr] = [Policy::Marginal, Policy::Recheck].map(|p| {
+            let (run, _) = execute_batch(
+                p,
+                64,
+                8,
+                &values,
+                120,
+                monitor(p, Rule::Priced),
+                Some(&COLD),
+            );
+            run.total() as i64 - 2880 + if p == Policy::Marginal { m } else { r }
+        });
+        assert_eq!(
+            (m, r, cm, cr),
+            (if pos == 4 { -1347 } else { 116 }, 23, 306, 310)
+        );
+        best = best.max(m - r);
+        cheapest = cheapest.min(cm.min(cr));
+        println!("BOUND position={pos} m={m} r={r} bare={bare} cm={cm} cr={cr}");
+    }
+    let break_even = (cheapest + best - 1) / best;
+    println!("LIMIT best={best} cost={cheapest} batches={break_even}");
+}
