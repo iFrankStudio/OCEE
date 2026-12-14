@@ -509,8 +509,7 @@ fn tagged_paths(
     leaves
 }
 
-#[test]
-fn allocation_tags() {
+fn terminal_table() -> (Schedule, u8, Vec<u8>, Vec<u8>) {
     let (initial, nodes) = allocate(235.);
     let mut schedule = Schedule {
         table: vec![0, 1],
@@ -532,6 +531,13 @@ fn allocation_tags() {
             }
         }
     }
+    (schedule, start, tagged, terminals)
+}
+
+#[test]
+fn allocation_tags() {
+    let (schedule, start, tagged, terminals) = terminal_table();
+    let (initial, nodes) = allocate(235.);
     let old = compact_sampler(Some(&schedule.table));
     let new = compact_sampler(Some(&tagged));
     let ps = [8, 120].map(|fee| isolated(new.clone(), fee));
@@ -592,3 +598,6 @@ fn allocation_tags() {
         groups.len()
     );
 }
+
+#[path = "b39_retention.rs"]
+mod retention;

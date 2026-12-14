@@ -735,6 +735,7 @@ fn execute_batch(
         (format!("/self/versions/{hash}"), root.canonical_bytes()),
         ("/self/active".into(), hash.into_bytes()),
     ]) {
+        let input_bytes = (key == "/self/in").then_some(bytes.len());
         let a = Action::Write {
             actor: ORGANISM_ID,
             key,
@@ -744,6 +745,12 @@ fn execute_batch(
         let t = w.tick(Some(a.clone()));
         assert_eq!(t, replay.tick(Some(a)));
         assert_eq!(t.code, Code::Ok);
+        if let Some(len) = input_bytes {
+            println!(
+                "INPUT_WRITE len={len} cost={}",
+                t.gas_charged + t.vm_gas_charged
+            );
+        }
         setup += t.gas_charged + t.vm_gas_charged;
     }
     let mut costs = vec![];
