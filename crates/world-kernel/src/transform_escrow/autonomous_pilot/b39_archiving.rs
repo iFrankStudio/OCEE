@@ -435,6 +435,7 @@ fn archive_carry() {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Stage {
     expiry: f64,
     reset_error: Vec<f64>,
@@ -923,6 +924,48 @@ fn evaluate_expiry(stages: &[Stage], rows: &[PolicyPair]) {
             let (good, bad) = solve_pair(stages, rows[50][1], name, fees, false);
             let frozen = scale * ((1. - z) * good + z * bad);
             let net = scale * solve(&changed, rows[50][1], "updated", fees, true);
+            if z == 0.05 {
+                for (mode, revalue, regate) in [
+                    ("old", false, false),
+                    ("price", true, false),
+                    ("both", true, true),
+                    ("gate", false, true),
+                ] {
+                    let mut hybrid = if revalue {
+                        changed.clone()
+                    } else {
+                        stages.to_vec()
+                    };
+                    for (j, item) in hybrid.iter_mut().enumerate() {
+                        item.expiry = z;
+                        item.actions = if regate {
+                            changed[j].actions.clone()
+                        } else {
+                            stages[j].actions.clone()
+                        };
+                        for (k, policy) in item.rule.iter().enumerate() {
+                            item.reset_error[k] = (0..=100)
+                                .filter(|i| advantage(*policy, *i as f64 / 100.) < 0.)
+                                .count() as f64
+                                / 101.;
+                        }
+                    }
+                    let pay = scale * solve(&hybrid, rows[50][1], mode, fees, true);
+                    if mode == "old" {
+                        assert!(pay + 1e-8 >= frozen);
+                    }
+                    if mode == "both" {
+                        assert!((pay - net).abs() < 1e-8);
+                    }
+                    let allowed: Vec<_> = hybrid[0]
+                        .actions
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(k, &a)| (a == 1).then_some(k))
+                        .collect();
+                    println!("ABLATE name={name} mode={mode} pay={pay:.6} first={allowed:?}");
+                }
+            }
             if z == 0. {
                 assert!((net - frozen).abs() < 1e-7);
             }
