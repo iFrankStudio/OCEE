@@ -1459,3 +1459,83 @@ fn cohort_policy_horizon() {
         }
     }
 }
+
+// An unfinished group counter stores (sample count, exit count).
+// Terminal actions stop collecting. Only the skip action forgoes group pay.
+fn group_history(
+    n: usize,
+    cut: usize,
+    flip: f64,
+    step: f64,
+    last_fee: f64,
+    g: usize,
+) -> (f64, f64, f64) {
+    let (pay, sw, last) = cohort_inputs();
+    let idx = |d: usize, k: usize| d * (d + 1) / 2 + k;
+    let skip = idx(n, 0);
+    let mut mass = vec![[0.; 2]; skip + 2];
+    mass[0] = [0.5; 2];
+    let mut next = mass.clone();
+    let mut gross = 0.;
+    let mut cost = 0.;
+    for _ in 0..g {
+        next.fill([0.; 2]);
+        for j in 0..2 {
+            gross -= mass[skip][j] * pay[j];
+            for i in skip..=skip + 1 {
+                next[i][j] += mass[i][j];
+            }
+            for d in 0..n {
+                for k in 0..=d {
+                    let i = idx(d, k);
+                    let w = mass[i][j];
+                    next[i][j] += w * (1. - sw[j]);
+                    cost += w * sw[j] * if d + 1 == n { last_fee } else { step };
+                    for flag in 0..=1 {
+                        let dest = if d + 1 == n {
+                            skip + usize::from(k + flag >= cut)
+                        } else {
+                            idx(d + 1, k + flag)
+                        };
+                        next[dest][j] += w * sw[j] * if flag == 1 { last[j] } else { 1. - last[j] };
+                    }
+                }
+            }
+        }
+        for w in &mut next {
+            *w = change(*w, flip);
+        }
+        std::mem::swap(&mut mass, &mut next);
+    }
+    assert!((mass.iter().flatten().sum::<f64>() - 1.).abs() < 1e-8);
+    (gross - cost, cost, mass[skip].iter().sum())
+}
+
+#[test]
+fn cohort_policy_drift() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let mut saved = 0;
+    for i in 0..17 {
+        let x = if i < 2 { 1 } else { 10 };
+        let (out, price) = native(&raw, running(None), 120, &[x, saved]);
+        assert_eq!(price - base, 16);
+        assert_eq!(out, [u8::from(x == 10), saved + u8::from(x == 10)]);
+        saved = out[1];
+    }
+    for x in [1, 10] {
+        let (out, price) = native(&raw, running(Some(16)), 120, &[x, saved]);
+        assert_eq!(price - base, 22);
+        assert_eq!(out, [u8::from(x == 10); 2]);
+    }
+    for flip in [0., 0.0001, 0.00025, 0.0005, 0.001, 0.0025, 0.01, 0.5] {
+        let (net, cost, skip) = group_history(18, 16, flip, 16., 22., 512);
+        if flip == 0. {
+            assert!((net - 205.1857).abs() < 0.001);
+        }
+        if flip == 0.5 {
+            assert!(net < -cost);
+        }
+        println!("DRIFT22 flip={flip} net={net:.5} cost={cost:.5} skip={skip:.6}");
+    }
+}
