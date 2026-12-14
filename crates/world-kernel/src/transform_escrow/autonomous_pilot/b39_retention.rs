@@ -816,3 +816,65 @@ fn retention_observability() {
         }
     }
 }
+
+// Center the randomized binary readout under the reference mixture.
+fn binary_offset(channel: &[(usize, [f64; 2])]) -> f64 {
+    let mut rows = channel.to_vec();
+    rows.sort_by(|(_, a), (_, b)| (b[1] * a[0]).total_cmp(&(a[1] * b[0])));
+    let mut remaining = 0.5_f64;
+    let mut offset = 0.;
+    for (_, [lo, hi]) in rows {
+        let mass = (lo + hi) / 2.;
+        let take = remaining.min(mass);
+        offset += take * (hi - lo) / (hi + lo);
+        remaining -= take;
+    }
+    assert!(remaining.abs() < 1e-12 && offset >= 0.);
+    offset
+}
+
+fn count_law(n: usize, p: f64) -> Vec<f64> {
+    // Start at the mode to avoid underflow for long histories.
+    let mode = ((n + 1) as f64 * p).floor() as usize;
+    let mut law = vec![0.; n + 1];
+    law[mode] = 1.;
+    for i in mode..n {
+        law[i + 1] = law[i] * (n - i) as f64 * p / ((i + 1) as f64 * (1. - p));
+    }
+    for i in (1..=mode).rev() {
+        law[i - 1] = law[i] * i as f64 * (1. - p) / ((n + 1 - i) as f64 * p);
+    }
+    let norm = law.iter().sum::<f64>();
+    for x in &mut law {
+        *x /= norm;
+    }
+    law
+}
+
+fn count_accuracy(n: usize, delta: f64) -> f64 {
+    let tilted = count_law(n, 0.5 + delta);
+    count_law(n, 0.5)
+        .iter()
+        .enumerate()
+        .map(|(i, q)| 0.5 * q.max((tilted[i] + tilted[n - i]) / 2.))
+        .sum()
+}
+
+#[test]
+fn retention_horizon() {
+    let stable = Process::Rate(0.);
+    assert!((count_accuracy(64, 0.) - 0.5).abs() < 1e-12);
+    for d in 0..3 {
+        let obs = observation_channels(d);
+        let delta = binary_offset(&obs[0]).min(binary_offset(&obs[1]));
+        let mut last = (0.5, 0.5);
+        for n in [64, 1024, 4096, 16384, 65536, 262144] {
+            let lower = count_accuracy(n, delta);
+            let chi = inner(&obs, stable, stable, n) - 1.;
+            let upper = (0.5 + 0.25 * chi.sqrt()).min(1.);
+            assert!(lower <= upper + 1e-9 && lower >= last.0 && upper >= last.1);
+            println!("HORIZON d={d} n={n} delta={delta:.8} lower={lower:.6} upper={upper:.6}");
+            last = (lower, upper);
+        }
+    }
+}
