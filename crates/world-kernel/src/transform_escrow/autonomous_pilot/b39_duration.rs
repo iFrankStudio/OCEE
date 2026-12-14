@@ -4,7 +4,21 @@ use super::*;
 // observed state and number of unmonitored batches requested.
 const COLD: [u8; 9] = [0, 0, 0, 0, 2, 2, 2, 1, 0];
 
-fn monitor(policy: Policy) -> Program {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Rule {
+    Track,
+    Value,
+}
+
+// For each E duration, how long can L persist before a renewal costs
+// at least as much as the next decision it can change?
+fn limits() -> Vec<u8> {
+    (0..=25i32)
+        .map(|e| (1..=25).filter(|&l| 1370 * e > 1463 + 300 * l * e).count() as u8)
+        .collect()
+}
+
+fn monitor(policy: Policy, rule: Rule) -> Program {
     let mut root = timed(policy, false);
     let blocks = &mut root.functions[0].blocks;
     blocks.retain(|q| q.id != "plan" && q.id != "select");
@@ -70,20 +84,77 @@ fn monitor(policy: Policy) -> Program {
         i(55, Op::Concat4(3, 22, 51, 52)),
         i(56, Op::Concat4(55, 53, 51, 54)),
     ]);
+    let end = if rule == Rule::Track {
+        Terminator::Return { value: 56 }
+    } else {
+        // Add one to the continue score after a gap, to get a pair.
+        count.truncate(count.len() - 7);
+        count.extend([
+            i(60, literal(&limits())),
+            i(61, Op::ByteAt(60, 45)),
+            i(62, Op::Div(61, 35)),
+            i(63, Op::Sub(10, 4)),
+            i(64, Op::Div(15, 11)),
+            i(65, Op::ConstU32(0)),
+            i(66, Op::EqU32(63, 65)),
+        ]);
+        blocks.push(Block {
+            id: "value".into(),
+            params: vec![b(3), b(22), u(4), u(35), u(45), u(70), u(64)],
+            instructions: vec![
+                i(71, Op::Add(70, 64)),
+                i(72, Op::ConstU32(0)),
+                i(73, Op::EqU32(71, 72)),
+                i(74, Op::ConstU32(2)),
+                i(75, Op::ConstU32(1)),
+            ],
+            terminator: Terminator::Branch {
+                condition: 73,
+                if_true: "save".into(),
+                true_args: vec![3, 22, 4, 35, 45, 74, 75],
+                if_false: "save".into(),
+                false_args: vec![3, 22, 4, 35, 45, 4, 72],
+            },
+        });
+        blocks.push(Block {
+            id: "save".into(),
+            params: vec![b(3), b(22), u(4), u(35), u(45), u(76), u(77)],
+            instructions: vec![
+                i(50, Op::PackByte(76)),
+                i(51, Op::PackByte(4)),
+                i(52, Op::PackByte(35)),
+                i(53, Op::PackByte(45)),
+                i(54, Op::PackByte(77)),
+                i(55, Op::Concat4(3, 22, 50, 52)),
+                i(56, Op::Concat4(55, 53, 51, 54)),
+            ],
+            terminator: Terminator::Return { value: 56 },
+        });
+        Terminator::Branch {
+            condition: 66,
+            if_true: "value".into(),
+            true_args: vec![3, 22, 4, 35, 45, 65, 64],
+            if_false: "value".into(),
+            false_args: vec![3, 22, 4, 35, 45, 62, 64],
+        }
+    };
     blocks.push(Block {
         id: "count".into(),
         params: vec![b(3), b(2), u(4)],
         instructions: count,
-        terminator: Terminator::Return { value: 56 },
+        terminator: end,
     });
     root.validate().unwrap();
     root
 }
 
-fn duration(tape: &str) -> Vec<u8> {
+fn duration(tape: &str, rule: Rule) -> Vec<u8> {
     let mut memory = COLD.to_vec();
     let mut counts = [0u8; 4];
     let mut previous = None;
+    assert!(tape.len() <= 24);
+    let mut skip = false;
+    let mut path = String::new();
     let mut net = 0;
     for (index, state) in tape.bytes().enumerate() {
         let policy = if memory[7] == 1 {
@@ -97,8 +168,26 @@ fn duration(tape: &str) -> Vec<u8> {
             _ => panic!("invalid state"),
         };
         let values = orders(if early == 1 { 4 } else { 23 });
-        let (batch, out) =
-            execute_batch(policy, 64, 8, &values, 120, monitor(policy), Some(&memory));
+        if skip {
+            assert_eq!(memory[4], 2);
+            let r = paid_batch(policy, 64, 8, &values, 120);
+            net += 2880 - r.total() as i64;
+            path.push('-');
+            previous = None;
+            skip = false;
+            continue;
+        }
+        path.push(state as char);
+        let (batch, out) = execute_batch(
+            policy,
+            64,
+            8,
+            &values,
+            120,
+            monitor(policy, rule),
+            Some(&memory),
+        );
+        let forced = previous.is_none();
         if let Some(last) = previous {
             counts[(2 * last + early) as usize] += 1;
         }
@@ -106,7 +195,23 @@ fn duration(tape: &str) -> Vec<u8> {
         let [ll, le, el, ee] = counts;
         let dl = (ll + le + 2) / (le + 1);
         let de = (ee + el + 2) / (el + 1);
-        assert_eq!(out, [ll, le, el, ee, early, dl, de, early, 0]);
+        let worth = early == 0 && 1370.0 - 1463.0 / f64::from(de) > 300.0 * f64::from(dl);
+        let pause = rule == Rule::Value && !forced && !worth;
+        assert_eq!(
+            out,
+            [
+                ll,
+                le,
+                el,
+                ee,
+                if pause { 2 } else { early },
+                dl,
+                de,
+                early,
+                u8::from(pause)
+            ]
+        );
+        skip = out[8] == 1;
         let profit = 2880 - batch.total() as i64;
         let raw = match (policy, early) {
             (Policy::Recheck, _) => 23,
@@ -117,14 +222,21 @@ fn duration(tape: &str) -> Vec<u8> {
         println!("DURATION step={index} state={} policy={policy:?} dl={dl} de={de} net={profit} overhead={}",state as char,raw-profit);
         memory = out;
     }
-    println!("RUN tape={tape} net={net} memory={memory:?}");
+    println!("RUN rule={rule:?} path={path} tape={tape} net={net} memory={memory:?}");
     memory
 }
 
 #[test]
 fn duration_counts() {
-    let alternating = duration("LELELELE");
-    let sustained = duration("LLLLEEEE");
+    let alternating = duration("LELELELE", Rule::Track);
+    let sustained = duration("LLLLEEEE", Rule::Track);
     assert_eq!(&alternating[5..7], &[1, 1]);
     assert_eq!(&sustained[5..7], &[3, 5]);
+}
+
+#[test]
+fn duration_renewal() {
+    for tape in ["LELELELE", "LLLLEEEE", "LLLLLLLL", "EEELLLLE"] {
+        duration(tape, Rule::Value);
+    }
 }
