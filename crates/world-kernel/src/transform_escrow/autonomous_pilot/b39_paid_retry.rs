@@ -1,0 +1,394 @@
+use super::*;
+
+const STATUS: &str = "/sys/resource-status";
+const OFFER: &str = "/public/E001/transform";
+const SOURCE: &str = "/public/E001/compose";
+const PREFIX: &str = "/self/artifact-result/";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Policy {
+    Always,
+    Never,
+    Experience,
+}
+
+// Register 80 is the previous paid balance, 81 the learned retry bit.
+// Both survive yields. The VM receives no future prices or schedule labels.
+fn participant(policy: Policy) -> Program {
+    let i = |id, op| Instruction { id, op };
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let u = |id| Param { id, ty: Type::U32 };
+    let block = |id: &str, params, instructions, terminator| Block {
+        id: id.into(),
+        params,
+        instructions,
+        terminator,
+    };
+    let read = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![10],
+        next: next.into(),
+        next_args,
+    };
+    let write = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::Write,
+        args: vec![82, 83, 30],
+        next: next.into(),
+        next_args,
+    };
+    let guard = |condition, next: &str, true_args| Terminator::Branch {
+        condition,
+        if_true: next.into(),
+        true_args,
+        if_false: "exit".into(),
+        false_args: vec![],
+    };
+    let balance = || {
+        vec![
+            i(10, Op::ConstU32(1)),
+            i(11, Op::Len(2)),
+            i(12, Op::Sub(11, 10)),
+            i(13, Op::Slice(2, 10, 12)),
+            i(14, literal(b"a_available")),
+            i(15, Op::JsonFieldU32(13, 14)),
+        ]
+    };
+    let mut init = balance();
+    init.push(i(16, Op::ConstU32(u32::from(policy != Policy::Never))));
+    let mut decide = balance();
+    decide.extend([
+        i(16, Op::ConstU32(128)),
+        i(17, Op::Div(15, 16)),
+        i(18, Op::ConstU32(0)),
+        i(19, Op::EqU32(17, 18)),
+    ]);
+    let mut learn = balance();
+    // Floor(current / previous) is zero precisely when the round lost A.
+    learn.push(i(
+        16,
+        match policy {
+            Policy::Experience => Op::Div(15, 80),
+            Policy::Always => Op::ConstU32(1),
+            Policy::Never => Op::ConstU32(0),
+        },
+    ));
+    let p = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::U32,
+            blocks: vec![
+                block(
+                    "start",
+                    vec![b(0)],
+                    vec![i(10, literal(STATUS.as_bytes()))],
+                    read("initial", vec![]),
+                ),
+                block(
+                    "initial",
+                    vec![b(2)],
+                    init,
+                    Terminator::Jump {
+                        target: "round".into(),
+                        args: vec![15, 16],
+                    },
+                ),
+                block(
+                    "round",
+                    vec![u(80), u(81)],
+                    vec![],
+                    Terminator::RepeatBounded {
+                        limit: 6,
+                        body: "offer".into(),
+                        body_args: vec![80, 81],
+                        done: "done".into(),
+                        done_args: vec![],
+                    },
+                ),
+                block(
+                    "offer",
+                    vec![u(80), u(81)],
+                    vec![i(10, literal(OFFER.as_bytes()))],
+                    read("source", vec![80, 81]),
+                ),
+                block(
+                    "source",
+                    vec![u(80), u(81), b(2)],
+                    vec![
+                        i(10, literal(SOURCE.as_bytes())),
+                        i(11, Op::ConstU32(1)),
+                        i(12, Op::ConstU32(16)),
+                        i(13, Op::Slice(2, 11, 12)),
+                        i(14, Op::ConstU32(17)),
+                        i(15, Op::ByteAt(2, 14)),
+                    ],
+                    read("lookup", vec![80, 81, 13, 15]),
+                ),
+                block(
+                    "lookup",
+                    vec![u(80), u(81), b(3), u(4), b(2)],
+                    vec![
+                        i(10, Op::ConstU32(1)),
+                        i(11, Op::ConstU32(32)),
+                        i(12, Op::ConstU32(16)),
+                        i(13, Op::FindByteStrided(2, 10, 11, 12, 4)),
+                        i(14, Op::ConstU32(3)),
+                        i(15, Op::Add(13, 14)),
+                        i(16, Op::ConstU32(29)),
+                        i(17, Op::Slice(2, 15, 16)),
+                        i(18, literal(PREFIX.as_bytes())),
+                        i(19, Op::HexEncode(3)),
+                        i(82, Op::Concat(18, 19)),
+                        i(83, Op::Concat(3, 17)),
+                        i(30, Op::ConstU32(u32::MAX)),
+                    ],
+                    write("conflict", vec![80, 81, 82, 83]),
+                ),
+                block(
+                    "conflict",
+                    vec![u(80), u(81), b(82), b(83), b(2)],
+                    vec![
+                        i(10, literal(b"code")),
+                        i(11, Op::JsonFieldString(2, 10)),
+                        i(12, literal(b"Conflict")),
+                        i(13, Op::EqBytes(11, 12)),
+                    ],
+                    guard(13, "sense", vec![80, 81, 82, 83]),
+                ),
+                block(
+                    "sense",
+                    vec![u(80), u(81), b(82), b(83)],
+                    vec![i(10, literal(STATUS.as_bytes()))],
+                    read("funds", vec![80, 81, 82, 83]),
+                ),
+                block(
+                    "funds",
+                    vec![u(80), u(81), b(82), b(83), b(2)],
+                    decide,
+                    Terminator::Branch {
+                        condition: 19,
+                        if_true: "exit".into(),
+                        true_args: vec![],
+                        if_false: "choose".into(),
+                        false_args: vec![80, 81, 82, 83],
+                    },
+                ),
+                block(
+                    "choose",
+                    vec![u(80), u(81), b(82), b(83)],
+                    vec![i(10, Op::ConstU32(0)), i(11, Op::EqU32(81, 10))],
+                    Terminator::Branch {
+                        condition: 11,
+                        if_true: "exit".into(),
+                        true_args: vec![],
+                        if_false: "retry".into(),
+                        false_args: vec![80, 82, 83],
+                    },
+                ),
+                block(
+                    "retry",
+                    vec![u(80), b(82), b(83)],
+                    vec![i(30, Op::ConstU32(0))],
+                    write("receipt", vec![80]),
+                ),
+                block(
+                    "receipt",
+                    vec![u(80), b(2)],
+                    vec![
+                        i(10, literal(STATUS.as_bytes())),
+                        i(11, literal(b"a_credited")),
+                        i(12, Op::JsonFieldU32(2, 11)),
+                        i(13, Op::ConstU32(0)),
+                        i(14, Op::EqU32(12, 13)),
+                    ],
+                    Terminator::Branch {
+                        condition: 14,
+                        if_true: "exit".into(),
+                        true_args: vec![],
+                        if_false: "after".into(),
+                        false_args: vec![80],
+                    },
+                ),
+                block(
+                    "after",
+                    vec![u(80)],
+                    vec![i(10, literal(STATUS.as_bytes()))],
+                    read("learn", vec![80]),
+                ),
+                block(
+                    "learn",
+                    vec![u(80), b(2)],
+                    learn,
+                    Terminator::Jump {
+                        target: "round".into(),
+                        args: vec![15, 16],
+                    },
+                ),
+                block(
+                    "exit",
+                    vec![],
+                    vec![i(1, Op::ConstU32(0))],
+                    Terminator::Return { value: 1 },
+                ),
+                block(
+                    "done",
+                    vec![],
+                    vec![i(1, Op::ConstU32(1))],
+                    Terminator::Return { value: 1 },
+                ),
+            ],
+        }],
+    };
+    p.validate().unwrap();
+    p
+}
+
+fn market(policy: Policy, prices: [u64; 6]) -> (usize, u64) {
+    let p = participant(policy);
+    let hash = p.content_hash().unwrap();
+    let source = TableSource {
+        version: 7,
+        bytes: (0..16u8)
+            .flat_map(|k| {
+                let tag = k * 5 % 16;
+                let mut row = vec![tag, 0, 29];
+                row.extend([tag + 11; 29]);
+                row
+            })
+            .collect(),
+    };
+    let orders = prices
+        .iter()
+        .enumerate()
+        .map(|(k, &price)| TableDemand {
+            nonce: [k as u8 + 1; 16],
+            tag: (k * 7 % 16) as u8,
+            version: 7,
+            price,
+        })
+        .collect::<Vec<_>>();
+    let key = |k: usize| format!("{PREFIX}{}", format!("{:02x}", k + 1).repeat(16));
+    let cfg = Config {
+        seed: 129,
+        epoch_length: 128,
+        a_gas_per_epoch: 3000,
+        ..Config::default()
+    };
+    let mut w =
+        World::with_repairable_committed_table_escrow(cfg, vec![source], orders.clone(), 6000, 8)
+            .unwrap();
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut fees = 0;
+    let mut credits = 0;
+    let mut setup = (0..6).map(|k| (key(k), vec![0])).collect::<Vec<_>>();
+    setup.push((format!("/self/versions/{hash}"), p.canonical_bytes()));
+    setup.push(("/self/active".into(), hash.as_bytes().to_vec()));
+    for (key, bytes) in setup {
+        let a = Action::Write {
+            actor: ORGANISM_ID,
+            key,
+            bytes,
+            expected_version: None,
+        };
+        let t = w.tick(Some(a.clone()));
+        assert_eq!(t, replay.tick(Some(a)));
+        assert_eq!(t.code, Code::Ok);
+        assert_eq!(t.a_credited, 0);
+        fees += t.gas_charged + t.vm_gas_charged;
+    }
+    let install = fees;
+    let mut paid = 0;
+    let mut conflicts = 0;
+    let mut balances = vec![];
+    while w.state.step < 128 {
+        let t = w.tick_autonomous(ORGANISM_ID);
+        assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+        fees += t.gas_charged + t.vm_gas_charged;
+        credits += t.a_credited;
+        let left = w.state.nodes[&NodeId::A].gas_available;
+        assert_eq!(left + fees, 3000 + credits);
+        assert_eq!(
+            w.state.table_escrow.as_ref().unwrap().remaining_a + credits,
+            6000
+        );
+        match &w.audit.last().unwrap().action {
+            Some(Action::Write {
+                key: k,
+                bytes,
+                expected_version,
+                ..
+            }) => {
+                assert_eq!(k, &key(paid));
+                let mut correct = orders[paid].nonce.to_vec();
+                correct.extend([orders[paid].tag + 11; 29]);
+                assert_eq!(bytes, &correct);
+                if expected_version.is_none() {
+                    assert_eq!(t.code, Code::Conflict);
+                    assert_eq!(t.a_credited, 0);
+                    conflicts += 1;
+                } else {
+                    assert_eq!(*expected_version, Some(0));
+                    assert_eq!(t.code, Code::Ok);
+                    assert_eq!(conflicts, paid + 1);
+                    assert_eq!(t.a_credited, prices[paid]);
+                    assert_eq!(w.state.objects[k].version, 1);
+                    paid += 1;
+                }
+            }
+            Some(Action::Read { key: k, .. }) => {
+                assert_eq!(t.code, Code::Ok);
+                assert_eq!(t.a_credited, 0);
+                if k == STATUS {
+                    assert_eq!(
+                        serde_json::from_slice::<serde_json::Value>(&t.payload).unwrap()
+                            ["a_available"],
+                        left
+                    );
+                    balances.push(left);
+                } else {
+                    assert!(k == SOURCE || k == OFFER);
+                }
+            }
+            None => {
+                assert_eq!(t.code, Code::Ok);
+                assert_eq!(t.a_credited, 0);
+            }
+            _ => panic!("unexpected market action"),
+        }
+        if w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    assert_eq!(conflicts, (paid + 1).min(6));
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(u32::from(paid == 6)))
+    );
+    assert_eq!(w.snapshot_json(), replay.snapshot_json());
+    assert_eq!(w.audit, replay.audit);
+    let left = w.state.nodes[&NodeId::A].gas_available;
+    println!("PAID policy={policy:?} prices={prices:?} paid={paid} install={install} fees={fees} credits={credits} left={left} balances={balances:?}");
+    (paid, left)
+}
+
+#[test]
+fn paid_retry_learning() {
+    for (prices, n) in [([600; 6], 6), ([5; 6], 1), ([600, 600, 600, 5, 5, 5], 4)] {
+        let all = market(Policy::Always, prices);
+        let stop = market(Policy::Never, prices);
+        let learned = market(Policy::Experience, prices);
+        assert_eq!((all.0, stop.0, learned.0), (6, 0, n));
+        if n < 6 {
+            assert!(learned.1 > all.1);
+        }
+    }
+}
