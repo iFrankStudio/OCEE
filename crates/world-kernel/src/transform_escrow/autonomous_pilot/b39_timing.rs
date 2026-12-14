@@ -227,3 +227,79 @@ fn timing_bit() {
     assert_eq!(compact(&[4, 4], true).0, "RR");
     assert_eq!(compact(&[23, 23], true).0, "RM");
 }
+
+// IDs 0/1 install the original marginal/recheck program. 2/3 additionally
+// measure this batch and return a new itinerary. No host-supplied mode labels.
+fn planner(policy: Policy) -> Program {
+    let mut root = timed(policy, true);
+    let blocks = &mut root.functions[0].blocks;
+    let done = blocks.iter_mut().find(|q| q.id == "done").unwrap();
+    done.instructions.retain(|i| i.id != 17);
+    done.instructions.extend([
+        Instruction {
+            id: 20,
+            op: literal(&[0, 0, 0, 2]),
+        },
+        Instruction {
+            id: 21,
+            op: literal(&[1, 1, 1, 3]),
+        },
+    ]);
+    if let Terminator::Branch {
+        true_args,
+        false_args,
+        ..
+    } = &mut done.terminator
+    {
+        true_args[1] = 20;
+        false_args[1] = 21;
+    }
+    let select = blocks.iter_mut().find(|q| q.id == "select").unwrap();
+    select.params[1].ty = Type::Bytes;
+    select.instructions = vec![Instruction {
+        id: 11,
+        op: Op::Concat(3, 4),
+    }];
+    root.validate().unwrap();
+    root
+}
+
+fn itinerary(positions: &[u8]) -> (String, i64) {
+    let mut queue = std::collections::VecDeque::from([3u8]);
+    let mut net = 0;
+    let mut path = String::new();
+    for &pos in positions {
+        let id = queue.pop_front().unwrap();
+        let policy = match id {
+            0 | 2 => Policy::Marginal,
+            1 | 3 => Policy::Recheck,
+            _ => panic!("unknown program"),
+        };
+        let batch = if id >= 2 {
+            let (batch, out) =
+                execute_batch(policy, 64, 8, &orders(pos), 120, planner(policy), Some(&[]));
+            assert!(queue.is_empty());
+            let k = if pos == 0 { 0 } else { 25 - pos };
+            let choice = u8::from(k >= 4);
+            assert_eq!(out, [k, choice, choice, choice, choice + 2]);
+            queue.extend(&out[1..]);
+            batch
+        } else {
+            paid_batch(policy, 64, 8, &orders(pos), 120)
+        };
+        net += 2880 - batch.total() as i64;
+        path.push(char::from(b'0' + id));
+    }
+    (path, net)
+}
+
+#[test]
+fn timing_itinerary() {
+    for first_early in [10, 1, 5, 6] {
+        let positions: Vec<_> = (1..=9)
+            .map(|n| if n >= first_early { 4 } else { 23 })
+            .collect();
+        let (path, net) = itinerary(&positions);
+        println!("PLAN early={first_early} path={path} net={net} fixed=207");
+    }
+}
