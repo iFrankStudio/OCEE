@@ -4039,6 +4039,14 @@ fn delayed_stream(checked: bool, trace: &[(u8, u8, Option<u8>)], expected: u8) -
     } else {
         stream_program(60, StreamMode::Standalone)
     };
+    run_delayed(root, checked, trace, expected)
+}
+fn run_delayed(
+    root: Program,
+    checked: bool,
+    trace: &[(u8, u8, Option<u8>)],
+    expected: u8,
+) -> (u64, u64) {
     let mut w = routing_world(false);
     let hash = root.content_hash().unwrap();
     let mut setup = 0;
@@ -4082,6 +4090,12 @@ fn delayed_stream(checked: bool, trace: &[(u8, u8, Option<u8>)], expected: u8) -
         assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
         assert_eq!(t.code, Code::Ok);
         assert_eq!(t.payload[..2], [first, last]);
+        if run == 0 {
+            println!(
+                "SIZE24 bytes={}",
+                crate::local_wait::logical_payload(&w.state.organisms[&ORGANISM_ID])
+            );
+        }
         run += t.gas_charged + t.vm_gas_charged;
     }
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -4152,6 +4166,9 @@ fn boundary_screen(hit: usize, miss: usize) -> Vec<u8> {
 // the last available group have no value. An unresolved run pays the
 // timeout charge even if the overall deployment ends first.
 fn guarded_net(env: &Pause, table: &[u8]) -> f64 {
+    priced_guard(env, table, [161., 20., 16., 2.])
+}
+fn priced_guard(env: &Pause, table: &[u8], [entry, step, valid, timeout]: [f64; 4]) -> f64 {
     let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
     let both = [0.0005, 0.0025].map(|h| bookends(h)[0]);
     let mut value = 0.;
@@ -4163,13 +4180,13 @@ fn guarded_net(env: &Pause, table: &[u8]) -> f64 {
         for age in (1..=60).rev() {
             if age == 60 {
                 stops = env.stop[age..].iter().map(|w| w[initial]).sum();
-                next = [[-2. * stops; 2]; 32];
+                next = [[-timeout * stops; 2]; 32];
             } else {
                 let end = env.stop[age][initial];
                 stops += end;
                 for row in &mut next {
                     for x in row {
-                        *x -= 2. * end;
+                        *x -= timeout * end;
                     }
                 }
             }
@@ -4190,12 +4207,12 @@ fn guarded_net(env: &Pause, table: &[u8]) -> f64 {
                 for j in 0..2 {
                     now[i][j] =
                         (1. - first) * wait[j] + both[j] * yes[j] + (first - both[j]) * no[j]
-                            - stops * (20. + 16. * first);
+                            - stops * (step + valid * first);
                 }
             }
             std::mem::swap(&mut now, &mut next);
         }
-        value += next[0][initial] - 161. * stops;
+        value += next[0][initial] - entry * stops;
     }
     value
 }
@@ -4237,4 +4254,196 @@ fn cohort_policy_threshold() {
             gain + (stable.net + env.net) / 2.
         );
     }
+}
+
+// Registers 1..8 hold immutable values. Registers 9 and 10 are the
+// recovery state and expected group number. No fixture-provided progress.
+fn resident_screen(table: &[u8]) -> Program {
+    let b = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let u = |id| Param { id, ty: Type::U32 };
+    let ins = |id, op| Instruction { id, op };
+    let ctx = || vec![u(1), u(2), u(3), u(4), u(5), u(6), b(7), b(8), u(9), u(10)];
+    let args = |state, index| vec![1, 2, 3, 4, 5, 6, 7, 8, state, index];
+    let fb = || {
+        let mut p = ctx();
+        p.push(b(11));
+        p
+    };
+    let data = || {
+        let mut a = args(9, 10);
+        a.push(11);
+        a
+    };
+    let blocks = vec![
+        Block {
+            id: "entry".into(),
+            params: vec![b(0)],
+            instructions: vec![
+                ins(1, Op::ConstU32(0)),
+                ins(2, Op::ConstU32(1)),
+                ins(3, Op::ConstU32(2)),
+                ins(4, Op::ConstU32(3)),
+                ins(5, Op::ConstU32(10)),
+                ins(6, Op::ConstU32(254)),
+                ins(7, literal(b"/self/in")),
+                ins(8, literal(table)),
+            ],
+            terminator: Terminator::Jump {
+                target: "head".into(),
+                args: args(1, 1),
+            },
+        },
+        Block {
+            id: "head".into(),
+            params: ctx(),
+            instructions: vec![],
+            terminator: Terminator::RepeatBounded {
+                limit: 60,
+                body: "read".into(),
+                body_args: args(9, 10),
+                done: "off".into(),
+                done_args: vec![],
+            },
+        },
+        Block {
+            id: "read".into(),
+            params: ctx(),
+            instructions: vec![],
+            terminator: Terminator::Yield {
+                call: WorldCall::ReadBinary,
+                args: vec![7],
+                next: "check".into(),
+                next_args: args(9, 10),
+            },
+        },
+        Block {
+            id: "check".into(),
+            params: fb(),
+            instructions: vec![ins(12, Op::ByteAt(11, 4)), ins(13, Op::EqU32(12, 10))],
+            terminator: Terminator::Branch {
+                condition: 13,
+                if_true: "first".into(),
+                true_args: data(),
+                if_false: "off".into(),
+                false_args: vec![],
+            },
+        },
+        Block {
+            id: "first".into(),
+            params: fb(),
+            instructions: vec![
+                ins(12, Op::ByteAt(11, 2)),
+                ins(13, Op::EqU32(12, 5)),
+                ins(14, Op::Add(10, 2)),
+            ],
+            terminator: Terminator::Branch {
+                condition: 13,
+                if_true: "head".into(),
+                true_args: args(9, 14),
+                if_false: "last".into(),
+                false_args: {
+                    let mut a = args(9, 14);
+                    a.push(11);
+                    a
+                },
+            },
+        },
+        Block {
+            id: "last".into(),
+            params: fb(),
+            instructions: vec![
+                ins(12, Op::ByteAt(11, 3)),
+                ins(13, Op::Div(12, 5)),
+                ins(14, Op::Add(9, 13)),
+                ins(15, Op::ByteAt(8, 14)),
+                ins(16, Op::Div(15, 6)),
+                ins(17, Op::EqU32(16, 1)),
+            ],
+            terminator: Terminator::Branch {
+                condition: 17,
+                if_true: "head".into(),
+                true_args: args(15, 10),
+                if_false: "end".into(),
+                false_args: vec![15],
+            },
+        },
+        Block {
+            id: "off".into(),
+            params: vec![],
+            instructions: vec![ins(1, literal(&[KEEP]))],
+            terminator: Terminator::Return { value: 1 },
+        },
+        Block {
+            id: "end".into(),
+            params: vec![u(1)],
+            instructions: vec![ins(2, Op::PackByte(1))],
+            terminator: Terminator::Return { value: 2 },
+        },
+    ];
+    let root = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::Bytes,
+            blocks,
+        }],
+    };
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_fresh_resident() {
+    let root = resident_screen(&recovery_table());
+    let first = (1, 1, Some(0));
+    for index in [None, Some(0), Some(2)] {
+        run_delayed(root.clone(), true, &[first, (1, 1, index)], KEEP);
+    }
+    let price = |skip: u8, hit: u8, miss: u8| {
+        let trace = (0..skip + hit + miss)
+            .map(|i| {
+                (
+                    if i < skip { 10 } else { 1 },
+                    if i < skip + hit { 1 } else { 10 },
+                    Some(i),
+                )
+            })
+            .collect::<Vec<_>>();
+        let (setup, run) = run_delayed(
+            root.clone(),
+            true,
+            &trace,
+            if hit == 4 { SWITCH_RULE } else { KEEP },
+        );
+        (setup as f64, run as f64)
+    };
+    let (setup, four) = price(0, 4, 0);
+    let step = price(1, 4, 0).1 - four;
+    let valid = (price(0, 0, 8).1 - four) / 4. - step;
+    let startup = four - 4. * (step + valid);
+    let timeout = price(60, 0, 0).1 - startup - 60. * step;
+    assert_eq!(price(49, 3, 8), (setup, startup + 60. * step + 11. * valid));
+    assert_eq!(
+        price(50, 3, 7),
+        (setup, startup + 60. * step + 10. * valid + timeout)
+    );
+    let fees = [setup + startup, step + 3., valid, timeout];
+    let stable = Pause::new(0.);
+    let moving = Pause::new(0.0005);
+    let net = |t: &[u8]| (priced_guard(&stable, t, fees) + priced_guard(&moving, t, fees)) / 2.;
+    let mut best = (f64::NEG_INFINITY, 0, 0);
+    for h in 1..=32 {
+        for m in 1..=32 / h {
+            let v = net(&boundary_screen(h, m));
+            if v > best.0 {
+                best = (v, h, m);
+            }
+        }
+    }
+    println!("RESIDENT24 setup={setup} startup={startup} step={step} valid={valid} timeout={timeout} old={:.6} best={best:.6?}",net(&recovery_table()));
 }
