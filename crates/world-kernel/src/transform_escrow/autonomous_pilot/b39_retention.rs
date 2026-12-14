@@ -998,3 +998,69 @@ fn retention_transfer_value() {
         last = gain;
     }
 }
+
+// forward visits different then same. Replay that order on the tagged table
+// to recover the program selected by each individual purchase history.
+fn receipt_channels(detail: usize) -> Channels {
+    fn visit(tags: &[u8], state: u8, leaves: &mut Vec<usize>) {
+        let index = usize::from(state);
+        if index >= tags.len() {
+            leaves.push(index - tags.len());
+        } else {
+            visit(tags, tags[index + 1], leaves);
+            visit(tags, tags[index], leaves);
+        }
+    }
+    [0.5, alternative_belief()].map(|p| {
+        let (_, start, tags, actions) = terminal_table_for(p * 0.1);
+        let mut leaves = vec![];
+        visit(&tags, start, &mut leaves);
+        let (_, report) = forecast(p);
+        assert_eq!(leaves.len(), report.records.len());
+        let mut check = vec![[0.; 2]; actions.len()];
+        let ids = retained_ids(p);
+        let mut groups = std::collections::BTreeMap::new();
+        for (i, (id, (path, on))) in leaves.into_iter().zip(report.records).enumerate() {
+            assert_eq!(actions[id], u8::from(on));
+            let dest = usize::from(ids.contains(&id));
+            let key = match detail {
+                0 => 0,
+                1 => (path.before + path.after) as usize,
+                _ => i,
+            };
+            let row = groups.entry((dest, on, key)).or_insert([0.; 2]);
+            for k in 0..2 {
+                let w = mixture(path.prob, k as f64 * 0.1);
+                row[k] += w;
+                check[id][k] += w;
+            }
+        }
+        for (a, b) in check.iter().zip(law_for(p)) {
+            for k in 0..2 {
+                assert!((a[k] - b[k]).abs() < 1e-10);
+            }
+        }
+        groups
+            .into_iter()
+            .map(|((dest, _, _), law)| (dest, law))
+            .collect()
+    })
+}
+
+#[test]
+fn retention_receipts() {
+    let stable = Process::Rate(0.);
+    let mut previous = [0.5; 2];
+    for d in 0..3 {
+        let obs = receipt_channels(d);
+        for (j, n) in [64, 4096].into_iter().enumerate() {
+            let upper = 0.5 + 0.25 * (inner(&obs, stable, stable, n) - 1.).sqrt();
+            assert!(upper + 1e-9 >= previous[j]);
+            previous[j] = upper;
+            println!(
+                "RECEIPTS d={d} groups={:?} n={n} upper={upper:.8}",
+                obs.each_ref().map(Vec::len)
+            );
+        }
+    }
+}
