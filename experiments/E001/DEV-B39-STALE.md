@@ -198,3 +198,49 @@ $summary=foreach($line in Get-Content $log){
 if($summary.Count -ne 78 -or ($summary | Measure-Object n -Sum).Sum -ne 1872){throw 'Missing batches'}
 $summary | Sort-Object price,policy,rows,fee,n,path | Export-Csv experiments/E001/local/B39-14j.csv -NoTypeInformation -Encoding utf8
 ```
+
+## 14k 把少见条件还原到总体
+
+n=6、15，枚举近期所有一致计数与旧历史全部 17 种差异计数。以每对 204 A 统一参考价评估未来最多四对的选择价值。基线分别为不再购买、只参考近期记录购买、加入旧记录后购买、知道真实 ε 后购买。只给出离线决策上界，假定旧记录已经存在，不把 14j 条件执行程序当作完整覆盖所有 n 的程序。
+
+用 14g 的 Get-Renewal 加下列代码。每组第一行给出全一致概率及该条件下旧记录的额外价值。第二行是 n、参考价、停止新增样本、按市场近期证据复查、旧记录额外价值、完美 ε 额外价值、全一致且 j≤1 的联合概率。
+
+```powershell
+$fee=204
+function Get-BinomialMass([int]$n,[int]$j,[double]$p){
+    $v=[math]::Pow($p,$j)*[math]::Pow(1-$p,$n-$j)
+    for($i=1;$i -le $j;$i++){$v*=($n+1-$i)/$i}
+    return $v
+}
+foreach($n in 6,15){
+    $mass=$full=$fresh=$none=$perfect=$rare=0.0
+    foreach($k in 0..$n){
+        $a=Get-BinomialMass $n $k (2/3)
+        $b=Get-BinomialMass $n $k 0.5
+        $w=($a+$b)/2
+        $old=$b/($a+$b)
+        $r=$old+(1-2*$old)*0.05
+        $flat=Get-Renewal $r 4 $fee
+        $fresh+=$w*$flat.value
+        $none+=$w*[math]::Max(0.0,$flat.immediate)
+        foreach($e in 0,0.1){
+            $perfect+=$w/2*(Get-Renewal ($old+(1-2*$old)*$e) 4 $fee).value
+        }
+        $conditional=0.0
+        foreach($j in 0..16){
+            $x=Get-BinomialMass 16 $j 0.42305796593485423
+            $y=Get-BinomialMass 16 $j 0.4373515944480599
+            $prob=($x+$y)/2
+            $post=0.1*$y/($x+$y)
+            $v=Get-Renewal ($old+(1-2*$old)*$post) 4 $fee
+            $mass+=$w*$prob
+            $conditional+=$prob*$v.value
+            if($k -eq $n -and $j -le 1){$rare+=$w*$prob}
+        }
+        $full+=$w*$conditional
+        if($k -eq $n){Write-Host $n $w ($conditional-$flat.value)}
+    }
+    if([math]::Abs($mass-1) -gt 1e-9 -or $full+1e-7 -lt $fresh -or $perfect+1e-7 -lt $full){throw 'Value bound'}
+    Write-Host $n $fee $none $fresh ($full-$fresh) ($perfect-$fresh) $rare
+}
+```
