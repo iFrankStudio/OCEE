@@ -1012,7 +1012,7 @@ fn retention_transfer_value() {
 
 // forward visits different then same. Replay that order on the tagged table
 // to recover the program selected by each individual purchase history.
-fn receipt_channels(detail: usize, noise: Option<f64>) -> Channels {
+fn receipt_channels(detail: usize, noise: Option<[f64; 2]>) -> Channels {
     fn visit(tags: &[u8], state: u8, leaves: &mut Vec<usize>) {
         let index = usize::from(state);
         if index >= tags.len() {
@@ -1045,7 +1045,11 @@ fn receipt_channels(detail: usize, noise: Option<f64>) -> Channels {
                 let mut prob = path.prob;
                 if let Some(e) = noise.filter(|_| on) {
                     for (h, w) in prob.iter_mut().enumerate() {
-                        *w *= if h % 2 == bit { 1. - e } else { e };
+                        *w *= if h % 2 == bit {
+                            1. - e[h % 2]
+                        } else {
+                            e[h % 2]
+                        };
                     }
                 }
                 let row = groups.entry((dest, on, (key, bit))).or_insert([0.; 2]);
@@ -1148,7 +1152,7 @@ fn retention_receipt_settlement() {
     let mean = a + b;
     let base = stable_variance(&observation_channels(1));
     for e in [0., 0.1, 0.25, 0.5] {
-        let obs = receipt_channels(0, Some(e));
+        let obs = receipt_channels(0, Some([e; 2]));
         let (q, delta) = best_counter(&obs);
         let var = stable_variance(&obs);
         for n in [64, 1024, 4096, 16384] {
@@ -1160,5 +1164,48 @@ fn retention_receipt_settlement() {
             assert!(lower >= -1e-9 && lower <= upper + 1e-9);
             println!("SETTLE e={e} n={n} q={q} lower={lower:.6} upper={upper:.6}");
         }
+    }
+}
+
+#[test]
+fn retention_receipt_pairs() {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    for high in 0..=1 {
+        let mut state = 0;
+        let mut cost = 0;
+        for i in 0..4 {
+            let table = [0, 1, 0, 1, 0];
+            let root = compact_sampler(if i == 3 { Some(&table) } else { None });
+            let (out, price) = charge(root, state, if i == 1 { high } else { 0 });
+            state = out;
+            cost += price;
+        }
+        assert_eq!(state as usize, high);
+        println!("PARITY high={high} cost={cost} ceiling={}", -b / 2.);
+    }
+    for pairs in [1, 16, 64, 128, 256] {
+        let shared = count_law(pairs, 2. / 3.);
+        let reset = count_law(pairs, 0.5);
+        let mut error = [0.; 2];
+        for (&s, &r) in shared.iter().zip(&reset) {
+            if s >= r {
+                error[1] += r;
+            } else {
+                error[0] += s;
+            }
+        }
+        if pairs == 1 {
+            assert!((error[0] - 1. / 3.).abs() < 1e-10 && (error[1] - 0.5).abs() < 1e-10);
+        }
+        let obs = receipt_channels(0, Some(error));
+        let (q, delta) = best_counter(&obs);
+        let gain = transfer_gain(16384, q, delta, a, b);
+        assert!(gain >= -1e-9 && gain <= -b / 2. + 1e-9);
+        println!(
+            "PAIR_VALUE pairs={pairs} error={error:?} q={q} gain={gain:.6} after={:.6}",
+            gain - 3.
+        );
     }
 }
