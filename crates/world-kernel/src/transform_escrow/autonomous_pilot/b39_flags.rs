@@ -1189,6 +1189,8 @@ struct Gate26 {
     actions: Vec<u8>,
     leaves: Vec<Leaf25>,
 }
+// Reserve 24 terminal codes and 29 eight-byte rows.
+const GATE_END: u8 = 232;
 impl Gate26 {
     fn encode(&mut self, node: &Flex26, rows: &[[f64; 4]], path: &mut Vec<u8>, w: [f64; 4]) -> u8 {
         if node.children.is_empty() {
@@ -1200,13 +1202,13 @@ impl Gate26 {
                     self.actions.push(node.action);
                     self.actions.len() - 1
                 });
-            assert!(id < 8);
+            assert!(id < 256 - GATE_END as usize);
             self.leaves.push(Leaf25 {
                 counts: path.clone(),
                 action: id as u8,
                 weights: w,
             });
-            return 248 + id as u8;
+            return GATE_END + id as u8;
         }
         let mut row = [0; 8];
         for (i, child) in node.children.iter().enumerate() {
@@ -1218,7 +1220,7 @@ impl Gate26 {
             return (8 * i) as u8;
         }
         let offset = self.table.len();
-        assert!(offset < 248);
+        assert!(offset < GATE_END as usize);
         self.table.extend(row);
         offset as u8
     }
@@ -1226,35 +1228,81 @@ impl Gate26 {
 
 #[test]
 fn cohort_policy_deploy26() {
+    screen26(
+        &[2, 3, 4, 6, 8, 12, 16, 24, 32, 48],
+        &[(16384, 1.), (65536, 1.)],
+    );
+}
+
+#[test]
+fn cohort_policy_extend26() {
+    let cases = [0., 0.5, 0.65, 0.75, 0.9, 1.].map(|q| (65536, q));
+    screen26(
+        &[
+            2, 3, 4, 6, 8, 12, 16, 24, 32, 40, 44, 48, 50, 52, 54, 56, 58, 60, 62,
+        ],
+        &cases,
+    );
+}
+
+fn screen26(lengths: &[usize], cases: &[(usize, f64)]) {
     let study = DelayStudy::new(0.05);
     let entry = entry25();
     let (a, b) = report_cost26(true);
     let fee = 119. + 8. * (a + b);
-    let arms = [2, 3, 4, 6, 8, 12, 16, 24, 32, 48].map(|k| Prefix26::measure(k, a + b));
+    let arms: Vec<_> = lengths
+        .iter()
+        .map(|&k| Prefix26::measure(k, a + b))
+        .collect();
     let mut rows = [[0.; 4]; 8];
     for (bits, w) in sequences26(&study, entry).iter().enumerate() {
         for j in 0..4 {
             rows[flips(bits as u8) as usize][j] += w[j];
         }
     }
-    for n in [16384, 65536] {
+    for &(n, retain) in cases {
         let mut values = vec![[0.; 4]];
         values.extend(
             arms.iter()
                 .map(|arm| [0., 0.001, 0.01, 0.05].map(|d| arm.value(&study, entry, d, n).0)),
         );
+        for v in &mut values {
+            let mean = v.iter().sum::<f64>() / 4.;
+            for item in v {
+                *item = retain * *item + (1. - retain) * mean;
+            }
+        }
+        let direct = values
+            .iter()
+            .map(|v| v.iter().sum::<f64>() / 4.)
+            .fold(0., f64::max);
+        let best_k = values
+            .iter()
+            .position(|v| v.iter().sum::<f64>() / 4. == direct)
+            .unwrap();
+        let cap = if best_k == 0 { 0 } else { lengths[best_k - 1] };
+        let frozen = retain * 419.669738 - (1. - retain) * 818.68982;
         let tree = gate_tree26(&rows, &values, [0.25; 4], 3, fee);
         let forced = optional26(&rows, &values, fee).0;
-        assert!((forced.max(0.) - tree.value).abs() < 1e-7);
+        assert!((forced.max(direct) - tree.value).abs() < 1e-7);
         if tree.children.is_empty() {
-            assert_eq!(tree.action, 0);
-            println!("DEPLOY26 n={n} skip");
+            assert!((tree.value - direct).abs() < 1e-7);
+            println!(
+                "DEPLOY26 n={n} retain={retain} cap={cap} old={frozen:.6} direct={direct:.6} skip"
+            );
             continue;
         }
         let mut gate = Gate26::default();
         let start = gate.encode(&tree, &rows, &mut vec![], [0.25; 4]);
-        let root = loop_flags(&gate.table, start);
-        let mut seen = [[false; 8]; 4];
+        let mut root = loop_flags(&gate.table, start);
+        let entry_block = root.functions[0]
+            .blocks
+            .iter_mut()
+            .find(|b| b.id == "entry")
+            .unwrap();
+        entry_block.instructions[5].op = Op::ConstU32(GATE_END as u32);
+        root.validate().unwrap();
+        let mut seen = vec![vec![false; gate.actions.len()]; 4];
         let mut fixed = None;
         let mut shared = [0.; 4];
         let (mut reset, mut mass) = (0., 0.);
@@ -1264,11 +1312,11 @@ fn cohort_policy_deploy26() {
             let mut offset = start;
             let mut raw = vec![];
             for &count in &leaf.counts {
-                assert!(offset < 248);
+                assert!(offset < GATE_END);
                 offset = gate.table[(offset + count) as usize];
                 raw.push(0x55u8 >> (7 - count));
             }
-            assert_eq!(offset, 248 + leaf.action);
+            assert_eq!(offset, GATE_END + leaf.action);
             if !seen[depth][id] {
                 seen[depth][id] = true;
                 let (install, run) = run_delayed(root.clone(), false, &flag_trace(&raw), offset);
@@ -1295,6 +1343,6 @@ fn cohort_policy_deploy26() {
             .map(|&x| if x == 0 { 0 } else { arms[x as usize - 1].k })
             .collect();
         let native = seen.iter().flatten().filter(|&&v| v).count();
-        println!("DEPLOY26 n={n} paths={} native={native} lengths={lengths:?} fixed={fixed} net={net:.6} by_train={:.5?} reset={reset:.5} break_even={:.8}",gate.leaves.len(),shared.map(|v|v-fixed),-reset/(net-reset));
+        println!("DEPLOY26 n={n} retain={retain} cap={cap} old={frozen:.6} direct={direct:.6} paths={} native={native} lengths={lengths:?} fixed={fixed} net={net:.6} by_train={:.5?} reset={reset:.5}",gate.leaves.len(),shared.map(|v|v-fixed));
     }
 }
