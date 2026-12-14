@@ -45,16 +45,20 @@ fn symbol_law() -> Law {
     law_for(0.5)
 }
 fn law_for(p: f64) -> Law {
-    let (schedule, start, tagged, actions) = terminal_table_for(0.1 * p);
+    distribution(terminal_table_for(0.1 * p), &forecast(p).1, p == 0.5)
+}
+
+fn distribution(parts: (Schedule, u8, Vec<u8>, Vec<u8>), report: &Report, baseline: bool) -> Law {
+    let (schedule, start, tagged, actions) = parts;
     let mut groups = vec![[0.; 4]; actions.len()];
     let edges: Vec<_> = (2..tagged.len())
         .step_by(5)
         .map(|i| [tagged[i + 1], tagged[i]])
         .collect();
-    let (_, report) = forecast(p);
+
     let paths = tagged_paths(&edges, start, [1.; 4], &schedule, &mut groups);
     assert_eq!(paths, report.paths);
-    if p == 0.5 {
+    if baseline {
         assert_eq!(paths, 1639);
     }
     for i in 0..4 {
@@ -407,7 +411,18 @@ fn retention_window() {
 // Joint law of risk state and installed sampler. An edge selects the
 // next sampler before the environment transitions to its next state.
 fn feedback(h: f64, v: [[f64; 2]; 2], switch: [[f64; 2]; 2], n: usize) -> (f64, f64, f64) {
-    let mut mass = [[0.5; 2], [0.; 2]];
+    feedback_start(h, v, switch, n, 0)
+}
+
+fn feedback_start(
+    h: f64,
+    v: [[f64; 2]; 2],
+    switch: [[f64; 2]; 2],
+    n: usize,
+    first: usize,
+) -> (f64, f64, f64) {
+    let mut mass = [[0.; 2]; 2];
+    mass[first] = [0.5; 2];
     let mut gain = 0.;
     let mut used = 0.;
     let mut changes = 0.;
@@ -653,4 +668,60 @@ fn retention_benchmark() {
     }
     assert!(best >= -1e-7);
     println!("BENCH_FULL trees={} fees={fees:?} best={best}", seen.len());
+}
+#[test]
+fn retention_pairs() {
+    let mut scores = [[0.; 2]; 3];
+    let rules = [204., 235., 250.].map(|quote| {
+        let (initial, nodes) = allocate(quote);
+        let mut report = Report::default();
+        forward(
+            &nodes,
+            initial.id,
+            Path {
+                prob: [1.; 4],
+                before: 0,
+                after: 0,
+            },
+            &mut report,
+        );
+        let parts = terminal_edges(initial, &nodes);
+        let i = 43 - parts.0.phases.len();
+        scores[i] = reprice(&report, 236. - i as f64);
+        thresholds(&distribution(parts, &report, i == 1))
+    });
+    assert_eq!([scores[1], scores[2]], alternatives());
+    for fee in [0., 1.] {
+        let mut rows = vec![];
+        let mut oracle = [0f64; 4];
+        for (i, j) in [(0, 1), (0, 2), (1, 2)] {
+            let v = [scores[i], scores[j]];
+            let correction = 32. * (v[0][0] + v[0][1] - scores[1][0] - scores[1][1]);
+            for first in 0..=1 {
+                for (ids, x) in &rules[i] {
+                    for (keep, y) in &rules[j] {
+                        let gains = HAZARDS.map(|h| {
+                            let (delta, _, changes) = feedback_start(h, v, [*x, *y], 64, first);
+                            delta + correction - fee * changes
+                        });
+                        for k in 0..4 {
+                            oracle[k] = oracle[k].max(gains[k]);
+                        }
+                        rows.push((
+                            (43 - i, 43 - j, first, ids, keep),
+                            gains,
+                            gains.iter().sum::<f64>() / 4.,
+                        ));
+                    }
+                }
+            }
+        }
+        let regret = |g: [f64; 4]| (0..4).map(|i| oracle[i] - g[i]).fold(0., f64::max);
+        let best = rows.iter().max_by(|a, b| a.2.total_cmp(&b.2)).unwrap();
+        let safe = rows
+            .iter()
+            .min_by(|a, b| regret(a.1).total_cmp(&regret(b.1)))
+            .unwrap();
+        println!("PAIRS fee={fee} n={} oracle={oracle:?} best={best:?} worst_regret={} robust={safe:?} robust_regret={}",rows.len(),regret(best.1),regret(safe.1));
+    }
 }

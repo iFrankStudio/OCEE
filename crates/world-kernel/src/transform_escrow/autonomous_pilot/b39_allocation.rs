@@ -515,11 +515,15 @@ fn terminal_table() -> (Schedule, u8, Vec<u8>, Vec<u8>) {
 
 fn terminal_table_for(risk: f64) -> (Schedule, u8, Vec<u8>, Vec<u8>) {
     let (initial, nodes) = plan_risk(235., risk);
+    terminal_edges(initial, &nodes)
+}
+
+fn terminal_edges(initial: Decision, nodes: &[Node]) -> (Schedule, u8, Vec<u8>, Vec<u8>) {
     let mut schedule = Schedule {
         table: vec![0, 1],
         phases: vec![],
     };
-    let start = schedule.encode(&nodes, initial.id);
+    let start = schedule.encode(nodes, initial.id);
     let mut tagged = schedule.table.clone();
     let mut terminals = Vec::new();
     for base in (2..tagged.len()).step_by(5) {
