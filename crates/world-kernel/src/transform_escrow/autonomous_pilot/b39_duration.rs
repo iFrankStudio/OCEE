@@ -8,13 +8,19 @@ const COLD: [u8; 9] = [0, 0, 0, 0, 2, 2, 2, 1, 0];
 enum Rule {
     Track,
     Value,
+    Priced,
+    Minimum,
 }
 
 // For each E duration, how long can L persist before a renewal costs
 // at least as much as the next decision it can change?
-fn limits() -> Vec<u8> {
+fn limits(rule: Rule) -> Vec<u8> {
+    if rule == Rule::Minimum {
+        return vec![0; 26];
+    }
+    let cost = if rule == Rule::Value { 300 } else { 306 };
     (0..=25i32)
-        .map(|e| (1..=25).filter(|&l| 1370 * e > 1463 + 300 * l * e).count() as u8)
+        .map(|e| (1..=25).filter(|&l| 1370 * e > 1463 + cost * l * e).count() as u8)
         .collect()
 }
 
@@ -90,7 +96,7 @@ fn monitor(policy: Policy, rule: Rule) -> Program {
         // Add one to the continue score after a gap, to get a pair.
         count.truncate(count.len() - 7);
         count.extend([
-            i(60, literal(&limits())),
+            i(60, literal(&limits(rule))),
             i(61, Op::ByteAt(60, 45)),
             i(62, Op::Div(61, 35)),
             i(63, Op::Sub(10, 4)),
@@ -148,7 +154,12 @@ fn monitor(policy: Policy, rule: Rule) -> Program {
     root
 }
 
-fn duration(tape: &str, rule: Rule) -> Vec<u8> {
+struct Trial {
+    memory: Vec<u8>,
+    path: String,
+    net: i64,
+}
+fn duration(tape: &str, rule: Rule) -> Trial {
     let mut memory = COLD.to_vec();
     let mut counts = [0u8; 4];
     let mut previous = None;
@@ -195,8 +206,11 @@ fn duration(tape: &str, rule: Rule) -> Vec<u8> {
         let [ll, le, el, ee] = counts;
         let dl = (ll + le + 2) / (le + 1);
         let de = (ee + el + 2) / (el + 1);
-        let worth = early == 0 && 1370.0 - 1463.0 / f64::from(de) > 300.0 * f64::from(dl);
-        let pause = rule == Rule::Value && !forced && !worth;
+        let fee = if rule == Rule::Value { 300.0 } else { 306.0 };
+        let worth = rule != Rule::Minimum
+            && early == 0
+            && 1370.0 - 1463.0 / f64::from(de) > fee * f64::from(dl);
+        let pause = rule != Rule::Track && !forced && !worth;
         assert_eq!(
             out,
             [
@@ -218,25 +232,48 @@ fn duration(tape: &str, rule: Rule) -> Vec<u8> {
             (_, 1) => -1347,
             _ => 116,
         };
+        if matches!(rule, Rule::Priced | Rule::Minimum) {
+            assert_eq!(
+                raw - profit,
+                if policy == Policy::Marginal { 306 } else { 310 }
+            );
+        }
         net += profit;
         println!("DURATION step={index} state={} policy={policy:?} dl={dl} de={de} net={profit} overhead={}",state as char,raw-profit);
         memory = out;
     }
     println!("RUN rule={rule:?} path={path} tape={tape} net={net} memory={memory:?}");
-    memory
+    Trial { memory, path, net }
 }
 
 #[test]
 fn duration_counts() {
     let alternating = duration("LELELELE", Rule::Track);
     let sustained = duration("LLLLEEEE", Rule::Track);
-    assert_eq!(&alternating[5..7], &[1, 1]);
-    assert_eq!(&sustained[5..7], &[3, 5]);
+    assert_eq!(&alternating.memory[5..7], &[1, 1]);
+    assert_eq!(&sustained.memory[5..7], &[3, 5]);
 }
 
 #[test]
 fn duration_renewal() {
     for tape in ["LELELELE", "LLLLEEEE", "LLLLLLLL", "EEELLLLE"] {
         duration(tape, Rule::Value);
+    }
+}
+
+#[test]
+fn duration_value() {
+    for policy in [Policy::Marginal, Policy::Recheck] {
+        assert_eq!(
+            monitor(policy, Rule::Priced).canonical_bytes().len(),
+            monitor(policy, Rule::Minimum).canonical_bytes().len()
+        );
+    }
+    for tape in ["EEEELEEE", "ELEELEEE", "EEEELELL"] {
+        let paid = duration(tape, Rule::Priced);
+        let base = duration(tape, Rule::Minimum);
+        assert_eq!(paid.path.as_bytes()[5] != b'-', tape.starts_with("EE"));
+        assert_eq!(base.path.as_bytes()[5], b'-');
+        println!("VALUE tape={tape} extra={}", paid.net - base.net);
     }
 }
