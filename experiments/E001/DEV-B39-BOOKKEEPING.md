@@ -230,3 +230,7 @@ cargo test --offline --locked -p ocee-world-kernel --lib cohort_policy -- --noca
 ## 24k 延续状态中复用常量
 
 基线 1adff15。独立 VM 保持序号校验和 60 上限，常量、输入路径和恢复表在进入时构造，跨组转发。相同 24i 迟到、重复、跳号、相同内容不同序号、最长路径对账。按实际安装、固定运行、首份和末份增量重算所有等宽阈值；量化延续状态大小，只在既有 committed table escrow 下计价。运行 cohort_policy_fresh。
+
+## 24l 迟到后是否值得重试
+
+基线 d608381。保持 24k，第一条必到，以后每次读取独立概率 0/0.1/0.5/1/2/5/10/25% 读到旧版本；迟到期间不推进合同组、不写新数据。对照立即停用及保留期待序号重试，均最多 60 次尝试。实测一次和多次迟到、持续迟到、跳号，核对序号不前进。按有效到达数分布混合截断收益；无迟到对账 24k。合跑 cohort_policy_fresh、cohort_policy_stream、cohort_policy_delays。

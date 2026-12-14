@@ -4447,3 +4447,97 @@ fn cohort_policy_fresh_resident() {
     }
     println!("RESIDENT24 setup={setup} startup={startup} step={step} valid={valid} timeout={timeout} old={:.6} best={best:.6?}",net(&recovery_table()));
 }
+
+// Delay is a failed read attempt, not another hidden group transition.
+// All attempts consume the same 60-slot budget.
+fn delay_screen(retry: bool) -> Program {
+    let mut root = resident_screen(&recovery_table());
+    if retry {
+        let check = root.functions[0]
+            .blocks
+            .iter_mut()
+            .find(|x| x.id == "check")
+            .unwrap();
+        let Terminator::Branch {
+            if_false,
+            false_args,
+            ..
+        } = &mut check.terminator
+        else {
+            unreachable!()
+        };
+        *if_false = "head".into();
+        *false_args = (1..=10).collect();
+    }
+    root.validate().unwrap();
+    root
+}
+
+fn delayed_value(rows: &[Flow24], retry: bool, p: f64, setup: f64, stale: f64) -> f64 {
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    let arrivals = counts22([1. - p; 2], 59);
+    let mut value = 0.;
+    let mut total = 0.;
+    for (i, row) in rows.iter().enumerate() {
+        let probability = if retry {
+            arrivals[i][0]
+        } else {
+            (1. - p).powi(i as i32) * if i == 59 { 1. } else { p }
+        };
+        // After the first successful publication, every attempted read has
+        // the same failure probability conditional on reaching that attempt.
+        let repeats = (row.groups - row.entered) * p / (1. - p);
+        let net = row.gross
+            - (setup + 16.) * row.entered
+            - (14. + 7. * first) * row.groups
+            - 2. * (row.entered - row.finished)
+            - stale * repeats;
+        value += probability * net;
+        total += probability;
+    }
+    assert!((total - 1.).abs() < 1e-9);
+    value
+}
+
+#[test]
+fn cohort_policy_delays() {
+    let stable = stream_flow(&Pause::new(0.));
+    let moving = stream_flow(&Pause::new(0.0005));
+    for retry in [false, true] {
+        let root = delay_screen(retry);
+        let bill = |trace: &[(u8, u8, Option<u8>)], expected| {
+            run_delayed(root.clone(), true, trace, expected)
+        };
+        let first = (1, 1, Some(0));
+        let old = (1, 1, None);
+        let clean = [first, (1, 1, Some(1)), (1, 1, Some(2)), (1, 1, Some(3))];
+        let (setup, paid) = bill(&clean, SWITCH_RULE);
+        assert_eq!(paid, 16 + 4 * 18);
+        let stale = if retry {
+            let (_, once) = bill(&[first, old, clean[1], clean[2], clean[3]], SWITCH_RULE);
+            let charge = once - paid;
+            let (_, twice) = bill(
+                &[first, old, old, clean[1], clean[2], clean[3]],
+                SWITCH_RULE,
+            );
+            assert_eq!(twice, paid + 2 * charge);
+            let mut expired = vec![old; 60];
+            expired[0] = first;
+            assert_eq!(bill(&expired, KEEP).1, 16 + 18 + 59 * charge + 2);
+            expired[1] = (1, 1, Some(2));
+            assert_eq!(bill(&expired, KEEP).1, 16 + 18 + 59 * charge + 2);
+            charge
+        } else {
+            let (_, once) = bill(&[first, old], KEEP);
+            once - 16 - 18 - 2
+        };
+        for p in [0., 0.001, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25] {
+            let gain = |rows: &[Flow24]| delayed_value(rows, retry, p, setup as f64, stale as f64);
+            let net = (gain(&stable) + gain(&moving)) / 2.;
+            if !retry && p == 0. {
+                assert!((net - 1.568873).abs() < 1e-5);
+            }
+            println!("DELAY24 retry={retry} setup={setup} stale={stale} p={p} net={net:.6}");
+        }
+    }
+}
