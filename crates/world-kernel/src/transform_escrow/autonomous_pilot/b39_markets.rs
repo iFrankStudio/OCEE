@@ -11,6 +11,7 @@ const PREFIX: &str = "/self/artifact-result/";
 enum Strategy {
     Search,
     Inspect,
+    Learn,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -127,6 +128,41 @@ fn market_root(strategy: Strategy) -> Program {
             read("lookup", carry()),
         ),
     ];
+    if strategy == Strategy::Learn {
+        // Beta(1,1) predictive probability of a match = (n - changes)/(n+1).
+        // With positive integer weights, floor(benefit/(cost+1)) != 0
+        // exactly when benefit > cost, including ties and cold-start handling.
+        let q = blocks.iter_mut().find(|q| q.id == "decide").unwrap();
+        q.instructions = vec![
+            i(10, Op::Sub(80, 81)),
+            i(11, Op::ConstU32(1)),
+            i(12, Op::Add(80, 11)),
+        ];
+        let mut next = 13;
+        let mut scale = |value: u32, k: u32| {
+            let mut result = value;
+            for bit in (0..k.ilog2()).rev() {
+                q.instructions.push(i(next, Op::Add(result, result)));
+                result = next;
+                next += 1;
+                if k & (1 << bit) != 0 {
+                    q.instructions.push(i(next, Op::Add(result, value)));
+                    result = next;
+                    next += 1;
+                }
+            }
+            result
+        };
+        let avoid = scale(10, 119);
+        let spend = scale(12, 36);
+        q.instructions.extend([
+            i(60, Op::Add(spend, 11)),
+            i(61, Op::Div(avoid, 60)),
+            i(62, Op::ConstU32(0)),
+            i(63, Op::EqU32(61, 62)),
+        ]);
+        q.terminator = branch(63, "source", carry(), "inspect", carry());
+    }
     let mut feedback = ctx();
     feedback.push(b(2));
     blocks.push(block(
@@ -403,5 +439,50 @@ fn market_memory() {
         let reset = visit(&root, 6, 17, &[], 8);
         assert!(!reset.inspect && reset.lookup);
         assert_eq!(&reset.memory[..2], &[1, 0]);
+    }
+}
+
+const TAPES: [(&str, [u8; 8]); 4] = [
+    ("stable", [1; 8]),
+    ("volatile", [1, 2, 3, 4, 5, 6, 7, 8]),
+    ("settle", [1, 2, 3, 4, 4, 4, 4, 4]),
+    ("shock", [1, 1, 1, 1, 2, 3, 4, 5]),
+];
+
+#[test]
+fn market_probability() {
+    for strategy in [Strategy::Search, Strategy::Inspect, Strategy::Learn] {
+        let root = market_root(strategy);
+        for (name, tape) in TAPES {
+            let mut history = vec![];
+            let mut total = 0;
+            let mut path = String::new();
+            for (n, &v) in tape.iter().enumerate() {
+                let c = tape[..n]
+                    .windows(2)
+                    .filter(|pair| pair[0] != pair[1])
+                    .count();
+                let r = visit(&root, n as u8, v, &history, 8);
+                let buy = n > 0
+                    && match strategy {
+                        Strategy::Search => false,
+                        Strategy::Inspect => true,
+                        Strategy::Learn => 119 * (n - c) > 36 * (n + 1),
+                    };
+                assert_eq!(r.inspect, buy);
+                path.push(if !buy {
+                    'S'
+                } else if r.lookup {
+                    'M'
+                } else {
+                    'H'
+                });
+                total += r.cost;
+                history = r.memory;
+            }
+            println!(
+                "B39_PROB strategy={strategy:?} tape={name} path={path} cost={total} credits=4800"
+            );
+        }
     }
 }
