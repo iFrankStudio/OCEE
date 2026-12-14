@@ -12,6 +12,7 @@ enum Strategy {
     Search,
     Inspect,
     Learn,
+    Compact,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -162,6 +163,19 @@ fn market_root(strategy: Strategy) -> Program {
             i(63, Op::EqU32(61, 62)),
         ]);
         q.terminator = branch(63, "source", carry(), "inspect", carry());
+    }
+    if strategy == Strategy::Compact {
+        // 3*(n-c) >= n+1 iff floor(n/(n-c)) < 3.
+        let q = blocks.iter_mut().find(|q| q.id == "decide").unwrap();
+        q.instructions = vec![
+            i(10, Op::Sub(80, 81)),
+            i(11, Op::Div(80, 10)),
+            i(12, Op::ConstU32(3)),
+            i(13, Op::Div(11, 12)),
+            i(14, Op::ConstU32(0)),
+            i(15, Op::EqU32(13, 14)),
+        ];
+        q.terminator = branch(15, "inspect", carry(), "source", carry());
     }
     let mut feedback = ctx();
     feedback.push(b(2));
@@ -451,7 +465,12 @@ const TAPES: [(&str, [u8; 8]); 4] = [
 
 #[test]
 fn market_probability() {
-    for strategy in [Strategy::Search, Strategy::Inspect, Strategy::Learn] {
+    for strategy in [
+        Strategy::Search,
+        Strategy::Inspect,
+        Strategy::Learn,
+        Strategy::Compact,
+    ] {
         let root = market_root(strategy);
         for (name, tape) in TAPES {
             let mut history = vec![];
@@ -468,6 +487,7 @@ fn market_probability() {
                         Strategy::Search => false,
                         Strategy::Inspect => true,
                         Strategy::Learn => 119 * (n - c) > 36 * (n + 1),
+                        Strategy::Compact => 3 * (n - c) > n,
                     };
                 assert_eq!(r.inspect, buy);
                 path.push(if !buy {
@@ -485,4 +505,16 @@ fn market_probability() {
             );
         }
     }
+}
+
+#[test]
+fn market_probability_boundary() {
+    let compact = market_root(Strategy::Compact);
+    let mut history = vec![];
+    for n in 0..15 {
+        history = visit(&compact, n, n.min(10), &history, 8).memory;
+    }
+    assert_eq!(&history[..2], &[15, 10]);
+    assert!(visit(&market_root(Strategy::Learn), 15, 10, &history, 8).inspect);
+    assert!(!visit(&compact, 15, 10, &history, 8).inspect);
 }
