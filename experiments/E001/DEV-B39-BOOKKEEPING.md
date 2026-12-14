@@ -136,3 +136,7 @@ cargo test --offline --locked -p ocee-world-kernel --lib cohort_policy -- --noca
 ## 22j 稳定性未知时的启动门槛
 
 基线 93936a4。固定整段组间互换率为 0 或 0.05%，个体只能用稳定情景先验权重 0/25/50/75/95/100%。512/1024/2048 组，在 22i 选出的表、两段全退出筛查表（两段各至少 1，合计不超过 23 节点）及不校准中择优。按已测容量向上补齐定价。报告首次正值权重下界与两情景分项，复核 22g 两张短表。合跑 --lib -- cohort_policy contract_policy_longest --nocapture --test-threads=3，65 批。
+
+## 22k 跨期限迁移反证
+
+基线 fbadb76。保持 22j 对照，汇集 22i 在 512/1024/2048 组搜索的全部可编译候选，按实际可容纳最便宜档定价去重，在三种期限重放。同一先验下不应劣于 22j，记录等权是否改判及最小盈利权重。运行 cohort_policy_adaptive。

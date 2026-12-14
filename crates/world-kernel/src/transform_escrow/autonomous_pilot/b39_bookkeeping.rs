@@ -1736,6 +1736,8 @@ fn replay_groups(table: &[u8], g: usize, fee: f64, flip: f64) -> (f64, f64, f64)
 #[test]
 fn cohort_policy_adaptive() {
     let (_, sw, _) = cohort_inputs();
+    let mut pool = std::collections::BTreeMap::new();
+    let mut selected = vec![];
     for carry in [0., 13.] {
         for g in [128, 256, 325, 512, 1024, 2048] {
             let arrivals = sw.map(|p| opportunities(p, g)[g]);
@@ -1751,6 +1753,9 @@ fn cohort_policy_adaptive() {
                 }
                 for cap in 1..=48 {
                     let (net, table) = sampling_plan(g, cap, (price - 44) as f64, carry, &arrivals);
+                    if carry > 0. && !table.is_empty() && table.len() <= 2 * size {
+                        pool.entry(table.clone()).or_insert((g, cap, price - 44));
+                    }
                     if !table.is_empty() && table.len() <= 2 * size && net > best.0 {
                         best = (net, cap, price - 44, table);
                     }
@@ -1764,7 +1769,7 @@ fn cohort_policy_adaptive() {
                 let adjusted = drift - carry * drift_idle;
                 assert!((actual - carry * idle - net).abs() < 1e-6);
                 if carry > 0. {
-                    uncertain_groups(g, &table, fee as f64);
+                    selected.push((g, table.clone(), fee));
                 }
                 println!("AUTO22 carry={carry} g={g} ideal={ideal:.4} net={net:.4} cap={cap} fee={fee} records={records:.4} idle={idle:.5} drift={adjusted:.4} table={table:?}");
             } else {
@@ -1772,8 +1777,10 @@ fn cohort_policy_adaptive() {
             }
         }
     }
+    for (g, table, fee) in selected {
+        uncertain_groups(g, &table, fee as f64, &pool);
+    }
 }
-
 #[derive(Clone, Copy, Debug)]
 struct Stage {
     size: usize,
@@ -1959,7 +1966,15 @@ fn cohort_policy_carry() {
 
 // The choice is made before the drift regime is drawn. A=(0,0) denotes
 // no learning, B=0 with A>0 denotes the stationary adaptive plan.
-fn uncertain_groups(g: usize, adaptive: &[u8], price: f64) {
+type Pool22 = std::collections::BTreeMap<Vec<u8>, (usize, usize, i64)>;
+fn uncertain_groups(g: usize, adaptive: &[u8], price: f64, pool: &Pool22) {
+    let tariff = |n: usize| match n {
+        1..=7 => 25.,
+        8..=11 => 27.,
+        12..=15 => 28.,
+        16..=19 => 30.,
+        _ => 31.,
+    };
     let evaluate = |table: &[u8], fee: f64| {
         [0., 0.0005].map(|flip| {
             let (net, _, idle) = replay_groups(table, g, fee, flip);
@@ -1971,13 +1986,7 @@ fn uncertain_groups(g: usize, adaptive: &[u8], price: f64) {
         ((adaptive.len() as u8 / 2, 0), evaluate(adaptive, price)),
     ];
     for size in 2..=23 {
-        let fee = match size {
-            2..=7 => 25.,
-            8..=11 => 27.,
-            12..=15 => 28.,
-            16..=19 => 30.,
-            _ => 31.,
-        };
+        let fee = tariff(size as usize);
         for a in 1..size {
             let b = size - a;
             let table = two_screens(a, b);
@@ -1988,6 +1997,12 @@ fn uncertain_groups(g: usize, adaptive: &[u8], price: f64) {
             }
             options.push(((a, b), scores));
         }
+    }
+    let previous = options.len();
+    for (table, origin) in pool {
+        let fee = tariff(table.len() / 2);
+        assert!(fee <= origin.2 as f64);
+        options.push(((table.len() as u8 / 2, 0), evaluate(table, fee)));
     }
     let mut floor = 1_f64;
     for (_, w) in &options {
@@ -2003,7 +2018,18 @@ fn uncertain_groups(g: usize, adaptive: &[u8], price: f64) {
             .iter()
             .max_by(|a, b| mean(a.1).total_cmp(&mean(b.1)))
             .unwrap();
-        assert!(mean(*w) >= 0.);
+        let baseline = options[..previous]
+            .iter()
+            .map(|x| mean(x.1))
+            .fold(0., f64::max);
+        assert!(mean(*w) >= baseline);
+        if p == 0.5 || p == 0.75 {
+            let index = options.iter().rposition(|x| x.1 == *w).unwrap();
+            if index >= previous {
+                let (table, origin) = pool.iter().nth(index - previous).unwrap();
+                println!("POOL22 g={g} p={p} candidates={} baseline={baseline:.4} source={origin:?} table={table:?}",pool.len());
+            }
+        }
         if p < floor {
             assert_eq!(mean(*w), 0.);
         }
