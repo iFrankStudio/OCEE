@@ -1107,3 +1107,84 @@ fn history_recheck_transfer() {
         );
     }
 }
+
+// A single decision after n complete contracts using the retry table.
+fn bulk_rule(n: usize) -> (usize, f64) {
+    let mut coefficient = 1.;
+    let mut cut = n + 1;
+    let mut gain = 0.;
+    for k in 0..=n {
+        let [slow, fast] = EXIT_PROBS[0]
+            .map(|p| coefficient * p.powi(k as i32) * (1. - p).powi((n - k) as i32) / 2.);
+        let delta = slow * (213.56798 - 291.07406) + fast * (24.83731 + 6.59937);
+        if delta > 0. {
+            cut = cut.min(k);
+            gain += delta;
+        } else {
+            assert!(k < cut);
+        }
+        coefficient *= (n - k) as f64 / (k + 1) as f64;
+    }
+    (cut, gain)
+}
+
+fn bulk_reader(n: usize, cut: usize) -> Program {
+    assert!(cut <= n && cut * 2 > n);
+    // Reuse the history scan loop with a one-byte stride instead of pairs.
+    let mut root = reader(n as u32);
+    let blocks = &mut root.functions[0].blocks;
+    let ins = |id, op| Instruction { id, op };
+    let plan = blocks.iter_mut().find(|b| b.id == "plan").unwrap();
+    plan.instructions[0] = ins(10, literal(&[0]));
+    plan.instructions[1] = ins(11, Op::ConstU32(10));
+    let body = blocks.iter_mut().find(|b| b.id == "pair").unwrap();
+    body.instructions = vec![
+        ins(20, Op::ByteAt(2, 13)),
+        ins(21, Op::Div(20, 11)),
+        ins(23, Op::Add(13, 12)),
+        ins(27, Op::Add(14, 21)),
+    ];
+    let done = blocks.iter_mut().find(|b| b.id == "summary").unwrap();
+    done.instructions = vec![
+        ins(28, Op::ConstU32(cut as u32)),
+        ins(29, Op::Div(14, 28)),
+        ins(30, Op::PackByte(29)),
+        ins(31, Op::Concat(3, 30)),
+    ];
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn history_recheck_bulk() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for n in [8, 16, 24, 32, 48, 64] {
+        let (cut, gain) = bulk_rule(n);
+        let root = bulk_reader(n, cut);
+        let vm = isolated(root.clone(), 120);
+        let mut measured = None;
+        for k in 0..=n {
+            let tape: Vec<u8> = (0..n)
+                .map(|i| {
+                    if (i * 5) % n < k {
+                        10
+                    } else {
+                        [0, 1, 2, 4, 6, 8][i % 6]
+                    }
+                })
+                .collect();
+            let expected = [u8::from(k >= cut)];
+            assert_eq!(isolated_bytes(&vm, &tape), expected);
+            if k == cut - 1 || k == cut {
+                let (out, paid) = native(&raw, root.clone(), 120, &tape);
+                assert_eq!(out, expected);
+                assert_eq!(*measured.get_or_insert(paid), paid);
+            }
+        }
+        let fee = measured.unwrap() as f64;
+        let first = n + (fee / gain).floor() as usize + 1;
+        let extra = |t: usize| (t - n) as f64 * gain - fee;
+        assert!(extra(first - 1) <= 0. && extra(first) > 0.);
+        println!("BULK20 n={n} cut={cut} gain={gain:.6} fee={fee} first={first} net64={:.5} net128={:.5} per_record={:.5}",extra(64),extra(128),extra(128)/n as f64);
+    }
+}
