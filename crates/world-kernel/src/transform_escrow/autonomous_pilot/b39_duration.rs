@@ -1021,3 +1021,6 @@ fn duration_evidence() {
         );
     }
 }
+
+#[path = "b39_transfer.rs"]
+mod transfer;
