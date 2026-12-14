@@ -524,6 +524,12 @@ fn arithmetic(expire: bool) -> Program {
 fn history_arithmetic() {
     let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
     let plain = arithmetic(false);
+    for forecast in [0, 1] {
+        let (action, price) = native(&raw, plain.clone(), 120, &[forecast]);
+        assert_eq!(action, [1 - forecast]);
+        assert_eq!(price as f64, IMPORT);
+        println!("IMPORT19 forecast={forecast} action={action:?} price={price}");
+    }
     let timer = arithmetic(true);
     let vm = isolated(timer.clone(), 120);
     for x in 0..=176 {
@@ -633,6 +639,7 @@ fn uncertain_horizon(
     for d in 0..=255 {
         let lengths = [256 - d, 256 + d];
         let exposures = lengths.map(|t| (1. - (1. - hazard).powi(t)) / hazard);
+        let mut options = vec![];
         let mut frozen = None;
         let mut blind = (0., 0, 0);
         let mut informed = [0_f64; 2];
@@ -644,6 +651,9 @@ fn uncertain_horizon(
                         - (lengths[j] as f64 - live) * (a + b) * prior
                         - fee
                 });
+                if d == 128 {
+                    options.push((*n, cut, gains));
+                }
                 let mean = (gains[0] + gains[1]) / 2.;
                 if (*n, cut) == (plain.1, plain.2) {
                     frozen = Some(mean);
@@ -655,6 +665,9 @@ fn uncertain_horizon(
                     informed[j] = informed[j].max(gains[j]);
                 }
             }
+        }
+        if d == 128 {
+            forecast_price(&options, blind.0, (informed[0] + informed[1]) / 2.);
         }
         let frozen = frozen.unwrap();
         let informed_mean = (informed[0] + informed[1]) / 2.;
@@ -674,4 +687,48 @@ fn uncertain_horizon(
         }
     }
     println!("LOSS19 first={lost:?}");
+}
+
+const IMPORT: f64 = 41.;
+type OptionPay = (usize, usize, [f64; 2]);
+
+fn after_forecast(options: &[OptionPay], accuracy: f64) -> [(f64, usize, usize); 2] {
+    [accuracy, 1. - accuracy].map(|p_short| {
+        let mut best = (0., 0, 0);
+        for &(n, cut, [short, long]) in options {
+            let gain = p_short * short + (1. - p_short) * long;
+            if gain > best.0 {
+                best = (gain, n, cut);
+            }
+        }
+        best
+    })
+}
+
+fn forecast_price(options: &[OptionPay], blind: f64, perfect: f64) {
+    let incremental = |accuracy: f64| {
+        let [short, long] = after_forecast(options, accuracy);
+        (short.0 + long.0) / 2. - blind - IMPORT
+    };
+    assert!((incremental(0.5) + IMPORT).abs() < 1e-8);
+    assert!((incremental(1.) + IMPORT + blind - perfect).abs() < 1e-8);
+    for accuracy in [0.5, 0.6, 0.7, 0.8, 0.9, 0.95, 1.] {
+        let plans = after_forecast(options, accuracy);
+        let net = incremental(accuracy);
+        if net > 0. {
+            assert!(plans[0].0 > 0. && plans[1].0 == 0.);
+        }
+        println!("FORECAST19 accuracy={accuracy} plans={plans:.5?} net={net:.5}");
+    }
+    let (mut lo, mut hi) = (0.5, 1.);
+    for _ in 0..32 {
+        let mid = (lo + hi) / 2.;
+        if incremental(mid) > 0. {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    assert!(incremental(lo) <= 0. && incremental(hi) > 0.);
+    println!("QUALITY19 lo={lo:.10} hi={hi:.10}");
 }
