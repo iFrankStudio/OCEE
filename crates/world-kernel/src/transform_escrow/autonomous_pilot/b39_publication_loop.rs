@@ -90,6 +90,16 @@ enum Schedule {
     Preempt,
 }
 
+// Only the experimental world is restored. Its control runs without restart.
+fn restore(t: &mut Trial) {
+    let host = &t.w.state.organisms[&ORGANISM_ID];
+    assert!(host.pending_feedback.is_some());
+    assert!(host.vm_continuation.as_ref().unwrap().awaiting.is_some());
+    let bytes = t.w.snapshot_json();
+    t.w = World::from_snapshot(&bytes).unwrap();
+    assert_eq!(t.w.snapshot_json(), t.replay.snapshot_json());
+}
+
 #[test]
 fn s29_b39_depth_handoff_native_four_round_vm() {
     let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
@@ -110,12 +120,18 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
         let mut offsets = vec![];
         let mut heads = vec![];
         let mut injected = 0;
+        let mut restored = 0;
         while t.w.state.step < 32 {
+            let before = t.w.state.objects[PAIR].version;
             let step = t.w.tick_autonomous(ORGANISM_ID);
             assert_eq!(step, t.replay.tick_autonomous(ORGANISM_ID));
             assert_eq!(step.a_credited, 0);
             t.fees += step.gas_charged + step.vm_gas_charged;
             let action = t.w.audit.last().unwrap().action.clone();
+            if action.is_some() {
+                restore(&mut t);
+                restored += 1;
+            }
             if !matches!(action, Some(Action::Write { .. })) {
                 assert_eq!(step.code, Code::Ok);
             }
@@ -135,6 +151,8 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
                         let prior = t.fees;
                         t.write(PAIR, packet(rule, &data));
                         injected += t.fees - prior;
+                        restore(&mut t);
+                        restored += 1;
                     }
                 }
                 Some(Action::Write {
@@ -152,13 +170,15 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
                         _ => panic!("unexpected overwrite of a foreign rule"),
                     };
                     assert_eq!(bytes, packet(next, &sampled));
-                    if sampled != data {
+                    if v != before {
+                        assert_ne!(sampled, data);
                         assert_eq!(step.code, Code::Conflict);
                         assert_eq!(t.w.state.objects[PAIR].version, v + 1);
                         conflicts += 1;
                         continue;
                     }
                     assert_eq!(step.code, Code::Ok);
+                    assert_eq!(sampled, data);
                     assert_eq!(t.w.state.objects[PAIR].version, v + 1);
                     assert_eq!(t.w.state.objects[PAIR].bytes, bytes);
                     rule = next;
@@ -172,6 +192,8 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
                         let prior = t.fees;
                         t.write(PAIR, packet(rule, &data));
                         injected += t.fees - prior;
+                        restore(&mut t);
+                        restored += 1;
                     }
                 }
                 Some(Action::Exec {
@@ -214,6 +236,10 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
             Schedule::Preempt => (vec![17, 99, 99], 5),
         };
         assert_eq!(heads, expected);
+        assert_eq!(
+            restored,
+            reads + conflicts + heads.len() * 3 + if schedule == Schedule::Quiet { 0 } else { 2 }
+        );
         assert_eq!(conflicts, usize::from(schedule != Schedule::Quiet));
         assert_eq!(reads, 4 + conflicts);
         assert_eq!(offsets.len(), 2 * heads.len());
@@ -222,6 +248,6 @@ fn s29_b39_depth_handoff_native_four_round_vm() {
         assert_eq!(t.w.state.objects[PAIR].bytes, packet(rule, &data));
         assert_eq!(t.w.state.objects["/self/active"].version, 0);
         t.check(results);
-        println!("B39_LOOP schedule={schedule:?} heads={heads:?} reads={reads} conflicts={conflicts} setup_A={setup} injected_A={injected} total_A={} step={}",t.fees,t.w.state.step);
+        println!("B39_LOOP schedule={schedule:?} heads={heads:?} restored={restored} reads={reads} conflicts={conflicts} setup_A={setup} injected_A={injected} total_A={} step={}",t.fees,t.w.state.step);
     }
 }
