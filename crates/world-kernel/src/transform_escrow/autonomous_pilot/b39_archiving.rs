@@ -366,10 +366,10 @@ fn carry_program(t: &Tagged, last: bool) -> Program {
     } else {
         group_program(t, 32, true)
     };
-    import_counter(p)
+    import_counter(p, 257)
 }
 
-fn import_counter(mut p: Program) -> Program {
+fn import_counter(mut p: Program, index: u32) -> Program {
     let plan = p.functions[0]
         .blocks
         .iter_mut()
@@ -377,7 +377,7 @@ fn import_counter(mut p: Program) -> Program {
         .unwrap();
     let init = plan.instructions.iter_mut().find(|i| i.id == 14).unwrap();
     init.id = 15;
-    init.op = Op::ConstU32(257);
+    init.op = Op::ConstU32(index);
     plan.instructions.push(Instruction {
         id: 14,
         op: Op::ByteAt(2, 15),
@@ -607,7 +607,7 @@ fn stage_program(t: &Tagged, stage: usize, extend: &[usize]) -> Program {
     if stage == 0 {
         root
     } else {
-        import_counter(root)
+        import_counter(root, 257)
     }
 }
 
@@ -759,4 +759,52 @@ fn archive_packed() {
             shared - base
         );
     }
+}
+
+#[test]
+fn archive_packed_chain() {
+    let t = tagged();
+    let raw = [8, 120].map(|fee| paid_batch(Policy::Calibrate, 64, fee, &orders(4), 120));
+    let mut prices = [None; 4];
+    for path in [&[20usize, 35, 51, 68][..], &[15, 34], &[17]] {
+        let mut previous = [0u8; 2];
+        for (i, &total) in path.iter().enumerate() {
+            let fee = [8, 120][i % 2];
+            let tape = packed_sample(&t, total - previous[0] as usize);
+            let (old, base) = native(&raw[i % 2], packed_group(&t, None, true), fee, &tape);
+            let gate = if i == 3 {
+                (0..=128)
+                    .map(|k| u8::from((64..=68).contains(&k)))
+                    .collect()
+            } else {
+                stage_gate(i, RECALIBRATED[i])
+            };
+            let [shared, alone] = [0, 1].map(|j| {
+                let mut input = tape.clone();
+                let mut root = packed_group(&t, Some(&gate), j == 0);
+                if i > 0 {
+                    input.push(previous[j]);
+                    root = import_counter(root, 33);
+                }
+                let (out, cost) = native(&raw[i % 2], root, fee, &input);
+                if j == 0 {
+                    assert_eq!(&out[..32], old);
+                }
+                let tail = &out[out.len() - 2..];
+                assert_eq!(tail, [total as u8, gate[total]]);
+                if i < 3 {
+                    assert_eq!(tail[1] == 2, i + 1 < path.len().min(3));
+                }
+                previous[j] = tail[0];
+                cost
+            });
+            let quote = [base, shared - base, alone];
+            assert_eq!(*prices[i].get_or_insert(quote), quote);
+            println!(
+                "CHAIN stage={i} total={total} action={} prices={quote:?}",
+                gate[total]
+            );
+        }
+    }
+    println!("CHAIN18 prices={:?}", prices.map(Option::unwrap));
 }
