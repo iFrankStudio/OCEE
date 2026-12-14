@@ -1167,3 +1167,129 @@ fn contract_policy_internal() {
         );
     }
 }
+
+// Children precede parents in the compact graph. Only terminal agreement
+// permits skipping a purchase, since an extra contract changes the type.
+fn compact(table: &[u8]) -> (Vec<u8>, usize) {
+    let mut ids = vec![0; table.len() / 2];
+    let mut pairs: Vec<[u8; 2]> = vec![];
+    let mut depth = vec![];
+    for (i, row) in table.chunks_exact(2).enumerate().rev() {
+        let pair = [row[0], row[1]].map(|id| {
+            if id >= KEEP {
+                id
+            } else {
+                assert!(id as usize / 2 > i);
+                ids[id as usize / 2]
+            }
+        });
+        ids[i] = if pair[0] >= KEEP && pair[0] == pair[1] {
+            pair[0]
+        } else if let Some(j) = pairs.iter().position(|p| *p == pair) {
+            (2 * j) as u8
+        } else {
+            let d = pair.map(|id| {
+                if id >= KEEP {
+                    0
+                } else {
+                    depth[id as usize / 2]
+                }
+            });
+            depth.push(1 + d[0].max(d[1]));
+            pairs.push(pair);
+            (pairs.len() * 2 - 2) as u8
+        };
+    }
+    if ids[0] >= KEEP {
+        return (vec![], 0);
+    }
+    assert_eq!(ids[0] as usize + 2, 2 * pairs.len());
+    (
+        pairs.into_iter().flatten().collect(),
+        *depth.last().unwrap(),
+    )
+}
+
+#[test]
+fn contract_policy_compact() {
+    let rates = [0.0005, 0.0025];
+    let locks = rates.map(|h| lock_values(256, h));
+    let mut best = [
+        (f64::NEG_INFINITY, vec![], 0, 0, 0, (0, 0, 0, 0)),
+        (f64::NEG_INFINITY, vec![], 0, 0, 0, (0, 0, 0, 0)),
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for u in 8..=16 {
+        for penalty in 3..=8 {
+            for cut in 1..=u {
+                for cap in 8..=25 {
+                    let (mut table, depth) = compact(&timed_table(u, penalty, cut, cap).0);
+                    if depth == 0 || table.len() > 46 || !seen.insert(table.clone()) {
+                        continue;
+                    }
+                    let start = (table.len() - 2) as u8;
+                    let (size, tariff) = [11, 15, 19, 23]
+                        .into_iter()
+                        .zip(TARIFFS)
+                        .find(|(n, _)| 2 * n >= table.len())
+                        .unwrap();
+                    let fee = tariff - 44;
+                    if fee * depth as i64 > 720 {
+                        continue;
+                    }
+                    table.resize(2 * size, KEEP);
+                    for (j, t) in [128, 256].into_iter().enumerate() {
+                        let mut net = 0.;
+                        for k in 0..2 {
+                            net += limited_values(
+                                &table,
+                                start,
+                                rates[k],
+                                &locks[k][..=t],
+                                fee,
+                                1,
+                                0,
+                                depth,
+                            )
+                            .last()
+                            .unwrap()
+                            .last()
+                            .unwrap()
+                                / 2.;
+                        }
+                        if net > best[j].0 {
+                            best[j] = (
+                                net,
+                                table.clone(),
+                                start,
+                                depth,
+                                fee,
+                                (u, penalty, cut, cap),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    for (j, (net, table, start, depth, fee, rule)) in best.into_iter().enumerate() {
+        let outcomes = rates.map(|h| stopped(&table, start, h)[j].net(fee));
+        assert!((net - (outcomes[0] + outcomes[1]) / 2.).abs() < 1e-7);
+        let root = decision_vm(&table);
+        let vm = isolated(root.clone(), 120);
+        for id in (0..=start).step_by(2) {
+            for x in [0, 1, 2, 4, 6, 8, 10] {
+                let flag = u8::from(x == 10);
+                let out = isolated_bytes(&vm, &[x, id]);
+                assert_eq!(out, [flag, table[(id + flag) as usize]]);
+                if id == start && (x == 1 || x == 10) {
+                    let (actual, cost) = native(&raw, root.clone(), 120, &[x, id]);
+                    assert_eq!(actual, out);
+                    assert_eq!(cost, fee + 44);
+                }
+            }
+        }
+        println!("COMPACT21 t={} rule={rule:?} nodes={} depth={depth} fee={fee} reserve={} net={net:.4} endpoints={outcomes:.4?} table={table:?}",128*(j+1),start/2+1,fee*depth as i64);
+    }
+}
