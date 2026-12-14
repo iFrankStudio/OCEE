@@ -74,6 +74,13 @@ impl Change {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Publication {
+    Fixed,
+    AfterBatch(Rule),
+    BetweenReads(Rule),
+}
+
 struct Trial {
     refresh: bool,
     w: World,
@@ -149,9 +156,12 @@ impl Trial {
         assert_eq!(self.w.audit, self.replay.audit);
     }
 
-    fn round(&mut self, rule: Rule, change: Change, repair: bool, publish: Option<Rule>) -> usize {
+    fn round(&mut self, rule: Rule, change: Change, repair: bool, publish: Publication) -> usize {
         let start = self.w.state.step;
-        let latest = publish.unwrap_or(rule);
+        let latest = match publish {
+            Publication::Fixed => rule,
+            Publication::AfterBatch(r) | Publication::BetweenReads(r) => r,
+        };
         let effective = if self.refresh { latest } else { rule };
         let expected_reads = if self.refresh { 2 } else { 1 };
         let original = original_input();
@@ -183,6 +193,14 @@ impl Trial {
                     assert!(reads < 2);
                     assert_eq!(&payload, if reads == 0 { &original } else { &update });
                     reads += 1;
+                    if reads == 2 {
+                        if let Publication::BetweenReads(next) = publish {
+                            let mut newer = update.clone();
+                            newer[0] = 99;
+                            self.write(B39_RUNTIME_PRODUCTION_INPUT, newer);
+                            self.write(B39_EXPANDED_RULE, next.descriptor());
+                        }
+                    }
                 }
                 Some(Action::Exec {
                     program_hash,
@@ -207,10 +225,12 @@ impl Trial {
                     );
                     offsets.push(offset);
                     if first {
-                        if let Some(next) = publish {
+                        if let Publication::AfterBatch(next) = publish {
                             self.write(B39_EXPANDED_RULE, next.descriptor());
                         }
-                        self.write(B39_RUNTIME_PRODUCTION_INPUT, update.clone());
+                        if !matches!(publish, Publication::BetweenReads(_)) {
+                            self.write(B39_RUNTIME_PRODUCTION_INPUT, update.clone());
+                        }
                     }
                 }
                 None => {}
@@ -277,7 +297,7 @@ fn s29_b39_depth_handoff_native_cross_round_rules() {
                 extra += usize::from(stale && !differs(rule));
             }
             let repair = !masked || differs(rule);
-            assert_eq!(t.round(rule, change, repair, None), 0);
+            assert_eq!(t.round(rule, change, repair, Publication::Fixed), 0);
             assert_eq!(t.w.state.objects[B39_EXPANDED_RULE].version, round as u64);
             println!("B39_SWITCH masked={masked} round={round} rule={rule:?} change={change:?} repair={repair} cumulative_A={} step={}",t.fees,t.w.state.step);
         }
@@ -304,7 +324,7 @@ fn s29_b39_depth_handoff_native_mid_round_frozen_rules() {
         let mut t = trial(masked, false);
         for (rule, next, change) in MID_ROUND {
             let repair = matches!(change, Change::FirstSwap) && (!masked || rule == Rule::First);
-            let stale = t.round(rule, change, repair, Some(next));
+            let stale = t.round(rule, change, repair, Publication::AfterBatch(next));
             // After swapping the first pair, first == 48 == the sixth prefix length.
             let expected = match (rule, next) {
                 (Rule::Length, Rule::First) | (Rule::First, Rule::Length) => 23,
@@ -412,7 +432,7 @@ fn s29_b39_depth_handoff_native_mid_round_refresh() {
     for masked in [false, true] {
         let mut t = trial(masked, true);
         for (rule, next, change) in MID_ROUND {
-            let stale = t.round(rule, change, rule != next, Some(next));
+            let stale = t.round(rule, change, rule != next, Publication::AfterBatch(next));
             assert_eq!(stale, 0);
             println!("B39_REFRESH masked={masked} rule={rule:?} published={next:?} stale={stale} cumulative_A={} step={}",t.fees,t.w.state.step);
         }
@@ -518,12 +538,46 @@ fn s29_b39_depth_handoff_native_reject_and_restore_rules() {
         for invalid in [short.clone(), illegal.clone()] {
             let len = invalid.len();
             t.reject_update(invalid);
-            let stale = t.round(Rule::First, Change::InteriorBit, !masked, Some(Rule::First));
+            let stale = t.round(
+                Rule::First,
+                Change::InteriorBit,
+                !masked,
+                Publication::AfterBatch(Rule::First),
+            );
             assert_eq!(stale, 0);
             println!(
                 "B39_RESTORE masked={masked} invalid_len={len} cumulative_A={} step={}",
                 t.fees, t.w.state.step
             );
         }
+    }
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_torn_rule_snapshot() {
+    use Rule::{First, Length};
+    for masked in [false, true] {
+        let mut t = trial(masked, true);
+        t.round(Length, Change::Same, true, Publication::BetweenReads(First));
+        let original = original_input();
+        let final_input = &t.w.state.objects[B39_RUNTIME_PRODUCTION_INPUT];
+        assert_eq!(final_input.version, 1);
+        assert_eq!(final_input.bytes[0], 99);
+        assert_eq!(t.w.state.objects[B39_EXPANDED_RULE].version, 1);
+        let Some(Value::Bytes(result)) = &t.w.state.organisms[&ORGANISM_ID].last_return else {
+            unreachable!()
+        };
+        assert_eq!(*result, First.outputs(&original, 0, 24));
+        for (rule, data) in [
+            (Length, &original),
+            (Length, &final_input.bytes),
+            (First, &final_input.bytes),
+        ] {
+            assert_ne!(*result, rule.outputs(data, 0, 24));
+        }
+        println!(
+            "B39_TORN masked={masked} observed=17 final=99 total_A={} step={}",
+            t.fees, t.w.state.step
+        );
     }
 }
