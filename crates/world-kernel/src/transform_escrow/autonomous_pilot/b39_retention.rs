@@ -142,3 +142,38 @@ fn retention_decay() {
         }
     }
 }
+
+// E_Q[L_a L_b] for likelihood ratios against iid terminal observations.
+// By symmetry the pair of hidden chains collapses to equal vs unequal.
+fn overlap(law: &Law, a: f64, b: f64, n: usize) -> f64 {
+    let d = law
+        .iter()
+        .map(|p| (p[0] - p[1]).powi(2) / (2. * (p[0] + p[1])))
+        .sum::<f64>();
+    let flip = a * (1. - b) + (1. - a) * b;
+    let (mut equal, mut different) = (0.5, 0.5);
+    for _ in 0..n {
+        let u = equal * (1. + d);
+        let v = different * (1. - d);
+        equal = u * (1. - flip) + v * flip;
+        different = v * (1. - flip) + u * flip;
+    }
+    equal + different
+}
+
+#[test]
+fn retention_identification() {
+    let law = symbol_law();
+    for n in [1, 16, 64, 256, 1024] {
+        for (a, b) in [(0., 0.5), (0.02, 0.5), (0.1, 0.5), (0., 0.02), (0., 0.1)] {
+            let cross = overlap(&law, a, b, n);
+            if n == 1 || b == 0.5 {
+                assert!((cross - 1.).abs() < 1e-10);
+            }
+            let l2 = overlap(&law, a, a, n) + overlap(&law, b, b, n) - 2. * cross;
+            assert!(l2 >= -1e-10);
+            let bound = (0.5 + 0.25 * l2.max(0.).sqrt()).min(1.);
+            println!("IDENTIFY n={n} a={a} b={b} upper={bound}");
+        }
+    }
+}
