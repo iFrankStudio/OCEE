@@ -37,3 +37,23 @@ VM 记录观测次数 n、相邻变化数 c 和上一次目标值。用 (c+1)/(n
 ## 9i 三次转移的有限记忆
 
 同 9h 场景增加 Recent，冻结 9c 的 1/3 阈值。用第二字节编码一个前导 1 和最近至多三个变化位；VM 的两张小表由所有可能历史的位数和置位数生成，分别表示更新前移位和是否达到购买阈值。没有市场编号、价格或未来观测。用真实轨迹后缀独立核验所有字节、动作。假设反转后能更快停买或复购；与 Compact 比较净费，记录短窗口误判。此轮是同样本机制验证。
+
+## 9j 价格相位对照与回归
+
+固定 9h 的目标序列、12 笔价格及决策程序，循环左移价格 6 位。比较 Compact、Recent、Decay 在两组价格相位下的路径和总费。前两者不看价格，动作须保持一致，费用差必须等于同一批购买时点的价差之和；Decay 可改变路径。按每组实付与 Search 的 6882 A 比较，报告优劣是否反转。复跑跨轮规则、真实收益重试与整个跨市场模块，核对日志与忽略规则。
+
+## 复跑与解释
+
+在 OCEE 根目录的 PowerShell 运行以下命令。原始输出仅存项目内已忽略目录。
+
+```powershell
+$env:RUST_MIN_STACK='16777216'
+New-Item -ItemType Directory -Force experiments/E001/local | Out-Null
+cargo test --offline --locked -p ocee-world-kernel --lib b39_markets -- --nocapture b39_paid_retry b39_rule_switch *> experiments/E001/local/B39-9j.log
+if ($LASTEXITCODE -ne 0) { throw 'B39 regression failed' }
+Select-String '^B39_(PRICE|PROB|SCORE)|^test result' experiments/E001/local/B39-9j.log
+```
+
+路径 S 表示直接查表，H 表示购买验证后复用，M 表示购买后发现不匹配再查表。序列净收益为 credits 减 cost，包含每个世界的重新安装。9j 的混合序列标签后缀 6 表示同一价格序列左移六位。四条人工路径用于寻找机制和反例，不能视为独立随机抽样。评分按每条序列的 11 个已发生转移求均值，首次观察不计分。
+
+个体实际观察目标、扣费和收据，未获得未来标签。估价中的 119、28 和低价先验 8 来自实验设计，尚未由个体自主辨识全部开销。变化概率只针对固定标签的相邻值，不能推及整张表。各策略的记忆编码固定，未做任意格式互转。这里只验证宿主按字节传递记忆的可行性，未实现自主迁移或跨市场余额续存。

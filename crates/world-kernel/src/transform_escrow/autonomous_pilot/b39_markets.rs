@@ -721,7 +721,11 @@ fn price_panel(strategies: &[Strategy]) {
     );
 }
 
-fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [u64; N])]) {
+fn run_panel<const N: usize>(
+    strategies: &[Strategy],
+    panel: &[(&str, [u8; N], [u64; N])],
+) -> Vec<(String, u64)> {
+    let mut outcomes = Vec::new();
     let mut cold = None;
     let mut size = None;
     for &strategy in strategies {
@@ -800,8 +804,10 @@ fn run_panel<const N: usize>(strategies: &[Strategy], panel: &[(&str, [u8; N], [
                 "B39_PRICE strategy={strategy:?} tape={name} path={path} cost={total} credits={}",
                 600 * N
             );
+            outcomes.push((path, total));
         }
     }
+    outcomes
 }
 
 #[test]
@@ -832,14 +838,28 @@ fn market_mixed() {
         );
         (name, tape, fees)
     });
-    run_panel(
-        &[
-            Strategy::Search,
-            Strategy::Compact,
-            Strategy::Adaptive,
-            Strategy::Decay,
-            Strategy::Recent,
-        ],
-        &panel,
-    );
+    let strategies = [Strategy::Compact, Strategy::Recent, Strategy::Decay];
+    let original = run_panel(&strategies, &panel);
+    run_panel(&[Strategy::Search, Strategy::Adaptive], &panel);
+    let mut shifted = panel;
+    for ((name, _, prices), label) in shifted
+        .iter_mut()
+        .zip(["rare6", "often6", "rise6", "fall6"])
+    {
+        *name = label;
+        prices.rotate_left(6);
+    }
+    let rotated = run_panel(&strategies, &shifted);
+    for ((before, a), (after, b)) in original.iter().zip(&rotated).take(2 * panel.len()) {
+        assert_eq!(before, after);
+        let fees_paid = |p: &[u64; 12]| {
+            before
+                .bytes()
+                .zip(p)
+                .filter(|(action, _)| *action != b'S')
+                .map(|(_, fee)| *fee)
+                .sum::<u64>()
+        };
+        assert_eq!(a - fees_paid(&fees), b - fees_paid(&shifted[0].2));
+    }
 }
