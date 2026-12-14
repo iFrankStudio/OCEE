@@ -2850,3 +2850,70 @@ fn cohort_policy_matched() {
         }
     }
 }
+
+// Preserve the mandatory exit flag and emit a separate scheduling byte.
+// The launcher still has to execute the requested skip and retain the state.
+fn route_program(slice: bool, absolute: bool) -> Program {
+    let mut root = carry_program();
+    let body = &mut root.functions[0]
+        .blocks
+        .iter_mut()
+        .find(|b| b.id == "plan")
+        .unwrap()
+        .instructions;
+    if slice {
+        body.retain(|x| x.id != 21);
+        body.iter_mut().find(|x| x.id == 25).unwrap().op = Op::Slice(2, 20, 10);
+    }
+    body.pop();
+    let ins = |id, op| Instruction { id, op };
+    if absolute {
+        body.extend([
+            ins(27, Op::ConstU32(254)),
+            ins(28, Op::Add(27, 13)),
+            ins(29, Op::PackByte(28)),
+        ]);
+    }
+    body.extend([
+        ins(30, Op::Concat(26, if absolute { 29 } else { 14 })),
+        ins(19, Op::Concat(3, 30)),
+    ]);
+    root.validate().unwrap();
+    root
+}
+
+#[test]
+fn cohort_policy_route() {
+    let raw = paid_batch(Policy::Calibrate, 64, 120, &orders(4), 120);
+    let (_, base) = native(&raw, end_program(false), 120, &[10]);
+    let envs = [0., 0.0005].map(Pause::new);
+    let table = recovery_table();
+    for slice in [false, true] {
+        for absolute in [false, true] {
+            let root = route_program(slice, absolute);
+            let vm = isolated(root.clone(), 120);
+            let mut fee = None;
+            for id in (0..64).step_by(2) {
+                for x in [0, 1, 2, 4, 6, 8, 10] {
+                    let flag = u8::from(x == 10);
+                    let out = isolated_bytes(&vm, &[x, id]);
+                    assert_eq!(out, [flag, id, if absolute { 254 + flag } else { flag }]);
+                    let skip = u16::from(out[2]) + if absolute { 0 } else { 254 };
+                    assert_eq!(skip + 1, if x == 10 { 256 } else { 255 });
+                    if id == 62 && (x == 10 || x == 1) {
+                        let (actual, paid) = native(&raw, root.clone(), 120, &[x, id]);
+                        assert_eq!(actual, out);
+                        assert_eq!(*fee.get_or_insert(paid - base), paid - base);
+                    }
+                }
+            }
+            let price = fee.unwrap() as f64;
+            let gain = envs
+                .iter()
+                .map(|e| recovery_value(e, &table, price, 35.))
+                .sum::<f64>()
+                / 2.;
+            println!("ROUTE24 slice={slice} absolute={absolute} price={price} gain={gain:.6}");
+        }
+    }
+}
