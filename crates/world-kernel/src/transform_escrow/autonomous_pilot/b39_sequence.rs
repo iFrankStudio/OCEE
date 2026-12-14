@@ -328,9 +328,12 @@ fn add_mass(dest: &mut Belief, x: Belief) {
     }
 }
 
-fn fixed_run(e: [f64; 2], table: &[u8], markets: usize) -> (Law, Vec<Belief>) {
-    let mut states = vec![[[0.; 2]; 2]; table.len() / 2];
-    states[0] = [[0.5; 2]; 2];
+fn advance_table(
+    e: [f64; 2],
+    table: &[u8],
+    markets: usize,
+    mut states: Vec<Belief>,
+) -> (Vec<Belief>, Vec<Belief>) {
     let mut totals = states.clone();
     for _ in 0..markets {
         let mut next = vec![[[0.; 2]; 2]; states.len()];
@@ -344,6 +347,14 @@ fn fixed_run(e: [f64; 2], table: &[u8], markets: usize) -> (Law, Vec<Belief>) {
         }
         states = next;
     }
+
+    (states, totals)
+}
+
+fn fixed_run(e: [f64; 2], table: &[u8], markets: usize) -> (Law, Vec<Belief>) {
+    let mut states = vec![[[0.; 2]; 2]; table.len() / 2];
+    states[0] = [[0.5; 2]; 2];
+    let (states, totals) = advance_table(e, table, markets, states);
     let law: Law = states
         .into_iter()
         .map(|s| s.map(|r| r[0] + r[1]))
@@ -481,7 +492,7 @@ fn sequence_native() {
     }
 }
 
-fn batch_program(table: &[u8], n: usize) -> Program {
+fn batch_program(table: &[u8], n: usize, resume: bool) -> Program {
     let mut p = compact_sampler(Some(table));
     let plan = p.functions[0]
         .blocks
@@ -491,10 +502,15 @@ fn batch_program(table: &[u8], n: usize) -> Program {
     let ins = |id, op| Instruction { id, op };
     let mut ops = vec![ins(10, literal(table)), ins(11, Op::ConstU32(0))];
     let mut state = 11;
+    if resume {
+        ops.push(ins(12, Op::ConstU32(1)));
+        ops.push(ins(13, Op::ByteAt(2, 12)));
+        state = 13;
+    }
     for i in 0..n as u32 {
         let k = 100 + 4 * i;
         ops.extend([
-            ins(k, Op::ConstU32(i + 1)),
+            ins(k, Op::ConstU32(i + 1 + u32::from(resume))),
             ins(k + 1, Op::ByteAt(2, k)),
             ins(k + 2, Op::Add(state, k + 1)),
             ins(k + 3, Op::ByteAt(10, k + 2)),
@@ -534,7 +550,7 @@ fn sequence_batch() {
                 fee,
                 &orders,
                 120,
-                batch_program(&table, n),
+                batch_program(&table, n, false),
                 Some(&tape),
             );
             assert_eq!(out, [state]);
@@ -585,5 +601,103 @@ fn sequence_scale() {
             }
         }
         println!("SCALE targets={targets} best={best:.5?}");
+    }
+}
+
+fn resume_fee(table: &[u8]) -> f64 {
+    let mut measured = None;
+    for fee in [8, 120] {
+        let tape: Vec<u8> = (0..32)
+            .map(|i| {
+                if fee == 8 {
+                    (i % 2) as u8
+                } else {
+                    ((i / 8) % 2) as u8
+                }
+            })
+            .collect();
+        let run = |votes: &[u8]| votes.iter().fold(0u8, |s, v| table[(s + v) as usize]);
+        let mut input = vec![run(&tape[..8])];
+        input.extend_from_slice(&tape[8..]);
+        let orders = orders(4);
+        let raw = paid_batch(Policy::Calibrate, 64, fee, &orders, 120);
+        let (batch, out) = execute_batch(
+            Policy::Calibrate,
+            64,
+            fee,
+            &orders,
+            120,
+            batch_program(table, 24, true),
+            Some(&input),
+        );
+        assert_eq!(out, [run(&tape)]);
+        assert_eq!(raw.path, batch.path);
+        assert_eq!(raw.costs, batch.costs);
+        let price = batch.total() as f64 - raw.total() as f64;
+        assert_eq!(*measured.get_or_insert(price), price);
+    }
+    measured.unwrap()
+}
+
+fn initial_states(table: &[u8]) -> Vec<Belief> {
+    let mut states = vec![[[0.; 2]; 2]; table.len() / 2];
+    states[0] = [[0.5; 2]; 2];
+    states
+}
+
+#[test]
+fn sequence_continue() {
+    let law = market(256);
+    let e = classifier(&law);
+    let table = fixed_table(e);
+    let fee = resume_fee(&table);
+    let menu = menus(&law);
+    let initial = initial_states(&table);
+    let (prefix, _) = advance_table(e, &table, 8, initial.clone());
+    let (full, _) = advance_table(e, &table, 32, initial);
+    let mut check = vec![[[0.; 2]; 2]; full.len()];
+    let mut branches = vec![];
+    for (i, s) in prefix.into_iter().enumerate() {
+        let mass = s.iter().flatten().sum::<f64>() / 2.;
+        if mass == 0. {
+            continue;
+        }
+        let mut start = vec![[[0.; 2]; 2]; full.len()];
+        start[i] = s;
+        let (end, _) = advance_table(e, &table, 24, start);
+        for (dest, x) in check.iter_mut().zip(&end) {
+            add_mass(dest, *x);
+        }
+        let score = |states: &[Belief]| {
+            let x: Law = states.iter().map(|s| s.map(|r| r[0] + r[1])).collect();
+            evaluate_history(&menu, &x, &x).mean
+        };
+        let stop = score(&[s]);
+        let read = score(&end);
+        assert!(read + 1e-10 >= stop);
+        branches.push((mass, stop, read));
+    }
+    for (x, y) in check
+        .iter()
+        .flatten()
+        .flatten()
+        .zip(full.iter().flatten().flatten())
+    {
+        assert!((x - y).abs() < 1e-10);
+    }
+    for targets in [128., 192., 256., 432., 512., 1024.] {
+        let (mut early, mut all, mut optional, mut prob) = (-182., -182., -182., 0.);
+        for &(mass, stop, read) in &branches {
+            let a = targets * stop;
+            let b = targets * read - fee * mass;
+            early += a;
+            all += b;
+            optional += a.max(b);
+            if b > a {
+                prob += mass;
+            }
+        }
+        assert!(optional + 1e-9 >= early.max(all));
+        println!("CONT targets={targets} fee={fee} prob={prob:.6} early={early:.5} all={all:.5} optional={optional:.5} chosen={:.5}",optional.max(0.));
     }
 }
