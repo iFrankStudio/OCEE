@@ -984,7 +984,8 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
     println!("SUPPORT signal={signal:?}");
     let mut early = vec![];
     let mut baseline = 0.;
-    for n in [0, 8, 32, 128, 512] {
+    let mut stages = vec![];
+    for n in [0, 8, 32, 64, 96, 128, 512] {
         let counts = support_counts(signal, n);
         let mut stats = [Risk::default(); 6];
         let mut learned_rows = vec![];
@@ -1068,6 +1069,16 @@ fn prior_learning(rows: &[PolicyPair], signal: [f64; 2]) {
             .sum();
         let value = baseline - stats[2].regret - stats[2].extra + accepted;
         println!("ARCHIVE n={n} gain={value:.6}");
+        if (32..=128).contains(&n) {
+            stages.push(archiving::Stage::new(
+                learned_rows.clone(),
+                gate,
+                counts.clone(),
+            ));
+            if n == 128 {
+                archiving::stopping(&stages, rows[50][1]);
+            }
+        }
         if n == 32 {
             early = learned_rows.clone();
             assert_eq!(gate, Some((17, 17)));

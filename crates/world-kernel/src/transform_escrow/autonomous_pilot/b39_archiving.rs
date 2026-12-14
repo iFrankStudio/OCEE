@@ -430,3 +430,127 @@ fn archive_carry() {
         }
     }
 }
+
+pub(super) struct Stage {
+    rule: Vec<PolicyPair>,
+    actions: Vec<u8>,
+    likelihood: Vec<Vec<f64>>,
+}
+
+impl Stage {
+    pub(super) fn new(
+        rule: Vec<PolicyPair>,
+        gate: Option<(usize, usize)>,
+        likelihood: Vec<Vec<f64>>,
+    ) -> Self {
+        let actions = (0..rule.len())
+            .map(|k| u8::from(gate.is_some_and(|(l, h)| l <= k && k <= h)))
+            .collect();
+        Self {
+            rule,
+            actions,
+            likelihood,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Return {
+    net: f64,
+    buy: f64,
+    wrong: f64,
+    rounds: f64,
+}
+
+impl Return {
+    fn add(&mut self, w: f64, x: Self) {
+        self.net += w * x.net;
+        self.buy += w * x.buy;
+        self.wrong += w * x.wrong;
+        self.rounds += w * x.rounds;
+    }
+}
+
+pub(super) fn stopping(stages: &[Stage], base: [f64; 2]) {
+    let draw = &stages[0].likelihood;
+    for (mode, fees) in [
+        ("short", [114., 96., 96., 137.]),
+        ("frozen", [114., 96., 96., 137.]),
+        ("commit", [114., 96., 96., 137.]),
+        ("free", [114., 96., 96., 137.]),
+        ("priced", [114., 137., 137., 137.]),
+    ] {
+        let mut future: Vec<Vec<Return>> = vec![];
+        for (idx, stage) in stages.iter().enumerate().rev() {
+            let mut current = vec![];
+            let mut keep = vec![];
+            for (k, &rule) in stage.rule.iter().enumerate() {
+                let action = stage.actions[k];
+                let mut stop = vec![];
+                let mut extend = vec![];
+                let mut diff = 0.;
+                for (i, prob) in draw.iter().enumerate() {
+                    let p = i as f64 / 100.;
+                    let mut end = Return {
+                        net: mix(rule[action as usize], p) - mix(base, p) - fees[idx],
+                        rounds: 1.,
+                        ..Return::default()
+                    };
+                    if action == 1 {
+                        end.buy = 1.;
+                        if advantage(rule, p) < 0. {
+                            end.wrong = 1.;
+                        }
+                    }
+                    stop.push(end);
+                    if !future.is_empty() {
+                        let mut next = Return {
+                            net: -fees[idx],
+                            rounds: 1.,
+                            ..Return::default()
+                        };
+                        for (j, &w) in prob.iter().enumerate() {
+                            next.add(w, future[k + j][i]);
+                        }
+                        diff += stage.likelihood[i][k] * (next.net - end.net);
+                        extend.push(next);
+                    }
+                }
+                let renew = idx < 3
+                    && match mode {
+                        "short" => false,
+                        "frozen" => idx > 0 || REPRICED.contains(&k),
+                        "commit" => idx > 0 || diff > 0.,
+                        _ => diff > 0.,
+                    };
+                if renew {
+                    keep.push(k);
+                }
+                current.push(if renew { extend } else { stop });
+            }
+            if idx == 0 || (idx < 3 && matches!(mode, "free" | "priced")) {
+                println!("KEEP mode={mode} stage={idx} ids={keep:?}");
+            }
+            future = current;
+        }
+        let mut ends = [Return::default(); 2];
+        for (i, dist) in draw.iter().enumerate() {
+            let p = i as f64 / 100.;
+            for (s, w) in ends.iter_mut().zip([2. * (1. - p), 2. * p]) {
+                for (k, &prob) in dist.iter().enumerate() {
+                    s.add(w * prob / 101., future[k][i]);
+                }
+            }
+        }
+        let net = (ends[0].net + ends[1].net) / 2.;
+        let depth = (ends[0].rounds + ends[1].rounds) / 2.;
+        if mode == "short" {
+            assert!((net - 131.659156).abs() < 1e-5);
+        }
+        println!(
+            "STOP18 mode={mode} net={net:.5} depth={depth:.5} ends={:.5?} harm={:.5?}",
+            ends.map(|s| s.net),
+            ends.map(|s| s.wrong / s.buy)
+        );
+    }
+}
