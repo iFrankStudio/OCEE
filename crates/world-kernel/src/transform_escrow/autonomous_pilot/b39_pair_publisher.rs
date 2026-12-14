@@ -533,3 +533,6 @@ fn measure_publisher(mode: Mode, cases: &[(u64, Race)]) {
         println!("B39_VM_RETRY bound={bound} metadata={metadata} base={base} history_A={history} race={race:?} conflicts={conflicts} failed_vm_A={failure_vm} committed={published} total_A={} step={}",t.fees,t.w.state.step);
     }
 }
+
+#[path = "b39_publication_loop.rs"]
+mod cycles;
