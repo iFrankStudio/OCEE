@@ -65,3 +65,56 @@ foreach($m in 1,2,4,8,16,32,64){
 ## 14d VM 以旧记录选择是否继续
 
 冻结 m=8、16 段、两候选风险。每期至少五对翻转指示一致才判共享。给定前后分类，每段更新不一致计数，超过 3 饱和为 4。最后按 14c 条件净收益是否为正决定是否开启 13v 的取样程序。试验程序只知道固定批次位置，所有数据只来自实付报价字节。用两条具有 3 与 4 次分类不一致的 1024 批历史在隔离 VM 中全程执行，边界处比较独立参考计数。用原生执行覆盖各类表与普通累加的高低价，测单位增量、外推整段成本；不把隔离历史计作原生。
+
+## 14e 每段保留一位时如何少丢信息
+
+只用每期八对的实付一致数量。按共享型、重抽型下两期计数联合概率，对每种计数组合计算 ε=0.1 相对 ε=0 的似然比。枚举似然比单阈值，把每段压成风险信号位，再对 16 段按同一经济目标更新。以 14d 两次硬分类为基线，检查相同记录数、相同位数下的免费历史期望增益。这里只比较单阈值家族，非全局最优声明。
+
+```powershell
+function Measure-RiskEvidence([double]$low,[double]$high,[int]$n){
+    $a=3148.228492110646
+    $b=-3942.4966572547933
+    $gain=$mass=$on=0.0
+    $logChoose=0.0
+    $cut=-1
+    foreach($j in 0..$n){
+        $stable=[math]::Exp($logChoose+$j*[math]::Log($low)+($n-$j)*[math]::Log(1-$low))
+        $fragile=[math]::Exp($logChoose+$j*[math]::Log($high)+($n-$j)*[math]::Log(1-$high))
+        $post=0.1/(1+[math]::Exp($j*[math]::Log($low/$high)+($n-$j)*[math]::Log((1-$low)/(1-$high))))
+        if([double]::IsNaN($post)){throw 'Undefined posterior'}
+        if($j -eq 0){$min=$post}
+        $mass+=($stable+$fragile)/2
+        $v=($stable*$a+$fragile*$b)/2
+        if($v -gt 0){$gain+=$v;$on+=($stable+$fragile)/2;$cut=$j}
+        if($j -lt $n){$logChoose+=[math]::Log(($n-$j)/($j+1))}
+    }
+    if([math]::Abs($mass-1) -gt 1e-8 -or $gain -gt $a/2){throw 'Bounds'}
+    [pscustomobject]@{gain=$gain;cut=$cut;on=$on;low=$low;high=$high}
+}
+$choose=1,8,28,56,70,56,28,8,1
+$joint=foreach($i in 0..8){
+    foreach($j in 0..8){
+        $a=[math]::Pow(2,$i)/6561
+        $b=[math]::Pow(2,$j)/6561
+        $stable=($a*$b+1/65536)/2
+        $switch=($a+$b)/512
+        $ratio=0.9+0.1*$switch/$stable
+        $w=$stable*$choose[$i]*$choose[$j]
+        [pscustomobject]@{i=$i;j=$j;w=$w;alt=$w*$ratio;key=[math]::Round($ratio,12)}
+    }
+}
+foreach($field in 'w','alt'){
+    if([math]::Abs(($joint | Measure-Object $field -Sum).Sum-1) -gt 1e-10){throw 'Joint mass'}
+}
+$results=foreach($key in ($joint.key | Sort-Object -Unique)){
+    $flag=@($joint | Where-Object key -ge $key)
+    if($flag.Count -eq 81){continue}
+    $row=Measure-RiskEvidence ($flag | Measure-Object w -Sum).Sum ($flag | Measure-Object alt -Sum).Sum 16
+    $row | Add-Member -NotePropertyName threshold -NotePropertyValue $key -PassThru
+}
+$best=$results | Sort-Object gain -Descending | Select-Object -First 1
+$best
+foreach($i in 0..8){
+    Write-Host $i (($joint | Where-Object i -eq $i | ForEach-Object {[int]($_.key -ge $best.threshold)}) -join '')
+}
+```
