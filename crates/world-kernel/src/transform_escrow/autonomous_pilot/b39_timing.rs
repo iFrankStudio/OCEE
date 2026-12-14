@@ -230,7 +230,7 @@ fn timing_bit() {
 
 // IDs 0/1 install the original marginal/recheck program. 2/3 additionally
 // measure this batch and return a new itinerary. No host-supplied mode labels.
-fn planner(policy: Policy) -> Program {
+fn planner(policy: Policy, protected: bool) -> Program {
     let mut root = timed(policy, true);
     let blocks = &mut root.functions[0].blocks;
     let done = blocks.iter_mut().find(|q| q.id == "done").unwrap();
@@ -238,7 +238,7 @@ fn planner(policy: Policy) -> Program {
     done.instructions.extend([
         Instruction {
             id: 20,
-            op: literal(&[0, 0, 0, 2]),
+            op: literal(&[0, 0, 0, if protected { 3 } else { 2 }]),
         },
         Instruction {
             id: 21,
@@ -264,7 +264,7 @@ fn planner(policy: Policy) -> Program {
     root
 }
 
-fn itinerary(positions: &[u8]) -> (String, i64) {
+fn itinerary(positions: &[u8], protected: bool) -> (String, i64) {
     let mut queue = std::collections::VecDeque::from([3u8]);
     let mut net = 0;
     let mut path = String::new();
@@ -276,12 +276,28 @@ fn itinerary(positions: &[u8]) -> (String, i64) {
             _ => panic!("unknown program"),
         };
         let batch = if id >= 2 {
-            let (batch, out) =
-                execute_batch(policy, 64, 8, &orders(pos), 120, planner(policy), Some(&[]));
+            let (batch, out) = execute_batch(
+                policy,
+                64,
+                8,
+                &orders(pos),
+                120,
+                planner(policy, protected),
+                Some(&[]),
+            );
             assert!(queue.is_empty());
             let k = if pos == 0 { 0 } else { 25 - pos };
             let choice = u8::from(k >= 4);
-            assert_eq!(out, [k, choice, choice, choice, choice + 2]);
+            assert_eq!(
+                out,
+                [
+                    k,
+                    choice,
+                    choice,
+                    choice,
+                    if protected { 3 } else { choice + 2 }
+                ]
+            );
             queue.extend(&out[1..]);
             batch
         } else {
@@ -299,7 +315,19 @@ fn timing_itinerary() {
         let positions: Vec<_> = (1..=9)
             .map(|n| if n >= first_early { 4 } else { 23 })
             .collect();
-        let (path, net) = itinerary(&positions);
+        let (path, net) = itinerary(&positions, false);
         println!("PLAN early={first_early} path={path} net={net} fixed=207");
+    }
+}
+
+#[test]
+fn timing_protected() {
+    for first_early in [10, 1, 5, 6, 2, 3, 4] {
+        let positions: Vec<_> = (1..=9)
+            .map(|n| if n >= first_early { 4 } else { 23 })
+            .collect();
+        let (path, net) = itinerary(&positions, true);
+        assert_eq!(path.bytes().step_by(4).collect::<Vec<_>>(), b"333");
+        println!("PROTECTED early={first_early} path={path} net={net} fixed=207");
     }
 }
