@@ -100,3 +100,7 @@ k(a+b)(H+L)/2 + (b−a)(H−L)(1−(1−2h)^k)/(4h)
 $env:RUST_MIN_STACK='16777216'
 cargo test --offline --locked -p ocee-world-kernel --lib cohort_policy -- --nocapture *> experiments/E001/local/B39-22a.log
 ~~~
+
+## 22b 等待样本和摊销期
+
+基线 b41d22f。总组数 64/128/256/512/1024/2048，逐组运行 21q，切换后才积累末份退出位。固定收集 2..128 个，完成后仅按退出总数决定剩余组是否继续运行。比较始终运行和永不运行。按 20p 每次 16、末笔 22 A；独立收费加 44。按二项尾概率计算预期剩余组数，未凑齐也扣费。组间路由和保管免费。报告首次转正总组数及最优固定方案，运行 cohort_policy。

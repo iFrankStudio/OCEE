@@ -1388,3 +1388,74 @@ fn cohort_policy_signal() {
         }
     }
 }
+
+// For each sample target n, sum P(at least n switches before group g).
+// This counts only future groups, never the group supplying the final bit.
+fn opportunities(p: f64, horizon: usize) -> Vec<[(f64, f64); 129]> {
+    let mut dist = [0.; 129];
+    dist[0] = 1.;
+    let mut history = vec![[(0., 0.); 129]];
+    for g in 1..=horizon {
+        let mut row = history[g - 1];
+        dist[128] += p * dist[127];
+        for i in (1..128).rev() {
+            dist[i] = (1. - p) * dist[i] + p * dist[i - 1];
+        }
+        dist[0] *= 1. - p;
+        let mut tail = 0.;
+        for n in (1..=128).rev() {
+            tail += dist[n];
+            row[n] = (row[n].0 + row[n].1, tail);
+            let paid = (g as f64 - row[n].0) * p;
+            assert!(paid <= n as f64 + 1e-8 && paid >= tail * n as f64 - 1e-8);
+        }
+        history.push(row);
+    }
+    history
+}
+
+#[test]
+fn cohort_policy_horizon() {
+    let (pay, sw, last) = cohort_inputs();
+    let histories = sw.map(|p| opportunities(p, 2048));
+    let mut candidates = vec![];
+    for n in 2..=128 {
+        let mut skip = [0.; 2];
+        for (k, w) in counts22(last, n).into_iter().enumerate() {
+            // Integer division in the VM must output a single bit.
+            if k > n / 2 {
+                candidates.push((n, k, skip));
+            }
+            for j in 0..2 {
+                skip[j] += w[j];
+            }
+        }
+    }
+    for price in [16., 60.] {
+        let mut first = true;
+        for g in 1..=2048 {
+            let mut best = (f64::NEG_INFINITY, 0, 0, 0., 0.);
+            for &(n, k, skip) in &candidates {
+                let mut gross = 0.;
+                let mut cost = 0.;
+                for j in 0..2 {
+                    let (remaining, finished) = histories[j][g][n];
+                    gross -= remaining * pay[j] * skip[j] / 2.;
+                    cost += ((g as f64 - remaining) * sw[j] * price + 6. * finished) / 2.;
+                }
+                if gross - cost > best.0 {
+                    best = (gross - cost, n, k, gross, cost);
+                }
+            }
+            if (first && best.0 > 0.) || [64, 128, 256, 512, 1024, 2048].contains(&g) {
+                println!(
+                    "LIFE22 price={price} g={g} net={:.4} n={} cut={} gross={:.4} cost={:.4}",
+                    best.0, best.1, best.2, best.3, best.4
+                );
+                if best.0 > 0. {
+                    first = false;
+                }
+            }
+        }
+    }
+}
