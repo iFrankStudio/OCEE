@@ -2,7 +2,9 @@ use super::*;
 
 // Single fixed edit. A second read only follows a failed CAS, and only
 // data-only changes may be merged. Both attempts use normal paid VM actions.
-fn publisher(mut p: Program) -> Program {
+const META: &str = "/sys/self-object/b39-rule-input-pair";
+
+fn publisher(mut p: Program, metadata: bool) -> Program {
     let b = |id| Param {
         id,
         ty: Type::Bytes,
@@ -25,30 +27,87 @@ fn publisher(mut p: Program) -> Program {
     for attempt in 0..2 {
         let mut prefix = vec![0];
         prefix.extend(Rule::FirstPlusLength.descriptor());
+        let source = if metadata { META } else { PAIR };
         before.push(block(
             format!("get{attempt}"),
             vec![b(0)],
-            vec![i(10, literal(PAIR.as_bytes()))],
+            vec![i(10, literal(source.as_bytes()))],
             Terminator::Yield {
                 call: WorldCall::ReadBinary,
                 args: vec![10],
-                next: format!("size{attempt}"),
+                next: if metadata {
+                    format!("status{attempt}")
+                } else {
+                    format!("size{attempt}")
+                },
                 next_args: vec![],
             },
         ));
+        if metadata {
+            before.push(block(
+                format!("status{attempt}"),
+                vec![b(2)],
+                vec![
+                    i(10, Op::ConstU32(0)),
+                    i(11, Op::ByteAt(2, 10)),
+                    i(12, Op::EqU32(10, 11)),
+                ],
+                guard(12, format!("decode{attempt}"), vec![2]),
+            ));
+            before.push(block(
+                format!("decode{attempt}"),
+                vec![b(2)],
+                vec![
+                    i(10, Op::ConstU32(1)),
+                    i(11, Op::Len(2)),
+                    i(12, Op::Sub(11, 10)),
+                    i(13, Op::Slice(2, 10, 12)),
+                    i(14, literal(b"version")),
+                    i(15, Op::JsonFieldU32(13, 14)),
+                    i(16, literal(b"bytes")),
+                    i(17, Op::JsonFieldBytes(13, 16)),
+                    i(18, literal(&[0])),
+                    i(19, Op::Concat(18, 17)),
+                    i(20, Op::ConstU32(u32::MAX)),
+                    i(21, Op::EqU32(15, 20)),
+                ],
+                // MAX is reserved for create-if-absent and cannot express an existing version.
+                Terminator::Branch {
+                    condition: 21,
+                    if_true: "invalid".into(),
+                    true_args: vec![],
+                    if_false: format!("size{attempt}"),
+                    false_args: vec![19, 15],
+                },
+            ));
+        }
+        let input = || {
+            if metadata {
+                vec![
+                    b(2),
+                    Param {
+                        id: 16,
+                        ty: Type::U32,
+                    },
+                ]
+            } else {
+                vec![b(2)]
+            }
+        };
+        let forward = || if metadata { vec![2, 16] } else { vec![2] };
         before.push(block(
             format!("size{attempt}"),
-            vec![b(2)],
+            input(),
             vec![
                 i(10, Op::Len(2)),
                 i(11, Op::ConstU32(203)),
                 i(12, Op::EqU32(10, 11)),
             ],
-            guard(12, format!("base{attempt}"), vec![2]),
+            guard(12, format!("base{attempt}"), forward()),
         ));
         before.push(block(
             format!("base{attempt}"),
-            vec![b(2)],
+            input(),
             vec![
                 i(10, Op::ConstU32(0)),
                 i(11, Op::ConstU32(11)),
@@ -56,20 +115,23 @@ fn publisher(mut p: Program) -> Program {
                 i(13, literal(&prefix)),
                 i(14, Op::EqBytes(12, 13)),
             ],
-            guard(14, format!("put{attempt}"), vec![2]),
+            guard(14, format!("put{attempt}"), forward()),
         ));
+        let mut merge = vec![
+            i(10, Op::ConstU32(11)),
+            i(11, Op::ConstU32(192)),
+            i(12, Op::Slice(2, 10, 11)),
+            i(13, literal(&Rule::First.descriptor())),
+            i(14, Op::Concat(13, 12)),
+            i(15, literal(PAIR.as_bytes())),
+        ];
+        if !metadata {
+            merge.push(i(16, Op::ConstU32(attempt)));
+        }
         before.push(block(
             format!("put{attempt}"),
-            vec![b(2)],
-            vec![
-                i(10, Op::ConstU32(11)),
-                i(11, Op::ConstU32(192)),
-                i(12, Op::Slice(2, 10, 11)),
-                i(13, literal(&Rule::First.descriptor())),
-                i(14, Op::Concat(13, 12)),
-                i(15, literal(PAIR.as_bytes())),
-                i(16, Op::ConstU32(attempt)),
-            ],
+            input(),
+            merge,
             Terminator::Yield {
                 call: WorldCall::Write,
                 args: vec![15, 14, 16],
@@ -113,20 +175,56 @@ enum Race {
     Once,
     Twice,
     OtherRule,
+    Burst,
 }
 
 #[test]
 fn s29_b39_depth_handoff_native_vm_pair_retry() {
-    let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
-    let root = publisher(packed_root(b39_runtime_repair_root(
-        &tool.content_hash().unwrap(),
+    measure_publisher(
+        false,
+        &[
+            (0, Race::None),
+            (0, Race::Once),
+            (0, Race::Twice),
+            (0, Race::OtherRule),
+        ],
+    );
+}
+
+#[test]
+fn s29_b39_depth_handoff_native_versioned_pair_retry() {
+    measure_publisher(
         true,
-    )));
-    for race in [Race::None, Race::Once, Race::Twice, Race::OtherRule] {
+        &[
+            (0, Race::None),
+            (0, Race::Burst),
+            (3, Race::None),
+            (3, Race::Burst),
+            (7, Race::None),
+            (7, Race::Burst),
+            (7, Race::OtherRule),
+            (7, Race::Twice),
+        ],
+    );
+}
+
+fn measure_publisher(metadata: bool, cases: &[(u64, Race)]) {
+    let tool = b39_local_total_dce(b39_local_scalar_cse(b39_wider_hoisted_prefix_batch(12)));
+    let root = publisher(
+        packed_root(b39_runtime_repair_root(&tool.content_hash().unwrap(), true)),
+        metadata,
+    );
+    for &(base, race) in cases {
         let mut t = Trial::install(root.clone(), tool.clone(), true);
         let mut data = original_input();
         let mut rule = Rule::FirstPlusLength;
         t.write(PAIR, packet(rule, &data));
+        let history_start = t.fees;
+        for _ in 0..base {
+            t.write(PAIR, packet(rule, &data));
+        }
+        let history = t.fees - history_start;
+        assert_eq!(t.w.state.objects[PAIR].version, base);
         t.write("/self/active", t.root.as_bytes().to_vec());
         let mut reads = 0;
         let mut writes = 0;
@@ -135,6 +233,7 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
         let mut conflicts = 0;
         let mut failure_vm = 0;
         let mut seen = vec![];
+        let mut observed = base;
         while t.w.state.step < 32 {
             let result = t.w.tick_autonomous(ORGANISM_ID);
             assert_eq!(result, t.replay.tick_autonomous(ORGANISM_ID));
@@ -146,8 +245,17 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
             }
             match action {
                 Some(Action::Read { key, .. }) => {
-                    assert_eq!(key, PAIR);
-                    assert_eq!(result.payload, packet(rule, &data));
+                    if metadata && !published {
+                        assert_eq!(key, META);
+                        observed = t.w.state.objects[PAIR].version;
+                        assert_eq!(
+                            serde_json::from_slice::<serde_json::Value>(&result.payload).unwrap(),
+                            serde_json::json!({"version":observed,"bytes":packet(rule,&data)})
+                        );
+                    } else {
+                        assert_eq!(key, PAIR);
+                        assert_eq!(result.payload, packet(rule, &data));
+                    }
                     reads += 1;
                     if !published {
                         assert_eq!(reads, writes + 1);
@@ -160,6 +268,10 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
                                 rule = Rule::Last;
                             }
                             t.write(PAIR, packet(rule, &data));
+                            if matches!(race, Race::Burst) {
+                                data[0] = 137;
+                                t.write(PAIR, packet(rule, &data));
+                            }
                         }
                     }
                 }
@@ -171,7 +283,10 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
                 }) => {
                     assert!(!published);
                     assert_eq!(key, PAIR);
-                    assert_eq!(expected_version, Some(writes as u64));
+                    assert_eq!(
+                        expected_version,
+                        Some(if metadata { observed } else { writes as u64 })
+                    );
                     assert_eq!(bytes, packet(Rule::First, &seen));
                     writes += 1;
                     if seen != data {
@@ -221,6 +336,7 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
             Race::Once => (4, 2, 1, true, 2),
             Race::Twice => (2, 2, 2, false, 2),
             Race::OtherRule => (2, 1, 1, false, 1),
+            Race::Burst => (4, 2, 1, true, 3),
         };
         assert_eq!(
             (
@@ -228,7 +344,7 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
                 writes,
                 conflicts,
                 published,
-                t.w.state.objects[PAIR].version
+                t.w.state.objects[PAIR].version - base
             ),
             expected
         );
@@ -240,6 +356,6 @@ fn s29_b39_depth_handoff_native_vm_pair_retry() {
             assert!(offsets.is_empty());
             t.check(vec![]);
         }
-        println!("B39_VM_RETRY race={race:?} conflicts={conflicts} failed_vm_A={failure_vm} committed={published} total_A={} step={}",t.fees,t.w.state.step);
+        println!("B39_VM_RETRY metadata={metadata} base={base} history_A={history} race={race:?} conflicts={conflicts} failed_vm_A={failure_vm} committed={published} total_A={} step={}",t.fees,t.w.state.step);
     }
 }
