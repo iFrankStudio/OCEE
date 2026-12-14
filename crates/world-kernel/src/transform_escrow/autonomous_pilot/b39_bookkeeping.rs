@@ -3033,3 +3033,144 @@ fn cohort_policy_store() {
         );
     }
 }
+
+fn wait_screen(delay: u32) -> Program {
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let ins = |id, op| Instruction { id, op };
+    let mut blocks = vec![Block {
+        id: "entry".into(),
+        params: vec![bytes(0)],
+        instructions: vec![ins(1, literal(b"/self/in"))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![1],
+            next: "route".into(),
+            next_args: vec![],
+        },
+    }];
+    let mut body = vec![
+        ins(10, Op::ConstU32(1)),
+        ins(11, Op::ByteAt(2, 10)),
+        ins(12, Op::ConstU32(10)),
+        ins(13, Op::Div(11, 12)),
+        ins(14, Op::PackByte(13)),
+        ins(20, Op::ConstU32(2)),
+        ins(25, Op::Slice(2, 20, 10)),
+        ins(26, Op::Concat(14, 25)),
+    ];
+    let terminator = if delay == 0 {
+        Terminator::Return { value: 26 }
+    } else {
+        body.extend([
+            ins(27, Op::ConstU32(0)),
+            ins(28, literal(&[])),
+            ins(29, Op::ConstU32(delay)),
+            ins(30, Op::Add(29, 13)),
+        ]);
+        Terminator::Yield {
+            call: WorldCall::WaitLocal,
+            args: vec![27, 28, 30],
+            next: "awake".into(),
+            next_args: vec![26],
+        }
+    };
+    blocks.push(Block {
+        id: "route".into(),
+        params: vec![bytes(2)],
+        instructions: body,
+        terminator,
+    });
+    if delay > 0 {
+        blocks.push(Block {
+            id: "awake".into(),
+            params: vec![bytes(31), bytes(32)],
+            instructions: vec![],
+            terminator: Terminator::Return { value: 31 },
+        });
+    }
+    let program = Program {
+        format_version: 1,
+        entry_function: "main".into(),
+        functions: vec![Function {
+            name: "main".into(),
+            args: vec![Type::Bytes],
+            returns: Type::Bytes,
+            blocks,
+        }],
+    };
+    program.validate().unwrap();
+    program
+}
+
+#[test]
+fn cohort_policy_wait() {
+    for x in [1, 10] {
+        let mut baseline = 0;
+        for delay in [0, 1, 15, 63] {
+            let root = wait_screen(delay);
+            let mut w = routing_world(true);
+            let hash = root.content_hash().unwrap();
+            let mut setup = 0;
+            for (key, bytes) in [
+                ("/self/in".to_string(), vec![x, 62]),
+                (format!("/self/versions/{hash}"), root.canonical_bytes()),
+                ("/self/active".to_string(), hash.into_bytes()),
+            ] {
+                let t = w.tick(Some(Action::Write {
+                    actor: ORGANISM_ID,
+                    key,
+                    bytes,
+                    expected_version: None,
+                }));
+                assert_eq!(t.code, Code::Ok);
+                setup += t.gas_charged + t.vm_gas_charged;
+            }
+            let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+            let mut runtime = 0;
+            let mut waiting = 0;
+            let flag = u8::from(x == 10);
+            let duration = if delay == 0 {
+                0
+            } else {
+                delay + u32::from(flag)
+            };
+            for step in 0..70 {
+                if step == 2 + duration / 2 {
+                    replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+                }
+                let asleep = w.state.organisms[&ORGANISM_ID].local_wait.is_some();
+                let t = w.tick_autonomous(ORGANISM_ID);
+                assert_eq!(t, replay.tick_autonomous(ORGANISM_ID));
+                assert_eq!(t.code, Code::Ok);
+                runtime += t.gas_charged + t.vm_gas_charged;
+                if asleep {
+                    waiting += 1;
+                    assert_eq!(t.payload, [if waiting == duration { 0 } else { 2 }]);
+                }
+                if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+                    break;
+                }
+            }
+            assert_eq!(waiting, duration);
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::Bytes(vec![flag, 62]))
+            );
+            assert_eq!(w.snapshot_json(), replay.snapshot_json());
+            assert_eq!(
+                w.state.nodes[&NodeId::A].gas_available,
+                3000 - setup - runtime
+            );
+            if delay == 0 {
+                baseline = runtime;
+            }
+            println!(
+                "WAIT24 x={x} d={duration} setup={setup} runtime={runtime} extra={}",
+                runtime - baseline
+            );
+        }
+    }
+}

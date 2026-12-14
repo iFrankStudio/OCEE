@@ -192,3 +192,7 @@ cargo test --offline --locked -p ocee-world-kernel --lib cohort_policy -- --noca
 基线 dac7066。沿用 committed table escrow，128 tick 一个 epoch。原生 Action 对照 /self/in 一字节终态和二字节附带状态、另存独立一字节。在 0/64/255 空 tick 后读出，中途快照重放，分别核对写入、空等和读取的扣费。这里只比较存储动作，空 tick 不代表真实合同。独立存取另收费时重算 24a；同一批次的已计入输入不得重复扣。运行 cohort_policy_store。
 
 24b 修订。首次 255 空 tick 后读取返回 Gas，前两档成功。resources.rs 的 grant_epoch_if_needed 在此类世界的第二周期开始只保留交易所得。保留无收入读取失败为负对照，再由试验夹具按已知订单完成一次原生交付，核对 100 A 入账后重跑全部三档。交付单独列账。原始日志 24b，复测 24b2。
+
+## 24c 主动等待与携带状态
+
+基线 5165a3a。使用内核可选 local_wait 世界，VM 读 /self/in，按终态选择等待 D 或 D+1 tick，转发退出位和状态，醒来返回。D=1/15/63，覆盖未退出和退出，和同一读取及输出但无等待对照，冷启动安装分开。每条轨迹重放且中途快照恢复，核对余额、等待时长与状态。tick 不是合同，不能把 WaitLocal 当作继续做合同的后台时钟。运行 cohort_policy_wait。
