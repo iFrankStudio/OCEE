@@ -4613,3 +4613,183 @@ fn cohort_policy_burst() {
         }
     }
 }
+
+fn streak_screen(cap: u32) -> Program {
+    let mut root = delay_screen(true);
+    let blocks = &mut root.functions[0].blocks;
+    let counter = || Param {
+        id: 40,
+        ty: Type::U32,
+    };
+    for block in blocks.iter_mut() {
+        match (&*block.id, &mut block.terminator) {
+            ("entry", Terminator::Jump { args, .. }) => args.push(1),
+            ("head", Terminator::RepeatBounded { body_args, .. }) => {
+                block.params.push(counter());
+                body_args.push(40);
+            }
+            ("read", Terminator::Yield { next_args, .. }) => {
+                block.params.push(counter());
+                next_args.push(40);
+            }
+            (
+                "check",
+                Terminator::Branch {
+                    if_false,
+                    false_args,
+                    ..
+                },
+            ) => {
+                block.params.insert(10, counter());
+                *if_false = "late".into();
+                false_args.push(40);
+            }
+            ("first" | "last", Terminator::Branch { true_args, .. }) => true_args.push(1),
+            ("end" | "off", _) => (),
+            _ => unreachable!(),
+        }
+    }
+    let params = blocks
+        .iter()
+        .find(|b| b.id == "head")
+        .unwrap()
+        .params
+        .clone();
+    let mut forward: Vec<_> = (1..=10).collect();
+    forward.push(41);
+    blocks.push(Block {
+        id: "late".into(),
+        params,
+        instructions: vec![
+            Instruction {
+                id: 41,
+                op: Op::Add(40, 2),
+            },
+            Instruction {
+                id: 42,
+                op: Op::ConstU32(cap),
+            },
+            Instruction {
+                id: 43,
+                op: Op::EqU32(41, 42),
+            },
+        ],
+        terminator: Terminator::Branch {
+            condition: 43,
+            if_true: "off".into(),
+            true_args: vec![],
+            if_false: "head".into(),
+            false_args: forward,
+        },
+    });
+    root.validate().unwrap();
+    root
+}
+
+// n successful publications, k consecutive misses. Terminal misses
+// branch directly to off, saving one trip through the loop header.
+fn streak_value(rows: &[Flow24], p: f64, rho: f64, cap: usize, setup: f64, price: f64) -> f64 {
+    let mut live = vec![vec![0.; cap]; 61];
+    live[1][0] = 1.;
+    let mut next = live.clone();
+    let mut done = [0.; 61];
+    let mut cost = 0.;
+    for attempt in 1..60 {
+        for row in &mut next {
+            row.fill(0.);
+        }
+        for n in 1..=attempt {
+            let eligible = rows[n].groups - rows[n - 1].groups;
+            for k in 0..cap {
+                let w = live[n][k];
+                let late = if attempt == 1 {
+                    p
+                } else {
+                    p * (1. - rho) + if k > 0 { rho } else { 0. }
+                };
+                next[n + 1][0] += w * (1. - late);
+                if k + 1 == cap {
+                    done[n] += w * late;
+                    cost += w * late * eligible * (price - 1.);
+                } else {
+                    next[n][k + 1] += w * late;
+                    cost += w * late * eligible * price;
+                }
+            }
+        }
+        std::mem::swap(&mut live, &mut next);
+    }
+    let first = 1. - (EXIT_PROBS[0][0] + EXIT_PROBS[0][1]) / 2.;
+    for n in 1..=60 {
+        done[n] += live[n].iter().sum::<f64>();
+        let row = rows[n - 1];
+        cost += done[n]
+            * ((setup + 16.) * row.entered
+                + (14. + 7. * first) * row.groups
+                + 2. * (row.entered - row.finished)
+                - row.gross);
+    }
+    assert!((done.iter().sum::<f64>() - 1.).abs() < 1e-9);
+    -cost
+}
+
+#[test]
+fn cohort_policy_streak() {
+    let rows = [0., 0.0005].map(|f| stream_flow(&Pause::new(f)));
+    let cases = [0.01, 0.05, 0.1];
+    let mut best = [(f64::NEG_INFINITY, 0); 3];
+    let mut free = best;
+    for cap in [1, 2, 3, 4, 5, 8, 60] {
+        let (setup, price) = match cap {
+            1 => (208., 7.),
+            60 => (209., 7.),
+            _ => {
+                let root = streak_screen(cap as u32);
+                let bill = |trace: &[(u8, u8, Option<u8>)], out| {
+                    run_delayed(root.clone(), true, trace, out)
+                };
+                let mut trace = vec![(1, 1, Some(0))];
+                let old = (1, 1, None);
+                trace.extend(vec![old; cap]);
+                let (setup, quit) = bill(&trace, KEEP);
+                let price = (quit + 1 - 16 - 18 - 2) / cap as u64;
+                assert_eq!(quit, 16 + 18 + cap as u64 * price - 1 + 2);
+                trace.pop();
+                trace.push((1, 1, Some(1)));
+                trace.extend(vec![old; cap - 1]);
+                trace.extend([(1, 1, Some(2)), (1, 1, Some(3))]);
+                assert_eq!(
+                    bill(&trace, SWITCH_RULE),
+                    (setup, 16 + 4 * 18 + 2 * (cap as u64 - 1) * price)
+                );
+                let mut full = (0..59).map(|i| (10, 1, Some(i))).collect::<Vec<_>>();
+                full.push((10, 1, None));
+                assert_eq!(bill(&full, KEEP), (setup, 16 + 59 * 11 + price + 2));
+                (setup as f64, price as f64)
+            }
+        };
+        for (i, p) in cases.into_iter().enumerate() {
+            let mut net = 0.;
+            let mut ideal = 0.;
+            for env in &rows {
+                for rho in [0., 0.99] {
+                    let value = streak_value(env, p, rho, cap, setup, price);
+                    if cap == 1 || cap == 60 {
+                        assert!((value - burst_value(env, p, rho, cap == 60)).abs() < 1e-7);
+                    }
+                    net += value / 4.;
+                    ideal +=
+                        streak_value(env, p, rho, cap, if cap == 1 { 208. } else { 209. }, 7.) / 4.;
+                }
+            }
+            if net > best[i].0 {
+                best[i] = (net, cap);
+            }
+            if ideal > free[i].0 {
+                free[i] = (ideal, cap);
+            }
+            println!("STREAK24 cap={cap} setup={setup} price={price} p={p} net={net:.6} ideal={ideal:.6}");
+        }
+    }
+    println!("CHOICE24 best={best:.6?} free={free:.6?}");
+}
