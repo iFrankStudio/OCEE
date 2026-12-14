@@ -771,7 +771,7 @@ fn learn_quality(options: &[OptionPay], blind: f64, update: f64) {
             }
         }
         let (net, reads) = next[0];
-        let (opt, buys, updates) = optional(&beliefs[..horizon], update);
+        let (opt, buys, updates) = optional(&beliefs[..horizon], update, options, blind);
         assert!(opt + 1e-8 >= net && opt <= ceiling * horizon as f64 + 1e-8);
         if update == 0. {
             assert!((opt - net).abs() < 1e-8);
@@ -882,7 +882,12 @@ fn oracle_without_updates(options: &[OptionPay], blind: f64, rates: [f64; 2]) ->
 }
 
 // Outcomes are expected gain, forecast purchases and paid feedback updates.
-fn optional(beliefs: &[Vec<(f64, f64)>], fee: f64) -> (f64, f64, f64) {
+fn optional(
+    beliefs: &[Vec<(f64, f64)>],
+    fee: f64,
+    options: &[OptionPay],
+    blind: f64,
+) -> (f64, f64, f64) {
     let horizon = beliefs.len();
     let mut next = vec![(0., 0., 0.); horizon + 1];
     let mut policy = Vec::new();
@@ -912,6 +917,9 @@ fn optional(beliefs: &[Vec<(f64, f64)>], fee: f64) -> (f64, f64, f64) {
     let (net, buys, updates) = next[0];
     assert!(updates <= buys + 1e-8 && buys <= horizon as f64 + 1e-8);
     if horizon == 64 {
+        if fee > 0. {
+            recheck::legacy(options, blind, beliefs, &policy, fee, net);
+        }
         let mut mass = vec![1.];
         let (mut value, mut orders, mut records) = (0., 0., 0.);
         for (n, learn) in policy.iter().rev().enumerate() {
@@ -940,3 +948,6 @@ fn optional(beliefs: &[Vec<(f64, f64)>], fee: f64) -> (f64, f64, f64) {
     }
     (net, buys, updates)
 }
+
+#[path = "b39_recheck.rs"]
+mod recheck;
