@@ -13,6 +13,7 @@ enum Strategy {
     Inspect,
     Learn,
     Compact,
+    Adaptive,
 }
 
 fn market_root(strategy: Strategy) -> Program {
@@ -271,6 +272,59 @@ fn market_root(strategy: Strategy) -> Program {
         vec![i(10, literal(b"code")), i(11, Op::JsonFieldString(2, 10))],
         Terminator::Return { value: 11 },
     ));
+    if strategy == Strategy::Adaptive {
+        // Thread the last paid price through the VM. Only verify sees a new receipt.
+        for q in &mut blocks {
+            match q.id.as_str() {
+                "start" | "load" | "done" => continue,
+                "cold" => q.instructions.push(i(90, Op::ConstU32(8))),
+                "restore" => q
+                    .instructions
+                    .extend([i(91, Op::ConstU32(32)), i(90, Op::ByteAt(2, 91))]),
+                _ => q.params.insert(0, u(90)),
+            }
+            let mut price = 90;
+            match q.id.as_str() {
+                "decide" => {
+                    // K / (floor(n/(n-c))+1) also handles K=0.
+                    q.instructions = vec![
+                        i(10, Op::Sub(80, 81)),
+                        i(11, Op::Div(80, 10)),
+                        i(12, Op::ConstU32(1)),
+                        i(13, Op::Add(11, 12)),
+                        i(14, Op::ConstU32(29)),
+                        i(15, Op::Add(90, 14)),
+                        i(16, Op::ConstU32(119)),
+                        i(17, Op::Div(16, 15)),
+                        i(18, Op::Div(17, 13)),
+                        i(19, Op::ConstU32(0)),
+                        i(20, Op::EqU32(18, 19)),
+                    ];
+                    q.terminator = branch(20, "source", carry(), "inspect", carry());
+                }
+                "inspect" => {
+                    if let Terminator::Yield { call, .. } = &mut q.terminator {
+                        *call = WorldCall::ReadMetered;
+                    }
+                }
+                "verify" => {
+                    // Metered header adds two u64s. Fee range 1..=128 fits a byte.
+                    q.instructions.iter_mut().find(|i| i.id == 12).unwrap().op = Op::ConstU32(49);
+                    q.instructions
+                        .extend([i(91, Op::ConstU32(1)), i(92, Op::ByteAt(2, 91))]);
+                    price = 92;
+                }
+                "remember" => {
+                    q.instructions.iter_mut().find(|i| i.id == 13).unwrap().id = 93;
+                    q.instructions
+                        .extend([i(94, Op::PackByte(90)), i(13, Op::Concat(93, 94))]);
+                    continue;
+                }
+                _ => {}
+            }
+            b39_visit_edges(q, |_, args| args.insert(0, price));
+        }
+    }
     let root = Program {
         format_version: 1,
         entry_function: "main".into(),
@@ -429,7 +483,7 @@ fn visit(root: &Program, index: u8, value: u8, previous: &[u8], fee: u64) -> Rec
     assert_eq!(lookup, !inspect || changed);
     let n = previous.first().copied().unwrap_or(0) + 1;
     let c = previous.get(1).copied().unwrap_or(0) + u8::from(changed);
-    assert_eq!(memory, [vec![n, c], vec![value; 29]].concat());
+    assert_eq!(memory[..31], [vec![n, c], vec![value; 29]].concat());
     Record {
         inspect,
         lookup,
@@ -488,6 +542,7 @@ fn market_probability() {
                         Strategy::Inspect => true,
                         Strategy::Learn => 119 * (n - c) > 36 * (n + 1),
                         Strategy::Compact => 3 * (n - c) > n,
+                        _ => unreachable!(),
                     };
                 assert_eq!(r.inspect, buy);
                 path.push(if !buy {
@@ -517,4 +572,56 @@ fn market_probability_boundary() {
     assert_eq!(&history[..2], &[15, 10]);
     assert!(visit(&market_root(Strategy::Learn), 15, 10, &history, 8).inspect);
     assert!(!visit(&compact, 15, 10, &history, 8).inspect);
+}
+
+#[test]
+fn market_price() {
+    for strategy in [Strategy::Compact, Strategy::Adaptive] {
+        let root = market_root(strategy);
+        for (name, tape, fees) in [
+            ("low", [1; 8], [8; 8]),
+            ("high", [1; 8], [120; 8]),
+            ("return", [1; 8], [8, 8, 120, 120, 8, 8, 8, 8]),
+            ("moving", TAPES[1].1, [8; 8]),
+        ] {
+            let mut history = vec![];
+            let mut total = 0;
+            let mut path = String::new();
+            let mut last = 8usize;
+            for (n, &v) in tape.iter().enumerate() {
+                let c = tape[..n]
+                    .windows(2)
+                    .filter(|pair| pair[0] != pair[1])
+                    .count();
+                let k = if strategy == Strategy::Compact {
+                    3
+                } else {
+                    119 / (29 + last)
+                };
+                let buy = k * (n - c) > n;
+                let r = visit(&root, n as u8, v, &history, fees[n]);
+                assert_eq!(r.inspect, buy);
+                if buy {
+                    last = fees[n] as usize;
+                }
+                if strategy == Strategy::Compact {
+                    assert_eq!(r.memory.len(), 31);
+                } else {
+                    assert_eq!(r.memory[31..], [last as u8]);
+                }
+                path.push(if !buy {
+                    'S'
+                } else if r.lookup {
+                    'M'
+                } else {
+                    'H'
+                });
+                total += r.cost;
+                history = r.memory;
+            }
+            println!(
+                "B39_PRICE strategy={strategy:?} tape={name} path={path} cost={total} credits=4800"
+            );
+        }
+    }
 }
