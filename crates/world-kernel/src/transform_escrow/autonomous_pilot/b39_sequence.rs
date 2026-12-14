@@ -14,20 +14,22 @@ fn classifier(law: &Law) -> [f64; 2] {
     [0, 1].map(|i| law.iter().filter(|x| x[0] >= x[1]).map(|x| x[i]).sum())
 }
 
-fn differences([u, v]: [f64; 2], r: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
-    let p = (u + v) / 2.;
-    let rate = (1. - r) * (u * (1. - u) + v * (1. - v)) + 2. * r * p * (1. - p);
-    let independent = count_law(n, rate);
+fn sequence_law([u, v]: [f64; 2], r: f64, n: usize, stride: usize) -> Vec<f64> {
     let emit = [[1. - u, u], [1. - v, v]];
-    let mut dist = vec![emit.map(|row| row.map(|x| 0.5 * x))];
+    let mut dist = vec![[[0.; 2]; 2]; stride + 1];
+    for h in 0..2 {
+        for bit in 0..2 {
+            dist[bit * stride][h][bit] = emit[h][bit] / 2.;
+        }
+    }
     for _ in 0..n {
-        let mut next = vec![[[0.; 2]; 2]; dist.len() + 1];
+        let mut next = vec![[[0.; 2]; 2]; dist.len() + 1 + stride];
         for (k, state) in dist.iter().enumerate() {
             for h in 0..2 {
                 for prev in 0..2 {
                     let w = (1. - r / 2.) * state[h][prev] + r / 2. * state[1 - h][prev];
                     for bit in 0..2 {
-                        next[k + (bit ^ prev)][h][bit] += w * emit[h][bit];
+                        next[k + (bit ^ prev) + bit * stride][h][bit] += w * emit[h][bit];
                     }
                 }
             }
@@ -35,6 +37,15 @@ fn differences([u, v]: [f64; 2], r: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
         dist = next;
     }
     let exact: Vec<f64> = dist.iter().map(|x| x.iter().flatten().sum()).collect();
+
+    exact
+}
+
+fn differences([u, v]: [f64; 2], r: f64, n: usize) -> (Vec<f64>, Vec<f64>) {
+    let p = (u + v) / 2.;
+    let rate = (1. - r) * (u * (1. - u) + v * (1. - v)) + 2. * r * p * (1. - p);
+    let independent = count_law(n, rate);
+    let exact = sequence_law([u, v], r, n, 0);
     assert!((exact.iter().sum::<f64>() - 1.).abs() < 1e-9);
     let mean: f64 = exact.iter().enumerate().map(|(i, x)| i as f64 * x).sum();
     assert!((mean - n as f64 * rate).abs() < 1e-9);
@@ -181,6 +192,53 @@ fn sequence_value() {
             println!(
                 "VALUE pairs={pairs} n={n} exact={correct:.6?} naive={naive:.6?} old={:.6}",
                 old.mean
+            );
+        }
+    }
+}
+
+fn joint_counts(emission: [f64; 2], n: usize) -> (Law, Law) {
+    let stride = n + 1;
+    let [a, b] = RATES.map(|r| sequence_law(emission, r, n, stride));
+    let mut votes = vec![[0.; 2]; n + 2];
+    let mut changes = vec![[0.; 2]; stride];
+    let mut joint = vec![];
+    for (i, (s, f)) in a.into_iter().zip(b).enumerate() {
+        if s + f == 0. {
+            continue;
+        }
+        let row = [s, f];
+        joint.push(row);
+        for h in 0..2 {
+            votes[i / stride][h] += row[h];
+            changes[i % stride][h] += row[h];
+        }
+    }
+    for (x, y) in changes.iter().zip(&training(emission, n)[0]) {
+        for h in 0..2 {
+            assert!((x[h] - y[h]).abs() < 1e-10);
+        }
+    }
+    (votes, joint)
+}
+
+#[test]
+fn sequence_votes() {
+    for pairs in [128, 256] {
+        let law = market(pairs);
+        let menu = menus(&law);
+        let e = classifier(&law);
+        for n in [4, 16, 64] {
+            let (votes, joint) = joint_counts(e, n);
+            let [changes, _] = training(e, n);
+            let metrics = [&changes, &votes, &joint]
+                .map(|x| (evaluate_history(&menu, x, x).mean, calibration(x, x).0));
+            for m in &metrics[..2] {
+                assert!(metrics[2].0 + 1e-9 >= m.0 && metrics[2].1 <= m.1 + 1e-9);
+            }
+            println!(
+                "VOTES pairs={pairs} n={n} groups={} metrics={metrics:.6?}",
+                joint.len()
             );
         }
     }
