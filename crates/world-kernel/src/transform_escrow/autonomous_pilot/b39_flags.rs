@@ -387,3 +387,111 @@ fn cohort_policy_short26() {
         assert!((v - reference).abs() < 1e-5);
     }
 }
+
+struct Flex26 {
+    value: f64,
+    action: u8,
+    children: Vec<Flex26>,
+}
+
+fn alternatives26(n: usize) -> Vec<Budget25> {
+    let study = DelayStudy::new(0.05);
+    let entry = entry25();
+    let returns = budget26(n, 0.).returns;
+    (2..=8)
+        .map(|k| Budget25 {
+            likelihood: [0., 0.001, 0.01, 0.05].map(|d| changes25(&study, entry, d, k)),
+            cost: (15 * k - 1) as f64,
+            returns,
+        })
+        .collect()
+}
+
+fn flexible26(options: &[Budget25], w: [f64; 4], left: usize, switch: f64) -> Flex26 {
+    let stop = options[0].plan(w, 0);
+    let mut best = Flex26 {
+        value: stop.net,
+        action: stop.action,
+        children: vec![],
+    };
+    if left == 0 {
+        return best;
+    }
+    for option in options {
+        let mut value = -w.iter().sum::<f64>() * (option.cost + if left < 3 { switch } else { 0. });
+        let mut children = vec![];
+        for c in 0..option.likelihood[0].len() {
+            let child = flexible26(
+                options,
+                [0, 1, 2, 3].map(|j| w[j] * option.likelihood[j][c]),
+                left - 1,
+                switch,
+            );
+            value += child.value;
+            children.push(child);
+        }
+        if value > best.value {
+            best = Flex26 {
+                value,
+                action: 0,
+                children,
+            };
+        }
+    }
+    best
+}
+
+struct Audit26 {
+    mass: f64,
+    net: f64,
+    sizes: [f64; 9],
+}
+
+impl Audit26 {
+    fn visit(&mut self, node: &Flex26, options: &[Budget25], w: [f64; 4], spent: f64, switch: f64) {
+        let k = node.children.len();
+        if k == 0 {
+            for j in 0..4 {
+                self.mass += w[j];
+                self.net += w[j] * (options[0].returns[j][node.action as usize] - spent);
+            }
+        } else {
+            self.sizes[k] += w.iter().sum::<f64>();
+            let cost = spent + options[k - 2].cost + if spent > 0. { switch } else { 0. };
+            for (c, child) in node.children.iter().enumerate() {
+                let p = [0, 1, 2, 3].map(|j| w[j] * options[k - 2].likelihood[j][c]);
+                self.visit(child, options, p, cost, switch);
+            }
+        }
+    }
+}
+
+#[test]
+fn cohort_policy_flexible26() {
+    let prior = [0.25; 4];
+    for n in [384, 512, 640, 1024] {
+        let options = alternatives26(n);
+        let mut fixed = (0., 0);
+        for (i, opt) in options.iter().enumerate() {
+            let value = opt.plan(prior, 3).net;
+            if value > fixed.0 {
+                fixed = (value, i + 2);
+            }
+        }
+        let tree = flexible26(&options, prior, 3, 0.);
+        let mut check = Audit26 {
+            mass: 0.,
+            net: 0.,
+            sizes: [0.; 9],
+        };
+        check.visit(&tree, &options, prior, 0., 0.);
+        assert!((check.mass - 1.).abs() < 1e-9 && (check.net - tree.value).abs() < 1e-7);
+        assert!(tree.value + 1e-8 >= fixed.0);
+        println!(
+            "FLEX26 n={n} first={} fixed={fixed:.5?} extra={:.6} sizes={:.5?}",
+            tree.children.len(),
+            tree.value - fixed.0,
+            &check.sizes[2..]
+        );
+    }
+}
