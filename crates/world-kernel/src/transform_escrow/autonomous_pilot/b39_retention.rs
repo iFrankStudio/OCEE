@@ -1064,3 +1064,57 @@ fn retention_receipts() {
         }
     }
 }
+
+fn stable_variance(obs: &Channels) -> impl Fn(usize) -> f64 {
+    let mut kernel = [[[0.; 2]; 2]; 4];
+    for (i, matrix) in kernel.iter_mut().enumerate() {
+        for (src, rows) in obs.iter().enumerate() {
+            for &(dst, p) in rows {
+                matrix[src][dst] += 2. * p[i / 2] * p[i % 2] / (p[0] + p[1]);
+            }
+        }
+    }
+    move |n| {
+        let mut moment = 0.;
+        for m in &kernel {
+            let mut w = [0.25, 0.];
+            for _ in 0..n {
+                w = [0, 1].map(|d| w[0] * m[0][d] + w[1] * m[1][d]);
+            }
+            moment += w[0] + w[1];
+        }
+        moment - 1.
+    }
+}
+
+#[test]
+fn retention_receipt_price() {
+    let v = alternatives();
+    let switch = observation_channels(0).map(|rows| rows.into_iter().find(|r| r.0 == 1).unwrap().1);
+    let [a, b] = [0., 0.5].map(|h| feedback(h, v, switch, 64).0);
+    let mean = a + b;
+    assert!(mean > 0. && b < 0.);
+    for d in 0..3 {
+        let obs = receipt_channels(d);
+        let var = stable_variance(&obs);
+        let s = Process::Rate(0.);
+        assert!((var(64) + 1. - inner(&obs, s, s, 64)).abs() < 1e-9);
+        let cap = |n| (((mean * mean + a * a * var(n)).sqrt() - mean) / 4.).min(-b / 2.);
+        let (mut lo, mut hi) = (0, 65536);
+        while hi - lo > 1 {
+            let mid = (hi + lo) / 2;
+            if cap(mid) < 3. {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        assert!(cap(lo) < 3. && cap(hi) >= 3.);
+        println!(
+            "CAP d={d} values={:?} first={hi} prev={} now={}",
+            [64, 4096, 16384, 65536].map(cap),
+            cap(lo),
+            cap(hi)
+        );
+    }
+}
