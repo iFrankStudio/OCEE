@@ -273,18 +273,26 @@ impl Policy<'_> {
     }
 }
 
-fn trial(
-    b: &Bundle,
-    group: Group,
-    phase: u8,
-    donor: Option<&Tool>,
-    remove: bool,
-) -> (String, Option<Tool>, (u64, u64, u64, usize)) {
-    let (family, seed, limit, index) = if phase == 0 {
-        (Family::P1, 7, DISCOVERY, 1)
-    } else {
-        (Family::P2, 25, TRANSFER, 2)
+type Initial = (u64, u64, u64, usize);
+type Trial = (String, Option<Tool>, Initial);
+#[derive(Clone, Copy, Debug)]
+enum Stage {
+    Discovery,
+    Same,
+    Cross,
+    Repair,
+    Reuse,
+}
+fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: bool) -> Trial {
+    use Stage::*;
+    let (family, seed, phase, index, input): (Family, u64, u8, usize, &[u8]) = match stage {
+        Discovery => (Family::P1, 7, 0, 1, &[]),
+        Same => (Family::P1, 25, 1, 1, &[5, 9, 3, 1]),
+        Cross => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
+        Repair => (Family::P2, 8, 2, 2, &[6, 2, 7]),
+        Reuse => (Family::P2, 26, 3, 2, &[17, 4, 2, 1, 9]),
     };
+    let limit = if phase == 0 { DISCOVERY } else { TRANSFER };
     let mut w = World::with_protocol(
         Config {
             seed,
@@ -303,14 +311,14 @@ fn trial(
     }
     write(&mut w, ACTIVE, b.hashes[0].as_bytes().to_vec());
     let mut task: TransformTask = serde_json::from_slice(&w.state.objects[TASK].bytes).unwrap();
-    if phase == 1 {
-        task.held_out_input = vec![5, 9, 3, 1];
+    if phase > 0 {
+        task.held_out_input = input.to_vec();
         w.state.objects.get_mut(TASK).unwrap().bytes = serde_json::to_vec(&task).unwrap();
     }
     let fresh = w.state_hash();
     write(&mut w, MODE, policy.flags.clone());
     let before = gas(&w);
-    assert_eq!(donor.is_some(), phase == 1 && group == Group::D);
+    assert_eq!(donor.is_some(), phase > 0 && group == Group::D);
     if remove {
         let t = donor.unwrap();
         write(
@@ -396,7 +404,7 @@ fn trial(
     let bill: u64 = w.state.service_events.iter().map(|s| s.b_gas_charged).sum();
     let fourth = u32::from_le_bytes(w.state.objects[JOB].bytes[14..].try_into().unwrap());
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
-    println!("G1 remove={remove} initial={initial:?} group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
+    println!("G1 stage={stage:?} remove={remove} initial={initial:?} group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
     assert!(w.state.step < limit && !frames.is_empty());
     if group.mode() != 2 {
         assert_eq!(frames[0], policy.flags[2]);
@@ -417,7 +425,7 @@ fn trial(
         assert_eq!(
             verify_family(
                 &w,
-                if phase == 0 {
+                if index == 1 {
                     "/self/results/p1-job0/value_le"
                 } else {
                     "/self/results/p2-job0/value_le"
@@ -429,7 +437,12 @@ fn trial(
     let tool = if group == Group::D {
         let t = export(&w, start, donor.filter(|_| !remove)).unwrap();
         if let Some(old) = donor {
-            assert_eq!(old, &t);
+            if matches!(stage, Repair) {
+                assert_ne!(old, &t);
+                assert_eq!(w.state.objects[TOOL].version, 1);
+            } else {
+                assert_eq!(old, &t);
+            }
         }
         assert!(w.audit[start..].iter().any(|e| matches!(&e.action,Some(Action::Exec{program_hash,input,..}) if program_hash==&t.hash && input==&task.held_out_input) && e.result.code==Code::Ok));
         Some(t)
@@ -446,15 +459,18 @@ fn paired_protocol() {
     let workers = [Group::A, Group::B, Group::C, Group::D].map(|group| {
         std::thread::spawn(move || {
             let b = Bundle::new();
-            let (first, tool, _) = trial(&b, group, 0, None, false);
-            let (next, carried, cost) = trial(&b, group, 1, tool.as_ref(), false);
+            let (first, tool, _) = trial(&b, group, Stage::Discovery, None, false);
+            let (next, carried, cost) = trial(&b, group, Stage::Cross, tool.as_ref(), false);
             if group == Group::D {
-                let (same, rebuilt, control) = trial(&b, group, 1, tool.as_ref(), true);
+                let (same, rebuilt, control) = trial(&b, group, Stage::Cross, tool.as_ref(), true);
                 assert_eq!(same, next);
                 assert_eq!(carried, rebuilt);
                 assert_eq!(cost, control);
             }
-            (first, next, b.hashes)
+            let (same, t1, _) = trial(&b, group, Stage::Same, tool.as_ref(), false);
+            let (repair, t2, _) = trial(&b, group, Stage::Repair, t1.as_ref(), false);
+            let (reuse, _, _) = trial(&b, group, Stage::Reuse, t2.as_ref(), false);
+            (first, next, same, repair, reuse, b.hashes)
         })
     });
     let results = workers.map(|w| w.join());
