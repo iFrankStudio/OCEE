@@ -143,3 +143,24 @@ cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundar
 | 存储上限 132450 字节 | 25118 | 3073 | 49111 | Quota | 0，无对象 |
 
 两项五段均复演。每段工作仅扣 24 B，唯一有效查询，原消息接收一次。旧图在第 2386 tick 被拒后仍声称成功。新图第 2388 tick 被拒时未生成对象，第 3073 tick 原样重试键、四字节值和不存在条件，成功创建且独立核验为 1504606835。禁用组保留成功判定，只移除重试。存储对照写入前剩 3 字节，不足以保存 4 字节，未重复写入。仅修正此开发图的末次写入判定，未改变历史图或内核。
+
+## G1ad · 同一次运行中的连续资源拒绝
+
+基线 4f1fb66，冻结 G1ac 活动图、C / P1 Prefix / 24 和输入。假设工作发送、有效查询发送、接收及写入可按序各拒绝一次，在同一世界内仅重试当前动作。先给第二周期 40000 A 量出四动作累计费，依据前轮重试开销设定四个周期的固定配额，每次将目标动作压到差 1 A，之后恢复默认。独立对照沿用相同程序。每段限 16384 tick，校准对照一段、连续拒绝一段，若时点偏差允许另两段校正并保留失败。要求精确动作序列、同一字节和消息、最终版本 0 与正确结果、单笔 24 B 及快照重放。不得逐步干预 VM 或在运行中调整配额。
+
+本地日志 local/g1ad-cal.log、g1ad.log 和 g1ad-regression.log。校准工作、查询、接收、写入后第二周期余 27411、3448、3426、2898 A。连续段从第二周期起依次给 12588、23978、37、543、12000 A。每次前一拒绝的处理及动作重试按实测剩余费用计入下一周期，全部事件在快照前安排。复跑如下。
+
+~~~powershell
+$env:RUST_MIN_STACK="16777216"
+cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cascade_pressure -- --nocapture
+cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- resource_pressure query_pressure receive_pressure write_pressure write_storage_full rejected_send permissions --test-threads=5
+~~~
+
+| 动作 | 对照成功 tick | 连续段拒绝 tick | 连续段成功 tick |
+|---|---:|---:|---:|
+| 工作发送 | 1146 | 1146 | 2049 |
+| 查询发送 | 1478 | 2381 | 3073 |
+| 接收 | 1482 | 3077 | 4097 |
+| 结果写入 | 1483 | 4098 | 5121 |
+
+一项两段同步复演通过。对照 1484 tick、49116 A，连续段 5122 tick、49176 A，均 76 次成功发送，仅工作消息 40 付 24 B，结果消息 151，版本 0，值 1504606835。四对动作逐项相同，拒绝无动作费与带宽费。总差 60 A、3638 tick，时间差包括等待不同配额的影响。SEND 重试计数仅含两次发送。另八项定向回归通过。配额刻意按单个种子构造，不能推算自然故障概率。

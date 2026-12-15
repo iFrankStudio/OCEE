@@ -720,3 +720,16 @@ fn write_storage_full() {
         Some(Pressure::StorageFull),
     );
 }
+
+#[test]
+fn cascade_pressure() {
+    let pack = retry_write();
+    std::thread::scope(|scope| {
+        for case in [Pressure::Baseline, Pressure::Cascade] {
+            let pack = &pack;
+            scope.spawn(move || {
+                trial_budget(pack, Group::C, Stage::Prefix, None, false, Some(case))
+            });
+        }
+    });
+}

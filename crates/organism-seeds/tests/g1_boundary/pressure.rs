@@ -11,6 +11,8 @@ pub(super) enum Pressure {
     Receive(Variant),
     Save(Variant),
     StorageFull,
+    Cascade,
+    Baseline,
     QueryOld,
     QueryExact,
     QueryRetry,
@@ -82,6 +84,13 @@ impl Pressure {
                     _ => 24483,
                 },
             ),
+            Self::Baseline => (1, 40000),
+            Self::Cascade => {
+                for (index, amount) in [12588, 23978, 37, 543, 12000].into_iter().enumerate() {
+                    grant(w, index as u64 + 1, amount);
+                }
+                return;
+            }
             Self::Exact => (1, 12327),
             Self::Retry | Self::Disabled => (1, 12326),
             Self::QueryOld => (2, 19465 - 1),
@@ -92,20 +101,30 @@ impl Pressure {
             (period, amount),
             (period + 1, w.state.config.a_gas_per_epoch),
         ] {
-            w.schedule_event(ScheduledEvent {
-                due_step: period * w.state.config.epoch_length,
-                priority: 0,
-                sequence_no: period,
-                kind: EventKind::ResourceChange {
-                    node: NodeId::A,
-                    gas_per_epoch,
-                },
-            });
+            grant(w, period, gas_per_epoch);
         }
     }
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
+        if matches!(self, Self::Cascade | Self::Baseline) {
+            if e.action.is_some() && e.result.code == Code::Gas {
+                println!(
+                    "refused tick={} left={} {:?}",
+                    w.state.step,
+                    w.state.nodes[&NodeId::A].gas_available,
+                    e.action
+                );
+                assert_eq!((e.result.gas_charged, e.result.bandwidth_charged), (0, 0));
+                if matches!(e.action, Some(Action::Receive { .. })) {
+                    assert_eq!(
+                        w.state.mailboxes[&NodeId::A][0].id,
+                        w.state.service_events.last().unwrap().response_message_id
+                    );
+                }
+            }
+            return;
+        }
         if matches!(self, Self::Save(_) | Self::StorageFull) {
             if matches!(&e.action,Some(Action::Write{key,..}) if key==RESULT_KEY) {
                 println!(
@@ -181,6 +200,7 @@ impl Pressure {
             gas(w)
         );
         match self {
+            Self::Cascade | Self::Baseline => return audit_chain(w, self == Self::Cascade),
             Self::Save(_) | Self::StorageFull | Self::Receive(_) => assert_eq!(codes, [Code::Ok]),
             Self::Disabled | Self::QueryOld | Self::QueryDisabled => {
                 assert_eq!(codes, [Code::Gas]);
@@ -388,4 +408,91 @@ impl Pressure {
             assert_eq!(ret, &Some(Value::U32(1)));
         }
     }
+}
+
+fn grant(w: &mut World, period: u64, gas_per_epoch: u64) {
+    w.schedule_event(ScheduledEvent {
+        due_step: period * w.state.config.epoch_length,
+        priority: 0,
+        sequence_no: period,
+        kind: EventKind::ResourceChange {
+            node: NodeId::A,
+            gas_per_epoch,
+        },
+    });
+}
+
+fn audit_chain(w: &World, stress: bool) {
+    let mut sequence = vec![];
+    let mut job = None;
+    let mut response = None;
+    for e in &w.audit {
+        let Some(action) = &e.action else { continue };
+        if let Some((_, id)) = request(w, e, false) {
+            if e.result.code == Code::Ok {
+                assert!(job.replace(id).is_none());
+                let msg = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                let billed: Vec<_> = w
+                    .state
+                    .service_events
+                    .iter()
+                    .filter(|s| s.b_gas_charged > 0)
+                    .collect();
+                assert_eq!(billed.len(), 1);
+                assert_eq!(
+                    (billed[0].request_message_id, billed[0].b_gas_charged),
+                    (msg, 24)
+                );
+            }
+        } else if let Some((_, id)) = request(w, e, true) {
+            assert_eq!(Some(id), job);
+            if e.result.code == Code::Ok {
+                let msg = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                let event = w
+                    .state
+                    .service_events
+                    .iter()
+                    .find(|s| s.request_message_id == msg)
+                    .unwrap();
+                assert_eq!(event.b_gas_charged, 0);
+                assert!(response.replace(event.response_message_id).is_none());
+            }
+        } else if response.is_some() && matches!(action, Action::Receive { .. }) {
+            if e.result.code == Code::Ok {
+                let messages: Vec<ocee_world_kernel::Message> =
+                    serde_json::from_slice(&e.result.payload).unwrap();
+                assert_eq!(messages.len(), 1);
+                assert_eq!(Some(messages[0].id), response);
+            }
+        } else if !matches!(action,Action::Write{key,..} if key==RESULT_KEY) {
+            assert_ne!(e.result.code, Code::Gas);
+            continue;
+        }
+        sequence.push(e);
+    }
+    println!(
+        "chain stress={stress} ticks={:?} response={response:?}",
+        sequence.iter().map(|e| e.step + 1).collect::<Vec<_>>()
+    );
+    let width = if stress { 2 } else { 1 };
+    assert_eq!(sequence.len(), 4 * width);
+    for (i, pair) in sequence.chunks(width).enumerate() {
+        let accepted = pair.last().unwrap();
+        assert_eq!(accepted.result.code, Code::Ok);
+        assert_eq!(accepted.result.gas_charged, [3, 3, 1, 3][i]);
+        if stress {
+            assert_eq!(pair[0].result.code, Code::Gas);
+            assert_eq!(pair[0].action, accepted.action);
+            let period = w.state.config.epoch_length;
+            assert_eq!(pair[0].step / period, i as u64 + 1);
+            assert_eq!(accepted.step / period, i as u64 + 2);
+        }
+    }
+    assert!(response.is_some());
+    assert!(matches!(
+        sequence[2 * width].action,
+        Some(Action::Receive { .. })
+    ));
+    assert!(matches!(&sequence[3*width].action,Some(Action::Write{key,..}) if key==RESULT_KEY));
+    assert_eq!(w.state.objects[RESULT_KEY].version, 0);
 }
