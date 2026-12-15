@@ -484,18 +484,22 @@ fn frozen_transfer_fault() {
 
 fn retry_eval() -> Bundle {
     let mut pack = learned_reply();
+    guard_send(&mut pack, "s188_end", "ack_wait1", "eval");
+    link(&mut pack);
+    pack
+}
+
+fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
+    let sent = format!("{prefix}_sent");
+    let limit = format!("{prefix}_limit");
+    let retry = format!("{prefix}_retry");
     let blocks = &mut pack.programs[1].functions[0].blocks;
-    let mut params = blocks
-        .iter()
-        .find(|x| x.id == "ack_wait1")
-        .unwrap()
-        .params
-        .clone();
+    let mut params = blocks.iter().find(|x| x.id == wait).unwrap().params.clone();
     let feedback = params.pop().unwrap();
     let mut carry: Vec<_> = params.iter().map(|x| x.id).collect();
     let mut accepted = carry.clone();
     accepted.push(feedback.id);
-    let send = blocks.iter_mut().find(|x| x.id == "s188_end").unwrap();
+    let send = blocks.iter_mut().find(|x| x.id == site).unwrap();
     let Terminator::Yield {
         call: WorldCall::Send,
         args,
@@ -505,14 +509,14 @@ fn retry_eval() -> Bundle {
     else {
         unreachable!()
     };
-    *next = "eval_sent".into();
+    *next = sent.clone();
     next_args.push(args[0]);
     params.push(b(9400));
     carry.push(9400);
     let mut receipt = params.clone();
     receipt.push(feedback.clone());
     blocks.push(Block {
-        id: "eval_sent".into(),
+        id: sent.clone(),
         params: receipt,
         instructions: vec![
             i(1, literal("code")),
@@ -520,31 +524,36 @@ fn retry_eval() -> Bundle {
             i(3, literal("Gas")),
             i(4, Op::EqBytes(2, 3)),
         ],
-        terminator: branch(4, "eval_limit", carry.clone(), "ack_wait1", accepted),
+        terminator: branch(4, &limit, carry.clone(), wait, accepted),
     });
     blocks.push(Block {
-        id: "eval_limit".into(),
+        id: limit,
         params: params.clone(),
         instructions: vec![],
         terminator: Terminator::RepeatBounded {
             limit: 16,
-            body: "eval_retry".into(),
+            body: retry.clone(),
             body_args: carry.clone(),
             done: "failure".into(),
             done_args: vec![9103, 9100],
         },
     });
     blocks.push(Block {
-        id: "eval_retry".into(),
+        id: retry,
         params,
         instructions: vec![],
         terminator: Terminator::Yield {
             call: WorldCall::Send,
             args: vec![9400],
-            next: "eval_sent".into(),
+            next: sent,
             next_args: carry,
         },
     });
+}
+
+fn retry_query() -> Bundle {
+    let mut pack = retry_eval();
+    guard_send(&mut pack, "s377_end", "result_wait1", "query");
     link(&mut pack);
     pack
 }
@@ -577,6 +586,36 @@ fn resource_pressure() {
                         .blocks
                         .iter_mut()
                         .find(|x| x.id == "eval_sent")
+                        .unwrap();
+                    edit(block, 3, literal("Off"));
+                    link(&mut pack);
+                }
+                trial_budget(&pack, Group::C, Stage::Prefix, None, false, Some(case));
+            });
+        }
+    });
+}
+
+#[test]
+fn query_pressure() {
+    std::thread::scope(|s| {
+        for case in [
+            Pressure::QueryOld,
+            Pressure::QueryExact,
+            Pressure::QueryRetry,
+            Pressure::QueryDisabled,
+        ] {
+            s.spawn(move || {
+                let mut pack = if case == Pressure::QueryOld {
+                    retry_eval()
+                } else {
+                    retry_query()
+                };
+                if case == Pressure::QueryDisabled {
+                    let block = pack.programs[1].functions[0]
+                        .blocks
+                        .iter_mut()
+                        .find(|x| x.id == "query_sent")
                         .unwrap();
                     edit(block, 3, literal("Off"));
                     link(&mut pack);

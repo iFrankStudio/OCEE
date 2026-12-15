@@ -502,7 +502,7 @@ fn trial_budget(
         assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
         if let Some(case) = pressure {
             case.observe(&w);
-            if case == Pressure::Disabled && result.code == Code::InvalidCode {
+            if case.expects_fault() && result.code == Code::InvalidCode {
                 assert!(w == replay);
                 case.audit(&w);
                 return (fresh, None, initial);
@@ -556,7 +556,7 @@ fn trial_budget(
     }
     assert!(w == replay);
     if let Some(case) = pressure {
-        assert_ne!(case, Pressure::Disabled);
+        assert!(!case.expects_fault());
         case.audit(&w);
     }
     if matches!(stage, Old | OldDelimiter) {
