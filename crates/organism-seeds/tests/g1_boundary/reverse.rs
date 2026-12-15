@@ -134,3 +134,5 @@ fn reverse_delimiter() {
 fn forward_delimiter() {
     paired_direction(reverse, Stage::FromP1, Stage::ToP2);
 }
+#[path = "stream.rs"]
+mod stream;
