@@ -6,10 +6,10 @@
 |---|---|---|
 | 三家族合法、非法向量及 B 独立结果 | protocol-sim 的 three_family_roundtrips、calibration-solver 的 three_family_reference、world-kernel 的 protocol_bridge | 核实全部向量覆盖及真实任务预算，区分求解器和活动个体 |
 | 传输延迟、版本切换、请求幂等 | protocol_bridge、protocol-sim 的 bounded_fold32_service_and_idempotence、S38 任务恢复 | 在统一入口分开验证协议版本与任务版本，含在途请求 |
-| 禁止直连 B、令牌隔离、无宿主网络文件访问 | protocol_bridge、program_bridge 的受限 EXEC | 全部 VM 操作权限审计和跨轮旧令牌负例 |
-| 初始能力清单、四组清理 | organism-seeds/examples/manifest.rs、s14_transfer、下述 g1_boundary | 共用 S 的正式清单、能力开关强制性及完整四段运行 |
+| 禁止直连 B、令牌隔离、无宿主网络文件访问 | protocol_bridge、program_bridge 的受限 EXEC | [G1h](G1-PROTOCOL.md) 验证开发运行器的跨世界拒绝，仍需全 VM 操作审计和正式授权模型 |
+| 初始能力清单、四组清理 | organism-seeds/examples/manifest.rs、s14_transfer、下述 g1_boundary | [G1e–g](G1-PROTOCOL.md) 已测四段与协议开关，仍需去除专用先验并冻结正式 S |
 | 重放与隐藏信息 | 世界快照、S17 受限求解器、边界重放 | 评价器隔离、隐藏种子及可见反馈泄漏审计 |
-| 两次调用、因果来源、移除反事实 | S14、S34、S38 开发例 | 单一初始个体产生的同一工具在两个合法输入上完成远程工作，等成本移除对照 |
+| 两次调用、因果来源、移除反事实 | S14、S34、S38 开发例 | [G1f](G1-PROTOCOL.md) 已测同程序两输入与等成本移除，尚缺无预装解析器的迁移 |
 
 ## G1a · 四组同源状态隔离
 

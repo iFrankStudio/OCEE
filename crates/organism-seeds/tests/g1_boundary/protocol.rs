@@ -170,6 +170,31 @@ fn opcode(wire: &[u8], roles: Option<&[u8]>) -> Option<u8> {
 }
 
 const ROLES: &str = "/self/discoveries/p2-tlv-roles";
+// Host-side authorization is bound to the episode's paid boot record.
+// No secret, seed or audit hash enters the organism. An exact snapshot
+// replay deliberately retains the same authority.
+struct Permit {
+    group: Group,
+    position: usize,
+    record: String,
+}
+impl Permit {
+    fn issue(w: &World, group: Group) -> Self {
+        let position = w.audit.len() - 1;
+        Self {
+            group,
+            position,
+            record: w.audit[position].record_hash.clone(),
+        }
+    }
+    fn accepts(&self, w: &World, group: Group) -> bool {
+        self.group == group
+            && w.audit
+                .get(self.position)
+                .is_some_and(|r| r.record_hash == self.record)
+    }
+}
+
 struct Policy<'a> {
     bundle: &'a Bundle,
     group: Group,
@@ -254,8 +279,20 @@ impl Policy<'_> {
             _ => false,
         }
     }
-    fn step(&self, w: &mut World) -> ocee_world_kernel::ActionResult {
-        assert_eq!(w.state.objects[MODE].bytes, self.flags);
+    fn step(
+        &self,
+        w: &mut World,
+        permit: &Permit,
+    ) -> Result<ocee_world_kernel::ActionResult, Code> {
+        if !permit.accepts(w, self.group)
+            || !w
+                .state
+                .objects
+                .get(MODE)
+                .is_some_and(|o| o.bytes == self.flags)
+        {
+            return Err(Code::Denied);
+        }
         let snapshot = &w.state.objects;
         // Borrow just the immutable inputs needed by the policy for this tick.
         let active = snapshot[ACTIVE].bytes.clone();
@@ -267,9 +304,9 @@ impl Policy<'_> {
             .count();
         let ack = snapshot.contains_key("/self/results/p1-remote-eval-ack")
             || snapshot.contains_key("/self/results/p2-remote-eval-ack");
-        w.tick_autonomous_restricted(ORGANISM_ID, &|a| {
+        Ok(w.tick_autonomous_restricted(ORGANISM_ID, &|a| {
             self.allows(&active, roles.as_deref(), tool.as_deref(), versions, ack, a)
-        })
+        }))
     }
 }
 
@@ -350,10 +387,11 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
             && w.state.pending_deliveries.is_empty()
             && w.state.service_events.is_empty()
     );
+    let permit = Permit::issue(&w, policy.group);
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < limit {
-        let result = policy.step(&mut w);
-        assert_eq!(result, policy.step(&mut replay));
+        let result = policy.step(&mut w, &permit).unwrap();
+        assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
         if !matches!(
             result.code,
             Code::Ok | Code::Empty | Code::NotFound | Code::Gas
@@ -420,6 +458,23 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     } else {
         assert!(correct && frames.len() > 1);
         assert_eq!(ret, &Some(Value::U32(1)));
+    }
+    if matches!(stage, Stage::Reuse) && group == Group::A {
+        // Real B work can be billed without the VM retrieving its answer.
+        assert_eq!(frames, [16, 16, 17]);
+        assert_eq!(bill, 24);
+        assert_eq!(ret, &Some(Value::U32(0)));
+        assert!(
+            !correct
+                && !w
+                    .state
+                    .objects
+                    .contains_key("/self/results/p2-job0/value_le")
+        );
+        assert_eq!(
+            w.state.objects["/self/results/p2-remote-eval-ack"].bytes,
+            [0]
+        );
     }
     if ret == &Some(Value::U32(1)) {
         assert_eq!(
@@ -508,12 +563,30 @@ fn permissions() {
         flags: settings(Group::B, 0),
     };
     write(&mut w, MODE, policy.flags.clone());
+    let foreign = Permit::issue(&w, Group::D);
+    let mut other_world = World::new(Config {
+        seed: 12345,
+        ..Config::default()
+    });
+    write(
+        &mut other_world,
+        &version(&b.hashes[0]),
+        b.programs[0].canonical_bytes(),
+    );
+    write(&mut other_world, ACTIVE, b.hashes[0].as_bytes().to_vec());
+    write(&mut other_world, MODE, policy.flags.clone());
+    let stale = Permit::issue(&other_world, policy.group);
     let mut twin = w.clone();
+    for bad in [foreign, stale] {
+        assert_eq!(policy.step(&mut w, &bad), Err(Code::Denied));
+        assert!(w == twin);
+    }
     assert_eq!(twin.tick_autonomous(ORGANISM_ID).code, Code::Ok);
     assert_eq!(twin.state.objects[MODE].bytes, MODE.as_bytes());
+    let permit = Permit::issue(&w, policy.group);
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
-    let result = policy.step(&mut w);
-    assert_eq!(result, policy.step(&mut replay));
+    let result = policy.step(&mut w, &permit).unwrap();
+    assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
     assert!(w == replay);
     assert_eq!(result.code, Code::Denied);
     assert!(result.vm_gas_charged > 0);
