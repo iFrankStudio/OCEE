@@ -766,6 +766,9 @@ fn remote_root() -> Program {
 }
 
 fn verify_remote(w: &World) -> u32 {
+    verify_family(w,"/self/results/p2-job0/value_le")
+}
+fn verify_family(w:&World,key:&str)->u32 {
     use ocee_protocol_sim::{FrameKind, Operation};
     let job: ocee_world_kernel::WorkItem =
         serde_json::from_slice(&w.state.objects["/public/E001/job0"].bytes).unwrap();
@@ -823,7 +826,7 @@ fn verify_remote(w: &World) -> u32 {
         .chain([operand])
         .enumerate()
         .fold(0u32, |s, (i, v)| s.wrapping_add(v.rotate_left(i as u32)));
-    let answer = &w.state.objects["/self/results/p2-job0/value_le"].bytes;
+    let answer = &w.state.objects[key].bytes;
     assert_eq!(answer, &expected.to_le_bytes());
     let billed: u64 = w.state.service_events.iter().map(|e| e.b_gas_charged).sum();
     assert_eq!(billed, 24);
@@ -955,3 +958,6 @@ fn rejected_send_retries_exact_bytes_until_accepted_or_capped() {
         }
     }
 }
+
+#[path = "g1_boundary/protocol.rs"]
+mod protocol;

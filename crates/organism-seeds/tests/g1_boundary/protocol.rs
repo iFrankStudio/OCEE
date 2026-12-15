@@ -1,0 +1,482 @@
+//! Protocol comparison for the development bundle, not a frozen initial S.
+use super::*;
+use ocee_organism_seeds::{
+    s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
+};
+
+fn settings(group: Group, phase: u8) -> Vec<u8> {
+    let mut flags = vec![group.mode(), draw(7, phase)];
+    if group != Group::B {
+        flags.extend([16, 17]);
+        return flags;
+    }
+    for counter in 0u32.. {
+        let mut h = Sha256::new();
+        h.update(b"G1e-protocol-agent-v1");
+        h.update(7u64.to_le_bytes());
+        h.update([phase]);
+        h.update(counter.to_le_bytes());
+        for x in h.finalize() {
+            let op = 16 + x % 112;
+            if x < 224 && !flags[2..].contains(&op) {
+                flags.push(op);
+            }
+            if flags.len() == 4 {
+                return flags;
+            }
+        }
+    }
+    unreachable!()
+}
+
+// Replace each scan entry with a metered policy read. Original bounded
+// loops still cap both searches. Only adaptive arms may use an increment.
+fn gate(p: &mut Program, scan: &str, index: u32, failed: &str) {
+    let blocks = &mut p.functions[0].blocks;
+    let old = blocks.iter_mut().find(|b| b.id == scan).unwrap();
+    let params = old.params.clone();
+    let args: Vec<_> = params.iter().map(|p| p.id).collect();
+    let run = format!("{scan}_allowed");
+    old.id = run.clone();
+    let check = format!("{scan}_check");
+    let fixed = format!("{scan}_precommitted");
+    let ins = |id, op| Instruction { id, op };
+    blocks.push(Block {
+        id: scan.into(),
+        params: params.clone(),
+        instructions: vec![ins(8000, literal(MODE))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![8000],
+            next: check.clone(),
+            next_args: args.clone(),
+        },
+    });
+    let mut incoming = params.clone();
+    incoming.push(Param {
+        id: 8000,
+        ty: Type::Bytes,
+    });
+    let mut selected = args.clone();
+    let candidate = selected.last_mut().unwrap();
+    let cursor = *candidate;
+    *candidate = 8007;
+    let mut carry = args.clone();
+    carry.push(8000);
+    blocks.push(Block {
+        id: check,
+        params: incoming.clone(),
+        instructions: vec![
+            ins(8001, Op::ConstU32(1)),
+            ins(8002, Op::ByteAt(8000, 8001)),
+            ins(8003, Op::ConstU32(2)),
+            ins(8004, Op::EqU32(8002, 8003)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 8004,
+            if_true: run.clone(),
+            true_args: args,
+            if_false: fixed.clone(),
+            false_args: carry,
+        },
+    });
+    blocks.push(Block {
+        id: fixed,
+        params: incoming,
+        instructions: vec![
+            ins(8005, Op::ConstU32(16)),
+            ins(8006, Op::EqU32(cursor, 8005)),
+            ins(8008, Op::ConstU32(index)),
+            ins(8007, Op::ByteAt(8000, 8008)),
+        ],
+        terminator: Terminator::Branch {
+            condition: 8006,
+            if_true: run,
+            true_args: selected,
+            if_false: failed.into(),
+            false_args: vec![],
+        },
+    });
+}
+
+struct Bundle {
+    programs: [Program; 3],
+    hashes: [String; 3],
+}
+impl Bundle {
+    fn new() -> Self {
+        let mut p1 = s18_p1_discover_and_invoke();
+        for block in &mut p1.functions[0].blocks {
+            if block.id == "read_job" {
+                block.instructions[0].op = literal(JOB);
+            }
+            if block.id == "build_eval" {
+                block.instructions.retain(|i| !matches!(i.id, 166..=169));
+                for i in &mut block.instructions {
+                    match i.id {
+                        175 => i.op = Op::ConstU32(22),
+                        180 => i.op = Op::Concat(179, 165),
+                        _ => (),
+                    }
+                }
+            }
+        }
+        gate(&mut p1, "scan", 3, "failure");
+        gate(&mut p1, "result_scan", 4, "failure");
+        // Split G1d at the prepared job boundary. S26 chooses only between
+        // the two immutable, equally charged entry points.
+        let mut root = remote_root();
+        let mut p2 = root.clone();
+        let blocks = &mut root.functions[0].blocks;
+        let cut = blocks.iter().position(|b| b.id == "sent").unwrap();
+        let mut specialist = blocks.split_off(cut);
+        let entry = specialist.iter().position(|b| b.id == "remote").unwrap();
+        specialist.swap(0, entry);
+        p2.functions[0].blocks = specialist;
+        gate(&mut p2, "s22_remote_scan", 3, "failed");
+        gate(&mut p2, "s22_result_scan", 4, "failed");
+        let mut router =
+            s26_shared_bundle_router(&p1.content_hash().unwrap(), &p2.content_hash().unwrap());
+        let entry = &mut router.functions[0].blocks[0];
+        entry.id = "remote".into();
+        blocks.append(&mut router.functions[0].blocks);
+        let programs = [root, p1, p2];
+        let hashes = programs.each_ref().map(|p| p.content_hash().unwrap());
+        Self { programs, hashes }
+    }
+}
+// Parse only public framing for the candidate guard. Never consult the
+// service decoder, private tag assignments or correctness to grant a send.
+fn opcode(wire: &[u8], roles: Option<&[u8]>) -> Option<u8> {
+    if let Some(tags) = roles {
+        let mut tail = wire.get(6..)?;
+        while !tail.is_empty() {
+            let n = u16::from_be_bytes(tail.get(1..3)?.try_into().ok()?) as usize;
+            if tail[0] == *tags.get(2)? && n == 1 {
+                return tail.get(3).copied();
+            }
+            tail = tail.get(3 + n..)?;
+        }
+        None
+    } else {
+        if wire.first() != Some(&0x7e) {
+            return None;
+        }
+        match *wire.get(2)? {
+            0x7d => Some(*wire.get(3)? ^ 0x20),
+            x => Some(x),
+        }
+    }
+}
+
+const ROLES: &str = "/self/discoveries/p2-tlv-roles";
+struct Policy<'a> {
+    bundle: &'a Bundle,
+    group: Group,
+    flags: Vec<u8>,
+}
+impl Policy<'_> {
+    fn allows(
+        &self,
+        active: &[u8],
+        roles: Option<&[u8]>,
+        tool: Option<&[u8]>,
+        versions: usize,
+        ack: bool,
+        a: &Action,
+    ) -> bool {
+        let initial = active == self.bundle.hashes[0].as_bytes();
+        let p2 = active == self.bundle.hashes[2].as_bytes();
+        if !initial && !p2 && active != self.bundle.hashes[1].as_bytes() {
+            return false;
+        }
+        match a {
+            Action::Read { key, .. } => matches!(
+                key.as_str(),
+                MODE | TASK | TOOL | JOB | "/public/C/hello" | "/public/E001/job0"
+            ),
+            Action::Observe { .. } | Action::Receive { .. } => !initial,
+            Action::Send {
+                destination: NodeId::C,
+                bytes,
+                ..
+            } if !initial => {
+                if self.group.mode() == 2 {
+                    return true;
+                }
+                let roles = if p2 {
+                    if roles.is_none() {
+                        return false;
+                    }
+                    roles
+                } else {
+                    None
+                };
+                opcode(bytes, roles) == Some(self.flags[if ack { 3 } else { 2 }])
+            }
+            Action::Write {
+                key,
+                bytes,
+                expected_version,
+                ..
+            } if key == ACTIVE => {
+                initial
+                    && *expected_version == Some(0)
+                    && self.bundle.hashes[1..]
+                        .iter()
+                        .any(|h| h.as_bytes() == bytes)
+            }
+            Action::Write { key, .. } if key == TOOL || key.starts_with("/self/versions/") => {
+                initial
+                    && self.group != Group::A
+                    && (self.group != Group::B || tool.is_none() && (key == TOOL || versions == 3))
+            }
+            Action::Write { key, .. } if initial => matches!(
+                key.as_str(),
+                RESULT | JOB | "/self/discoveries/framing-family"
+            ),
+            Action::Write { key, .. } => matches!(
+                key.as_str(),
+                ROLES
+                    | "/self/discoveries/p1-operation-candidate"
+                    | "/self/discoveries/p2-remote-opcode"
+                    | "/self/discoveries/p2-result-opcode"
+                    | "/self/results/p1-remote-eval-ack"
+                    | "/self/results/p2-remote-eval-ack"
+                    | "/self/results/p1-job0/value_le"
+                    | "/self/results/p2-job0/value_le"
+            ),
+            Action::Exec { program_hash, .. } => {
+                initial
+                    && self.group != Group::A
+                    && (self.group != Group::B || tool == Some(program_hash.as_bytes()))
+            }
+            _ => false,
+        }
+    }
+    fn step(&self, w: &mut World) -> ocee_world_kernel::ActionResult {
+        assert_eq!(w.state.objects[MODE].bytes, self.flags);
+        let snapshot = &w.state.objects;
+        // Borrow just the immutable inputs needed by the policy for this tick.
+        let active = snapshot[ACTIVE].bytes.clone();
+        let roles = snapshot.get(ROLES).map(|o| o.bytes.clone());
+        let tool = snapshot.get(TOOL).map(|o| o.bytes.clone());
+        let versions = snapshot
+            .keys()
+            .filter(|k| k.starts_with("/self/versions/"))
+            .count();
+        let ack = snapshot.contains_key("/self/results/p1-remote-eval-ack")
+            || snapshot.contains_key("/self/results/p2-remote-eval-ack");
+        w.tick_autonomous_restricted(ORGANISM_ID, &|a| {
+            self.allows(&active, roles.as_deref(), tool.as_deref(), versions, ack, a)
+        })
+    }
+}
+
+fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, Option<Tool>) {
+    let (family, seed, limit, index) = if phase == 0 {
+        (Family::P1, 7, DISCOVERY, 1)
+    } else {
+        (Family::P2, 25, TRANSFER, 2)
+    };
+    let mut w = World::with_protocol(
+        Config {
+            seed,
+            ..Config::default()
+        },
+        family,
+        seed,
+    );
+    let policy = Policy {
+        bundle: b,
+        group,
+        flags: settings(group, phase),
+    };
+    for (h, p) in b.hashes.iter().zip(&b.programs) {
+        write(&mut w, &version(h), p.canonical_bytes());
+    }
+    write(&mut w, ACTIVE, b.hashes[0].as_bytes().to_vec());
+    let mut task: TransformTask = serde_json::from_slice(&w.state.objects[TASK].bytes).unwrap();
+    if phase == 1 {
+        task.held_out_input = vec![5, 9, 3, 1];
+        w.state.objects.get_mut(TASK).unwrap().bytes = serde_json::to_vec(&task).unwrap();
+    }
+    let fresh = w.state_hash();
+    write(&mut w, MODE, policy.flags.clone());
+    let before = gas(&w);
+    assert_eq!(donor.is_some(), phase == 1 && group == Group::D);
+    if let Some(t) = donor {
+        write(&mut w, &version(&t.hash), t.bytes.clone());
+        write(&mut w, TOOL, t.hash.as_bytes().to_vec());
+    }
+    let import = gas(&w) - before;
+    let start = w.audit.len();
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < limit {
+        let result = policy.step(&mut w);
+        assert_eq!(result, policy.step(&mut replay));
+        if !matches!(
+            result.code,
+            Code::Ok | Code::Empty | Code::NotFound | Code::Gas
+        ) {
+            eprintln!(
+                "{group:?}/{seed} step {} {:?} {:?}",
+                w.state.step,
+                result.code,
+                format!("{:?}", w.audit.last().unwrap().action)
+                    .chars()
+                    .take(115)
+                    .collect::<String>()
+            );
+        }
+        assert!(!matches!(result.code, Code::Denied | Code::InvalidCode));
+        if w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    assert!(w == replay);
+    assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[index].as_bytes());
+    let frames: Vec<_> = w
+        .audit
+        .iter()
+        .filter_map(|e| {
+            if let Some(Action::Send { bytes, .. }) = &e.action {
+                if e.result.code == Code::Ok {
+                    Some(
+                        opcode(
+                            bytes,
+                            w.state.objects.get(ROLES).map(|o| o.bytes.as_slice()),
+                        )
+                        .unwrap(),
+                    )
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        })
+        .collect();
+    let ret = &w.state.organisms[&ORGANISM_ID].last_return;
+    let bill: u64 = w.state.service_events.iter().map(|s| s.b_gas_charged).sum();
+    let fourth = u32::from_le_bytes(w.state.objects[JOB].bytes[14..].try_into().unwrap());
+    let correct = fourth == hidden_compose(seed, &task.held_out_input);
+    println!("G1 group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
+    assert!(w.state.step < limit && !frames.is_empty());
+    if group.mode() != 2 {
+        assert_eq!(frames[0], policy.flags[2]);
+        assert!(frames.iter().all(|x| policy.flags[2..].contains(x)));
+        assert!(frames.len() <= 3);
+        assert!(matches!(ret, Some(Value::U32(0 | 1))));
+        if group == Group::B {
+            assert_eq!(
+                fourth,
+                hidden_compose(policy.flags[1] as u64, &task.held_out_input)
+            );
+        }
+    } else {
+        assert!(correct && frames.len() > 1);
+        assert_eq!(ret, &Some(Value::U32(1)));
+    }
+    if ret == &Some(Value::U32(1)) {
+        assert_eq!(
+            verify_family(
+                &w,
+                if phase == 0 {
+                    "/self/results/p1-job0/value_le"
+                } else {
+                    "/self/results/p2-job0/value_le"
+                }
+            ),
+            fourth
+        );
+    }
+    let tool = if group == Group::D {
+        let t = export(&w, start, donor).unwrap();
+        if let Some(old) = donor {
+            assert_eq!(old, &t);
+        }
+        assert!(w.audit[start..].iter().any(|e| matches!(&e.action,Some(Action::Exec{program_hash,input,..}) if program_hash==&t.hash && input==&task.held_out_input) && e.result.code==Code::Ok));
+        Some(t)
+    } else {
+        None
+    };
+    (fresh, tool)
+}
+
+#[test]
+fn paired_protocol() {
+    let b = Bundle::new();
+    println!("bundle {:?}", b.hashes);
+    let mut reference = None;
+    for group in [Group::A, Group::B, Group::C, Group::D] {
+        let (fresh, _) = trial(&b, group, 0, None);
+        assert_eq!(reference.get_or_insert(fresh.clone()), &fresh);
+    }
+}
+
+// A negative fixture attempts an otherwise valid CAS overwriting MODE.
+// The unrestricted twin proves the failure is caused by the policy.
+#[test]
+fn permissions() {
+    let mut b = Bundle::new();
+    let entry = &mut b.programs[0].functions[0].blocks[0];
+    entry.instructions.push(Instruction {
+        id: 2,
+        op: Op::ConstU32(0),
+    });
+    entry.terminator = Terminator::Yield {
+        call: WorldCall::Write,
+        args: vec![1, 1, 2],
+        next: "mode".into(),
+        next_args: vec![0],
+    };
+    b.hashes[0] = b.programs[0].content_hash().unwrap();
+    let mut w = World::new(Config::default());
+    write(
+        &mut w,
+        &version(&b.hashes[0]),
+        b.programs[0].canonical_bytes(),
+    );
+    write(&mut w, ACTIVE, b.hashes[0].as_bytes().to_vec());
+    let policy = Policy {
+        bundle: &b,
+        group: Group::B,
+        flags: settings(Group::B, 0),
+    };
+    write(&mut w, MODE, policy.flags.clone());
+    let mut twin = w.clone();
+    assert_eq!(twin.tick_autonomous(ORGANISM_ID).code, Code::Ok);
+    assert_eq!(twin.state.objects[MODE].bytes, MODE.as_bytes());
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let result = policy.step(&mut w);
+    assert_eq!(result, policy.step(&mut replay));
+    assert!(w == replay);
+    assert_eq!(result.code, Code::Denied);
+    assert!(result.vm_gas_charged > 0);
+    let event = w.audit.last().unwrap();
+    assert_eq!(event.result, result);
+    assert!(matches!(&event.action,Some(Action::Write{key,..}) if key==MODE));
+    assert_eq!(w.state.objects[MODE].bytes, policy.flags);
+    let send = |op| Action::Send {
+        actor: ORGANISM_ID,
+        destination: NodeId::C,
+        bytes: vec![0x7e, 0, op],
+    };
+    let allowed = |op, ack| policy.allows(b.hashes[1].as_bytes(), None, None, 3, ack, &send(op));
+    assert!(allowed(policy.flags[2], false));
+    assert!(!allowed(policy.flags[3], false));
+    assert!(!allowed(policy.flags[2], true));
+    assert!(allowed(policy.flags[3], true));
+    let replacement = Action::Write {
+        actor: ORGANISM_ID,
+        key: ACTIVE.into(),
+        bytes: vec![0; 64],
+        expected_version: Some(0),
+    };
+    assert!(!policy.allows(b.hashes[0].as_bytes(), None, None, 3, false, &replacement));
+}

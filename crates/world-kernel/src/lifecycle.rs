@@ -77,13 +77,13 @@ impl World {
                 return ActionResult::fail(Code::Denied);
             }
             let mut staged=self.clone();
-            let r=staged.tick_mode(action,None);
+            let r=staged.tick_mode(action,None,None);
             if r.code==Code::Ok && !staged.state.organisms.values().any(|h|h.local_wait.is_some()) {
                 *self=staged;return r;
             }
             return ActionResult::fail(if r.code==Code::Ok{Code::Denied}else{r.code});
         }
-        self.tick_mode(action,None)
+        self.tick_mode(action,None,None)
     }
 
     /// P2: execute the active organism program; it may yield at most one action
@@ -93,10 +93,18 @@ impl World {
         if self.state.organisms.values().any(|h|h.local_wait.is_some() && h.id!=actor){
             return ActionResult::fail(Code::Denied);
         }
-        self.tick_mode(None,Some(actor))
+        self.tick_mode(None,Some(actor),None)
     }
 
-    fn tick_mode(&mut self, input:Option<Action>, organism:Option<u64>)->ActionResult {
+    /// Opt-in experiment boundary. The caller must supply the same policy on
+    /// replay. Reject before applying a VM intent, retaining the attempted
+    /// action, VM cost and Denied receipt in the ordinary audit chain.
+    pub fn tick_autonomous_restricted(&mut self, actor:u64, allow:&dyn Fn(&Action)->bool)->ActionResult {
+        self.tick_mode(None,Some(actor),Some(allow))
+    }
+
+    fn tick_mode(&mut self, input:Option<Action>, organism:Option<u64>,
+        allow:Option<&dyn Fn(&Action)->bool>)->ActionResult {
         let k = self.state.step;
         self.deliver_events();
         self.grant_epoch_if_needed();
@@ -117,7 +125,9 @@ impl World {
             let state=self.prepare_organism_action(actor);
             (state.action,state.gas_used,state.status,state.binary_read,state.metered_read)
         } else {(input,0,Code::Ok,false,false)};
+        let denied=allow.is_some_and(|check|action.as_ref().is_some_and(|a|!check(a)));
         let mut result = match action.clone() {
+            Some(_) if denied => ActionResult::fail(Code::Denied),
             None if wait_result.is_some()=>wait_result.unwrap(),
             Some(Action::WaitLocal{actor,mode,key,duration}) if organism==Some(actor)=>self.register_local_wait(actor,mode,key,duration,k),
             Some(a) => self.apply_action(a),
@@ -144,7 +154,7 @@ impl World {
             matches!(result.code,Code::Ok|Code::InvalidCode){
             result.exec_step=u32::try_from(k).ok();
         }
-        if let Some(Action::Exec{actor,program_hash,input})=action.as_ref(){
+        if let Some(Action::Exec{actor,program_hash,input})=action.as_ref().filter(|_|!denied){
             self.publish_boundary_witness(*actor,program_hash,input,result.code,k);
             self.publish_semantic_witness(*actor,program_hash,input,result.code,k);
             self.publish_secondary_audit(*actor,program_hash,input,result.code,k);
