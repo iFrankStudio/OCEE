@@ -4285,3 +4285,7 @@ B39e.9b 冻结：同世界同actor同根双任务持久化前置实验。两臂�
 ### 2026-12-15 — G1u
 
 7582fae 上运行 [paired_positions](experiments/E001/G1-STREAM.md)，固定图失败，同图推断两种位置均成功。模拟器四项与工作区全目标检查通过。保留两字段假设，下一轮去掉 P1 的 BadBody 选择。
+
+### 2026-12-15 — G1v
+
+f908ca8 上运行 [acceptance_only](experiments/E001/G1-STREAM.md)。C 三段通过，P1 不再读取诊断名。24 的总开销上升，73/91 也能取回结果。下一步验证结果边界。

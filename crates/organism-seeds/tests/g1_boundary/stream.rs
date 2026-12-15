@@ -279,3 +279,77 @@ fn paired_positions() {
         }
     });
 }
+
+// G1v. Try the job itself, observing whether the service accepts it.
+// The original bounded scan and mode gate still own the candidate budget.
+fn acceptance() -> Bundle {
+    let mut pack = order();
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    blocks.retain(|x| {
+        !x.id.starts_with("s56_")
+            && !matches!(
+                x.id.as_str(),
+                "probe"
+                    | "wait1"
+                    | "wait2"
+                    | "wait3"
+                    | "receive"
+                    | "decode"
+                    | "diagnostic"
+                    | "found"
+            )
+    });
+    for block in blocks {
+        match block.id.as_str() {
+            "scan_allowed" => {
+                let Terminator::RepeatBounded { body, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                *body = "read_job".into();
+            }
+            "read_job" => {
+                assert_eq!(block.params.pop().unwrap().id, 153);
+            }
+            "s188_end" => {
+                let Terminator::Yield { next_args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                next_args.splice(0..0, [160, 161]);
+            }
+            "ack_wait1" | "ack_wait2" | "ack_wait3" | "ack_recv" | "ack_decode" => {
+                block.params.splice(0..0, [b(9200), n(9201)]);
+                match &mut block.terminator {
+                    Terminator::Yield { next_args, .. } => {
+                        next_args.splice(0..0, [9200, 9201]);
+                    }
+                    Terminator::Branch {
+                        if_false,
+                        false_args,
+                        ..
+                    } => {
+                        *if_false = "increment".into();
+                        *false_args = vec![9103, 9100, 9200, 9201, 240];
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            _ => (),
+        }
+        assert!(!block
+            .instructions
+            .iter()
+            .any(|x| x.op == literal("BadBody")));
+    }
+    link(&mut pack);
+    pack
+}
+#[test]
+fn acceptance_only() {
+    let pack = acceptance();
+    std::thread::scope(|s| {
+        for (swap, seed) in [(true, 24), (true, 73), (false, 91)] {
+            let bundle = &pack;
+            s.spawn(move || trial(bundle, Group::C, Stage::Order(swap, seed), None, false));
+        }
+    });
+}
