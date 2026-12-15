@@ -273,7 +273,13 @@ impl Policy<'_> {
     }
 }
 
-fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, Option<Tool>) {
+fn trial(
+    b: &Bundle,
+    group: Group,
+    phase: u8,
+    donor: Option<&Tool>,
+    remove: bool,
+) -> (String, Option<Tool>, (u64, u64, u64, usize)) {
     let (family, seed, limit, index) = if phase == 0 {
         (Family::P1, 7, DISCOVERY, 1)
     } else {
@@ -305,12 +311,37 @@ fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, 
     write(&mut w, MODE, policy.flags.clone());
     let before = gas(&w);
     assert_eq!(donor.is_some(), phase == 1 && group == Group::D);
-    if let Some(t) = donor {
+    if remove {
+        let t = donor.unwrap();
+        write(
+            &mut w,
+            &format!("/self/padding0/{}", "0".repeat(64)),
+            vec![0; t.bytes.len()],
+        );
+        write(&mut w, "/self/empty/transform-v1", vec![0; 64]);
+        assert!(!w.state.objects.contains_key(&version(&t.hash)));
+    } else if let Some(t) = donor {
         write(&mut w, &version(&t.hash), t.bytes.clone());
         write(&mut w, TOOL, t.hash.as_bytes().to_vec());
     }
     let import = gas(&w) - before;
     let start = w.audit.len();
+    let initial = (
+        import,
+        w.state.organisms[&ORGANISM_ID].storage_used,
+        w.state.nodes[&NodeId::A].gas_available,
+        start,
+    );
+    assert_eq!(
+        w.state.objects.contains_key(TOOL),
+        donor.is_some() && !remove
+    );
+    assert!(!w.state.objects.contains_key(JOB) && !w.state.objects.contains_key(ROLES));
+    assert!(
+        w.state.mailboxes.is_empty()
+            && w.state.pending_deliveries.is_empty()
+            && w.state.service_events.is_empty()
+    );
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < limit {
         let result = policy.step(&mut w);
@@ -365,7 +396,7 @@ fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, 
     let bill: u64 = w.state.service_events.iter().map(|s| s.b_gas_charged).sum();
     let fourth = u32::from_le_bytes(w.state.objects[JOB].bytes[14..].try_into().unwrap());
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
-    println!("G1 group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
+    println!("G1 remove={remove} initial={initial:?} group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
     assert!(w.state.step < limit && !frames.is_empty());
     if group.mode() != 2 {
         assert_eq!(frames[0], policy.flags[2]);
@@ -396,7 +427,7 @@ fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, 
         );
     }
     let tool = if group == Group::D {
-        let t = export(&w, start, donor).unwrap();
+        let t = export(&w, start, donor.filter(|_| !remove)).unwrap();
         if let Some(old) = donor {
             assert_eq!(old, &t);
         }
@@ -405,18 +436,30 @@ fn trial(b: &Bundle, group: Group, phase: u8, donor: Option<&Tool>) -> (String, 
     } else {
         None
     };
-    (fresh, tool)
+    (fresh, tool, initial)
 }
 
 #[test]
 fn paired_protocol() {
     let b = Bundle::new();
     println!("bundle {:?}", b.hashes);
-    let mut reference = None;
-    for group in [Group::A, Group::B, Group::C, Group::D] {
-        let (fresh, _) = trial(&b, group, 0, None);
-        assert_eq!(reference.get_or_insert(fresh.clone()), &fresh);
-    }
+    let workers = [Group::A, Group::B, Group::C, Group::D].map(|group| {
+        std::thread::spawn(move || {
+            let b = Bundle::new();
+            let (first, tool, _) = trial(&b, group, 0, None, false);
+            let (next, carried, cost) = trial(&b, group, 1, tool.as_ref(), false);
+            if group == Group::D {
+                let (same, rebuilt, control) = trial(&b, group, 1, tool.as_ref(), true);
+                assert_eq!(same, next);
+                assert_eq!(carried, rebuilt);
+                assert_eq!(cost, control);
+            }
+            (first, next, b.hashes)
+        })
+    });
+    let results = workers.map(|w| w.join());
+    let pairs = results.map(|r| r.unwrap());
+    assert!(pairs.iter().all(|p| p == &pairs[0]));
 }
 
 // A negative fixture attempts an otherwise valid CAS overwriting MODE.
