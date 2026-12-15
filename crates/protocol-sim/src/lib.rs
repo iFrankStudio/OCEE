@@ -59,6 +59,14 @@ fn shuffle<T>(state:&mut u64,a:&mut [T]) {
 fn xor_bytes(bytes:&[u8])->u8 {bytes.iter().fold(0,|acc,&b|acc^b)}
 
 impl Protocol {
+    /// Local P1 experiment. Keep the escape byte and XOR mask unchanged.
+    pub fn with_p1_delimiter(mut self, marker:u8)->Result<Self,ParseError>{
+        if self.family!=Family::P1 || matches!(marker,0|1|0x7d|0x5d){
+            return Err(ParseError::BadField);
+        }
+        self.marker=marker;
+        Ok(self)
+    }
     /// Development-only framing intervention, never selected by generate().
     pub fn with_p2_envelope(mut self, tag:u8, extension:&[u8])->Result<Self,ParseError>{
         if self.family!=Family::P2 || extension.len()>3{return Err(ParseError::BadField);}
@@ -115,12 +123,12 @@ impl Protocol {
                     v.extend_from_slice(&(payload.len() as u16).to_be_bytes());
                     v.extend(payload);
                     v.push(xor_bytes(&v)^self.xor_key);
-                    let mut wire=vec![0x7e];
+                    let mut wire=vec![self.marker];
                     for x in v {
-                        match x {0x7e=>wire.extend([0x7d,0x5e]),0x7d=>wire.extend([0x7d,0x5d]),
+                        match x {m if m==self.marker || m==0x7d=>wire.extend([0x7d,m^0x20]),
                             _=>wire.push(x)}
                     }
-                    wire.push(0x7e);
+                    wire.push(self.marker);
                     wire
                 }
             },
@@ -166,7 +174,7 @@ impl Protocol {
                     wire[9..wire.len()-1].to_vec())
             },
             Family::P1 => {
-                if wire.len()<2 || wire.first()!=Some(&0x7e) || wire.last()!=Some(&0x7e) {
+                if wire.len()<2 || wire.first()!=Some(&self.marker) || wire.last()!=Some(&self.marker) {
                     return Err(ParseError::BadFrame);
                 }
                 let mut inner=vec![];
@@ -176,9 +184,9 @@ impl Protocol {
                     if b==0x7d {
                         i+=1;
                         if i>=wire.len()-1 {return Err(ParseError::BadEscape);}
-                        inner.push(match wire[i] {0x5e=>0x7e,0x5d=>0x7d,
+                        inner.push(match wire[i]^0x20 {m if m==self.marker || m==0x7d=>m,
                             _=>return Err(ParseError::BadEscape)});
-                    } else if b==0x7e {return Err(ParseError::BadFrame);}
+                    } else if b==self.marker {return Err(ParseError::BadFrame);}
                     else {inner.push(b);}
                     i+=1;
                 }
@@ -351,6 +359,19 @@ mod tests {
     fn request(proto:&Protocol,op:Operation,id:u32,body:Vec<u8>)->Vec<u8> {
         proto.encode(&Decoded{kind:FrameKind::Request,operation:op,
             request_id:id,body}).unwrap()
+    }
+    #[test]
+    fn delimiter_is_escaped_in_both_identifier_and_data(){
+        let base=Protocol::generate(Family::P1,24);
+        let p=base.clone().with_p1_delimiter(17).unwrap();
+        let frame=Decoded{kind:FrameKind::Request,operation:Operation::RemoteEval,
+            request_id:17,body:vec![17,0x7d,0x7e]};
+        let wire=p.encode(&frame).unwrap();
+        assert!(!wire[1..wire.len()-1].contains(&17));
+        assert!(wire.windows(2).filter(|x|*x==[0x7d,0x31]).count()>=2);
+        assert_eq!(p.decode(&wire),Ok(frame));
+        assert!(base.decode(&wire).is_err());
+        assert!(base.with_p1_delimiter(0x7d).is_err());
     }
     #[test]
     fn experimental_envelopes_reject_crossed_or_damaged_frames(){

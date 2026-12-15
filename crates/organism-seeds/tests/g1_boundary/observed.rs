@@ -243,14 +243,16 @@ fn observed_migration() {
     paired(bundle);
 }
 fn paired(build: fn() -> Bundle) {
+    paired_direction(build, Stage::Donor, Stage::Migrated);
+}
+fn paired_direction(build: fn() -> Bundle, discovery: Stage, migration: Stage) {
     let workers = [Group::A, Group::B, Group::C, Group::D].map(|group| {
         std::thread::spawn(move || {
             let b = build();
-            let (first, tool, _) = trial(&b, group, Stage::Donor, None, false);
-            let (next, carried, cost) = trial(&b, group, Stage::Migrated, tool.as_ref(), false);
+            let (first, tool, _) = trial(&b, group, discovery, None, false);
+            let (next, carried, cost) = trial(&b, group, migration, tool.as_ref(), false);
             if group == Group::D {
-                let (same, rebuilt, control) =
-                    trial(&b, group, Stage::Migrated, tool.as_ref(), true);
+                let (same, rebuilt, control) = trial(&b, group, migration, tool.as_ref(), true);
                 assert_eq!(same, next);
                 assert_eq!(carried, rebuilt);
                 assert_eq!(cost, control);
@@ -424,4 +426,42 @@ fn relink(b: &mut Bundle) {
         .unwrap();
     edit(store, 215, literal(&b.hashes[2]));
     b.hashes[0] = b.programs[0].content_hash().unwrap();
+}
+
+pub(super) fn audit_p1(w: &World) {
+    assert_eq!(w.state.objects[SHAPE].bytes, [17]);
+    let mut seen = false;
+    let mut escaped = false;
+    for e in &w.audit {
+        if e.result.code != Code::Ok {
+            continue;
+        }
+        match &e.action {
+            Some(Action::Read { key, .. }) if key == SHAPE && e.result.vm_gas_charged > 0 => {
+                seen = true
+            }
+            Some(Action::Send { bytes, .. }) => {
+                assert!(seen && bytes[0] == 17 && bytes.last() == Some(&17));
+                assert!(!bytes[1..bytes.len() - 1].contains(&17));
+                if w.state
+                    .protocol_service
+                    .as_ref()
+                    .unwrap()
+                    .protocol
+                    .decode(bytes)
+                    .is_ok_and(|m| {
+                        m.operation == ocee_protocol_sim::Operation::RemoteEval
+                            && m.body.len() == 18
+                    })
+                {
+                    assert!(bytes.windows(2).any(|x| x == [0x7d, 0x31]));
+                    escaped = true;
+                }
+            }
+            _ => (),
+        }
+    }
+    if w.state.service_events.iter().any(|x| x.b_gas_charged > 0) {
+        assert!(escaped);
+    }
 }
