@@ -873,16 +873,25 @@ fn skip_candidate() -> Bundle {
 
 #[test]
 fn candidate_choice() {
+    compare_choices(&[None, Some(12601)]);
+}
+
+#[test]
+fn adjacent_choice() {
+    compare_choices(&[Some(11900)]);
+}
+
+fn compare_choices(quotas: &[Option<u64>]) {
     std::thread::scope(|scope| {
         for skip in [false, true] {
-            for natural in [true, false] {
+            for &quota in quotas {
                 scope.spawn(move || {
                     let pack = if skip {
                         skip_candidate()
                     } else {
                         reuse_payload()
                     };
-                    let stage = if natural {
+                    let stage = if quota.is_none() {
                         Stage::Order(false, 91)
                     } else {
                         Stage::Prefix
@@ -893,7 +902,7 @@ fn candidate_choice() {
                         stage,
                         None,
                         false,
-                        Some(Pressure::Choice { skip, natural }),
+                        Some(Pressure::Choice { skip, quota }),
                     );
                 });
             }

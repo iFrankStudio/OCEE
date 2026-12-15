@@ -12,7 +12,7 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Natural(bool),
-    Choice { skip: bool, natural: bool },
+    Choice { skip: bool, quota: Option<u64> },
     LeanCascade,
     LeanFull,
     Cascade,
@@ -78,9 +78,12 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
-            Self::Choice { natural: true, .. } | Self::Natural(_) => return,
-            Self::Choice { natural: false, .. } => {
-                grant(w, 1, 12601);
+            Self::Choice { quota: None, .. } | Self::Natural(_) => return,
+            Self::Choice {
+                quota: Some(amount),
+                ..
+            } => {
+                grant(w, 1, amount);
                 grant(w, 2, 40000);
                 grant(w, 3, 12000);
                 return;
@@ -230,7 +233,26 @@ impl Pressure {
         );
         match self {
             Self::Natural(disabled) => return audit_natural(w, disabled, false),
-            Self::Choice { skip, .. } => return audit_natural(w, false, skip),
+            Self::Choice { skip, quota } => {
+                let expected = match quota {
+                    None => 70,
+                    Some(11900) => 35,
+                    Some(12601) => 36,
+                    _ => unreachable!(),
+                };
+                let rejected = w.audit.iter().find_map(|e| match &e.action {
+                    Some(Action::Send { bytes, .. }) if e.result.code == Code::Gas => {
+                        opcode(bytes, None)
+                    }
+                    _ => None,
+                });
+                assert_eq!(rejected, Some(expected));
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(u32::from(!(skip && expected == 36))))
+                );
+                return audit_natural(w, false, skip);
+            }
             Self::Cascade | Self::LeanCascade | Self::Baseline => {
                 return audit_chain(w, self != Self::Baseline)
             }
@@ -553,17 +575,6 @@ fn audit_natural(w: &World, disabled: bool, skip: bool) {
         .iter()
         .filter(|e| matches!(e.action, Some(Action::Send { .. })));
     let mut prefix = Sha256::new();
-    for e in w.audit.iter().filter(
-        |e| matches!(&e.action,Some(Action::Send{bytes,..}) if opcode(bytes,None)==Some(35)),
-    ) {
-        let cost: u64 = w
-            .audit
-            .iter()
-            .filter(|x| x.step >= 1024 && x.step <= e.step)
-            .map(|x| x.result.gas_charged + x.result.vm_gas_charged)
-            .sum();
-        println!("candidate 35 tick={} cost={cost}", e.step + 1);
-    }
     let refused = sends
         .find(|e| {
             prefix.update(serde_json::to_vec(&(e.step, &e.action, &e.result)).unwrap());

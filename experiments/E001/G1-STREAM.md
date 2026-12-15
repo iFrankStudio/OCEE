@@ -232,3 +232,20 @@ local/g1aj.log 首次跳过图多一字节，等长断言失败。调整未执�
 | 24 工作 36 | 跳过 | 88565 | 4215 | 111 | 0 | 返回 0，无结果 |
 
 91 跳过节约 152 A、4 tick；24 跳过多耗 43305 A、1828 tick 且未完成。两例按拒绝类别选择，不能按等概率求总体期望。种子、布局和资源时点同时不同。下一轮固定 24，改拒绝前一个候选。第二周期至工作候选 35 成功的累计费为 11901 A。
+
+## G1ak · 固定种子的相邻拒绝点
+
+基线 a6805ff。G1aj 的 C / P1 Prefix / 24、程序、任务、第三周期 40000 A 不动，仅将第二周期从 12601 改为 11900 A。沿用 36 对照，新增两段各 16384 tick 同步复演。预期拒绝 35，跳过可省费用，两臂均能受理 36 并付 24 B。核对至拒绝的发送摘要与费用，拒绝点之外的配额差异不混算成策略收益。
+
+~~~powershell
+$env:RUST_MIN_STACK="16777216"
+cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary adjacent_choice -- --nocapture
+cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- candidate_choice natural_retry rejected_send permissions --nocapture
+cargo check --offline --locked --workspace --all-targets
+~~~
+
+local/g1ak.log 一项两段重放，通过。两臂第 1143 tick 到拒绝为止 SEND 摘要相同，累计 23898 A。35 经独立解码为未知操作，两组都拿到 1504606835，B 只扣一次 24。重试在 2049 重发 35，76 次成功发送、45260 A、2394 tick。跳过在 2051 发送 36，75 次成功发送、45108 A、2389 tick。跳过省 152 A 和 5 tick。local/g1ak-reg.log 五项回归通过，含 G1aj 四段、G1ai 两段、权限和两项续体检查。三个拒绝点分别配对核对了发送摘要、拒绝帧、步号和费用。工作区全目标编译检查通过，有既有警告。
+
+### 条件成本分析
+
+仅将种子 24 的两种已测情景按权重混合，令 p 为拒绝落在有效候选 36 的权重，1−p 落在 35。跳过减重试的 A 成本为 −152×(1−p)+43305×p，即 43457p−152。平衡点为 152/43457，约 0.350%。每漏掉一次 36，至少需 285 次跳过 35 的节省才抵得上额外 A，仍少完成一次。若未完成另损失 L 个 A 等价单位，平衡点降为 152/(43457+L)。不把 B、时间折算为 A。p 是假设权重，两个配额和选定样本不能识别真实概率。个体只收到 Gas，未获操作是否有效的标签。本轮保留有界重试作为默认策略。
