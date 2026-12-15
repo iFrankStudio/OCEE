@@ -349,6 +349,8 @@ enum Stage {
     Donor,
     OldDelimiter,
     FixedOrder,
+    FixedReply,
+    Prefix,
     Order(bool, u64),
     FromP1,
     ToP2,
@@ -367,7 +369,7 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         ToP2 => (Family::P2, 42, 1, 2, &[5, 9, 3, 1]),
         FromP1 | OldDelimiter => (Family::P1, 24, 0, 1, &[]),
         Order(_, seed) => (Family::P1, seed, 1, 1, &[5, 9, 3, 1]),
-        FixedOrder | ToP1 => (Family::P1, 24, 1, 1, &[5, 9, 3, 1]),
+        FixedOrder | FixedReply | Prefix | ToP1 => (Family::P1, 24, 1, 1, &[5, 9, 3, 1]),
         FromP2 | Changed | Old | Bytes(..) => (Family::P2, 42, 0, 2, &[]),
         Migrated => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
         Discovery | Donor => (Family::P1, 7, 0, 1, &[]),
@@ -385,10 +387,20 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         family,
         seed,
     );
-    if matches!(stage, FromP1 | OldDelimiter | ToP1 | FixedOrder | Order(..)) {
+    if matches!(
+        stage,
+        FromP1 | OldDelimiter | ToP1 | FixedOrder | FixedReply | Prefix | Order(..)
+    ) {
         let service = w.state.protocol_service.as_mut().unwrap();
         service.protocol = service.protocol.clone().with_p1_delimiter(17).unwrap();
-        if matches!(stage, FixedOrder | Order(true, _)) {
+        if matches!(stage, FixedReply | Prefix) {
+            service.protocol = service
+                .protocol
+                .clone()
+                .with_p1_reply_prefix(&[0xa6, 17, 0x7d])
+                .unwrap();
+        }
+        if matches!(stage, FixedOrder | FixedReply | Prefix | Order(true, _)) {
             service.protocol = service.protocol.clone().with_swapped_p1_header().unwrap();
         }
     }
@@ -499,6 +511,29 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     if matches!(stage, FromP1 | ToP1) {
         observed::audit_p1(&w, &[17]);
     }
+    if matches!(stage, Prefix | FixedReply) {
+        observed::audit_p1(&w, &[17, 0]);
+        if matches!(stage, FixedReply) {
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(0))
+            );
+            assert_eq!(
+                w.state
+                    .service_events
+                    .iter()
+                    .map(|e| e.b_gas_charged)
+                    .sum::<u64>(),
+                24
+            );
+            assert!(!w
+                .state
+                .objects
+                .contains_key("/self/results/p1-job0/value_le"));
+            println!("fixed reply ticks={} A={} B=24", w.state.step, gas(&w));
+            return (fresh, None, initial);
+        }
+    }
     if let Order(swap, _) = stage {
         observed::audit_p1(&w, &[17, u8::from(!swap)]);
     }
@@ -529,7 +564,7 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         .filter_map(|e| {
             if let Some(Action::Send { bytes, .. }) = &e.action {
                 if e.result.code == Code::Ok {
-                    Some(if matches!(stage, Order(true, _)) {
+                    Some(if matches!(stage, Prefix | Order(true, _)) {
                         let mut canonical = bytes.clone();
                         assert_eq!(
                             canonical.remove(if canonical[1] == 0x7d { 3 } else { 2 }),
@@ -558,7 +593,7 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
     let label = if matches!(
         stage,
-        Order(..) | FromP2 | ToP1 | FromP1 | ToP2 | Changed | Donor | Migrated | Bytes(..)
+        Prefix | Order(..) | FromP2 | ToP1 | FromP1 | ToP2 | Changed | Donor | Migrated | Bytes(..)
     ) {
         "Observed"
     } else {

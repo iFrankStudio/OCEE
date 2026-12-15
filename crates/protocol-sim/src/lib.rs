@@ -42,6 +42,8 @@ pub struct Protocol {
     p2_experiment: Option<(u8,Vec<u8>)>,
     #[serde(default,skip_serializing_if="Option::is_none")]
     p1_swapped: Option<bool>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    reply_prefix: Vec<u8>,
 }
 
 fn draw(state:&mut u64)->u64 {
@@ -61,6 +63,12 @@ fn shuffle<T>(state:&mut u64,a:&mut [T]) {
 fn xor_bytes(bytes:&[u8])->u8 {bytes.iter().fold(0,|acc,&b|acc^b)}
 
 impl Protocol {
+    /// Experimental service reply metadata, before the status byte.
+    pub fn with_p1_reply_prefix(mut self, bytes:&[u8])->Result<Self,ParseError>{
+        if self.family!=Family::P1 || bytes.len()>8 {return Err(ParseError::BadField);}
+        self.reply_prefix=bytes.to_vec();
+        Ok(self)
+    }
     /// Swap the first two logical bytes before escaping. No change to generated worlds.
     pub fn with_swapped_p1_header(mut self)->Result<Self,ParseError>{
         if self.family!=Family::P1 {return Err(ParseError::BadField);}
@@ -101,7 +109,7 @@ impl Protocol {
         shuffle(&mut rng,&mut tags);
         let mut p2_order=[0,1,2,3,4];
         shuffle(&mut rng,&mut p2_order);
-        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order,p2_experiment:None,p1_swapped:None}
+        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order,p2_experiment:None,p1_swapped:None,reply_prefix:vec![]}
     }
     fn opcode(&self,op:Operation)->u8 {
         self.opcodes[OPCODES.iter().position(|o|*o==op).expect("known op")]
@@ -349,7 +357,8 @@ impl Service {
                 else {(0,job.result.to_le_bytes().to_vec(),0)}
             },
         };
-        let mut reply=vec![status];
+        let mut reply=self.protocol.reply_prefix.clone();
+        reply.push(status);
         reply.extend(body);
         let frame=Decoded{kind:FrameKind::Response,operation:request.operation,
             request_id:id,body:reply};

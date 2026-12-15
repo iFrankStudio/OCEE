@@ -353,3 +353,119 @@ fn acceptance_only() {
         }
     });
 }
+
+// G1w: carry the decoded ACK through result search, keeping the stored
+// wire receipt intact. A successful result extends the ACK by one u32.
+fn learned_reply() -> Bundle {
+    let mut pack = acceptance();
+    for block in &mut pack.programs[1].functions[0].blocks {
+        let id = block.id.as_str();
+        if id == "ack_status" {
+            block.instructions = vec![
+                i(286, Op::Len(281)),
+                i(287, Op::ConstU32(2)),
+                i(282, Op::Sub(286, 287)),
+                i(283, Op::ByteAt(281, 282)),
+                i(284, Op::ConstU32(0)),
+                i(285, Op::EqU32(283, 284)),
+            ];
+            let Terminator::Branch { true_args, .. } = &mut block.terminator else {
+                unreachable!()
+            };
+            true_args.insert(0, 281);
+            continue;
+        }
+        if !(id == "record"
+            || ["result_", "s343_", "s377_", "s462_"]
+                .iter()
+                .any(|s| id.starts_with(s)))
+        {
+            continue;
+        }
+        block.params.insert(0, b(9300));
+        let carry = |target: &str, args: &mut Vec<u32>| {
+            if !matches!(target, "failure" | "success") {
+                args.insert(0, 9300)
+            }
+        };
+        match &mut block.terminator {
+            Terminator::Yield {
+                next, next_args, ..
+            } => carry(next, next_args),
+            Terminator::Jump { target, args } => carry(target, args),
+            Terminator::Branch {
+                if_true,
+                true_args,
+                if_false,
+                false_args,
+                ..
+            } => {
+                carry(if_true, true_args);
+                carry(if_false, false_args);
+            }
+            Terminator::RepeatScoped {
+                body,
+                body_args,
+                done,
+                done_args,
+                ..
+            }
+            | Terminator::RepeatBounded {
+                body,
+                body_args,
+                done,
+                done_args,
+                ..
+            } => {
+                carry(body, body_args);
+                carry(done, done_args);
+            }
+            _ => unreachable!(),
+        }
+        match id {
+            "s462_end" => {
+                block.instructions = vec![
+                    i(463, Op::Len(462)),
+                    i(466, Op::Len(9300)),
+                    i(467, Op::ConstU32(4)),
+                    i(464, Op::Add(466, 467)),
+                    i(465, Op::EqU32(463, 464)),
+                ]
+            }
+            "result_status" => {
+                block.instructions = vec![
+                    // Match the complete ACK body, including status, before saving.
+                    i(494, Op::ConstU32(8)),
+                    i(495, Op::Len(9300)),
+                    i(496, Op::ConstU32(9)),
+                    i(498, Op::Sub(495, 496)),
+                    i(499, Op::Slice(9300, 494, 498)),
+                    i(500, Op::Slice(493, 494, 498)),
+                    i(497, Op::EqBytes(499, 500)),
+                ]
+            }
+            "result_save" => {
+                block.instructions.splice(
+                    0..1,
+                    [
+                        i(526, Op::Len(9300)),
+                        i(527, Op::ConstU32(1)),
+                        i(521, Op::Sub(526, 527)),
+                    ],
+                );
+            }
+            _ => (),
+        }
+    }
+    link(&mut pack);
+    pack
+}
+#[test]
+fn receipt_boundaries() {
+    let pack = learned_reply();
+    std::thread::scope(|s| {
+        s.spawn(|| trial(&acceptance(), Group::C, Stage::FixedReply, None, false));
+        s.spawn(|| trial(&pack, Group::C, Stage::Order(true, 24), None, false));
+        s.spawn(|| trial(&pack, Group::C, Stage::Prefix, None, false));
+    });
+}
