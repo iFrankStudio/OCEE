@@ -169,9 +169,19 @@ fn opcode(wire: &[u8], roles: Option<&[u8]>) -> Option<u8> {
         if wire.len() < 4 || wire.first() != wire.last() {
             return None;
         }
-        match *wire.get(2)? {
-            0x7d => Some(*wire.get(3)? ^ 0x20),
-            x => Some(x),
+        // Neither position is privileged. A request has one zero kind
+        // and one nonzero candidate. Only decode the two header bytes.
+        let mut data = wire[1..wire.len() - 1].iter().copied();
+        let mut field = || match data.next()? {
+            0x7d => {
+                let value = data.next()? ^ 0x20;
+                (value == wire[0] || value == 0x7d).then_some(value)
+            }
+            value => (value != wire[0]).then_some(value),
+        };
+        match (field()?, field()?) {
+            (0, op) | (op, 0) if op != 0 => Some(op),
+            _ => None,
         }
     }
 }
@@ -350,6 +360,7 @@ enum Stage {
     OldDelimiter,
     FixedOrder,
     FixedReply,
+    FrozenPrefix,
     Prefix,
     Order(bool, u64),
     FromP1,
@@ -369,7 +380,9 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         ToP2 => (Family::P2, 42, 1, 2, &[5, 9, 3, 1]),
         FromP1 | OldDelimiter => (Family::P1, 24, 0, 1, &[]),
         Order(_, seed) => (Family::P1, seed, 1, 1, &[5, 9, 3, 1]),
-        FixedOrder | FixedReply | Prefix | ToP1 => (Family::P1, 24, 1, 1, &[5, 9, 3, 1]),
+        FixedOrder | FixedReply | FrozenPrefix | Prefix | ToP1 => {
+            (Family::P1, 24, 1, 1, &[5, 9, 3, 1])
+        }
         FromP2 | Changed | Old | Bytes(..) => (Family::P2, 42, 0, 2, &[]),
         Migrated => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
         Discovery | Donor => (Family::P1, 7, 0, 1, &[]),
@@ -389,18 +402,21 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     );
     if matches!(
         stage,
-        FromP1 | OldDelimiter | ToP1 | FixedOrder | FixedReply | Prefix | Order(..)
+        FromP1 | OldDelimiter | ToP1 | FixedOrder | FixedReply | FrozenPrefix | Prefix | Order(..)
     ) {
         let service = w.state.protocol_service.as_mut().unwrap();
         service.protocol = service.protocol.clone().with_p1_delimiter(17).unwrap();
-        if matches!(stage, FixedReply | Prefix) {
+        if matches!(stage, FixedReply | FrozenPrefix | Prefix) {
             service.protocol = service
                 .protocol
                 .clone()
                 .with_p1_reply_prefix(&[0xa6, 17, 0x7d])
                 .unwrap();
         }
-        if matches!(stage, FixedOrder | FixedReply | Prefix | Order(true, _)) {
+        if matches!(
+            stage,
+            FixedOrder | FixedReply | FrozenPrefix | Prefix | Order(true, _)
+        ) {
             service.protocol = service.protocol.clone().with_swapped_p1_header().unwrap();
         }
     }
@@ -467,6 +483,29 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     while w.state.step < limit {
         let result = policy.step(&mut w, &permit).unwrap();
         assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
+        if matches!(stage, FrozenPrefix) && w.state.step == 2052 {
+            assert!(w == replay && remove && group == Group::D);
+            let send = w
+                .audit
+                .iter()
+                .rev()
+                .find(|e| matches!(e.action, Some(Action::Send { .. })))
+                .unwrap();
+            let receive = &w.audit[w.audit.len() - 2];
+            println!(
+                "frozen send={:?} receive={:?} fault={:?} A={}",
+                send.result.code,
+                receive.result.code,
+                result.code,
+                gas(&w)
+            );
+            assert_eq!(send.result.code, Code::Gas);
+            assert!(matches!(receive.action, Some(Action::Receive { .. })));
+            assert_eq!(receive.result.code, Code::Empty);
+            assert_eq!(result.code, Code::InvalidCode);
+            assert!(w.state.service_events.iter().all(|e| e.b_gas_charged == 0));
+            return (fresh, None, initial);
+        }
         if !matches!(
             result.code,
             Code::Ok | Code::Empty | Code::NotFound | Code::Gas
@@ -564,21 +603,13 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         .filter_map(|e| {
             if let Some(Action::Send { bytes, .. }) = &e.action {
                 if e.result.code == Code::Ok {
-                    Some(if matches!(stage, Prefix | Order(true, _)) {
-                        let mut canonical = bytes.clone();
-                        assert_eq!(
-                            canonical.remove(if canonical[1] == 0x7d { 3 } else { 2 }),
-                            0
-                        );
-                        canonical.insert(1, 0);
-                        opcode(&canonical, None).unwrap()
-                    } else {
+                    Some(
                         opcode(
                             bytes,
                             w.state.objects.get(ROLES).map(|o| o.bytes.as_slice()),
                         )
-                        .unwrap()
-                    })
+                        .unwrap(),
+                    )
                 } else {
                     None
                 }
@@ -761,6 +792,9 @@ fn permissions() {
     assert!(!allowed(policy.flags[3], false));
     assert!(!allowed(policy.flags[2], true));
     assert!(allowed(policy.flags[3], true));
+    assert_eq!(opcode(&[17, 0x7d, 0x31, 0, 17], None), Some(17));
+    assert_eq!(opcode(&[17, 0x7d, 0x30, 0, 17], None), None);
+    assert_eq!(opcode(&[17, 16, 18, 17], None), None);
     let replacement = Action::Write {
         actor: ORGANISM_ID,
         key: ACTIVE.into(),

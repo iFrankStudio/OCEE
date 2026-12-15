@@ -881,18 +881,21 @@ fn remote_pair() {
 // Synthetic continuation, real SEND receipts. Separate from the paired worlds.
 #[test]
 fn rejected_send_retries_exact_bytes_until_accepted_or_capped() {
+    check_send_retries(
+        remote_root(),
+        "sent",
+        vec![Value::Bytes(vec![]), Value::U32(16), Value::U32(2)],
+    );
+}
+
+fn check_send_retries(p: Program, next: &str, mut forwarded: Vec<Value>) {
     use ocee_organism_vm::{AwaitFeedback, Continuation, SliceResult};
-    let p = remote_root();
     let frame = Value::Bytes(vec![0, 255, 7]);
     let mut vm = Continuation::start(&p, vec![]).unwrap();
+    forwarded.push(frame.clone());
     vm.awaiting = Some(AwaitFeedback {
-        next: "sent".into(),
-        forwarded: vec![
-            Value::Bytes(vec![]),
-            Value::U32(16),
-            Value::U32(2),
-            frame.clone(),
-        ],
+        next: next.into(),
+        forwarded,
     });
     for epoch_length in [17, 18] {
         let mut w = World::new(Config {

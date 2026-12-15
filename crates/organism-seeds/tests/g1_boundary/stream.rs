@@ -469,3 +469,98 @@ fn receipt_boundaries() {
         s.spawn(|| trial(&pack, Group::C, Stage::Prefix, None, false));
     });
 }
+
+#[test]
+fn combined_transfer() {
+    paired_direction(retry_eval, Stage::FromP2, Stage::Prefix);
+}
+
+#[test]
+fn frozen_transfer_fault() {
+    let pack = learned_reply();
+    let (_, donor, _) = trial(&pack, Group::D, Stage::FromP2, None, false);
+    trial(&pack, Group::D, Stage::FrozenPrefix, donor.as_ref(), true);
+}
+
+fn retry_eval() -> Bundle {
+    let mut pack = learned_reply();
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let mut params = blocks
+        .iter()
+        .find(|x| x.id == "ack_wait1")
+        .unwrap()
+        .params
+        .clone();
+    let feedback = params.pop().unwrap();
+    let mut carry: Vec<_> = params.iter().map(|x| x.id).collect();
+    let mut accepted = carry.clone();
+    accepted.push(feedback.id);
+    let send = blocks.iter_mut().find(|x| x.id == "s188_end").unwrap();
+    let Terminator::Yield {
+        call: WorldCall::Send,
+        args,
+        next,
+        next_args,
+    } = &mut send.terminator
+    else {
+        unreachable!()
+    };
+    *next = "eval_sent".into();
+    next_args.push(args[0]);
+    params.push(b(9400));
+    carry.push(9400);
+    let mut receipt = params.clone();
+    receipt.push(feedback.clone());
+    blocks.push(Block {
+        id: "eval_sent".into(),
+        params: receipt,
+        instructions: vec![
+            i(1, literal("code")),
+            i(2, Op::JsonFieldString(feedback.id, 1)),
+            i(3, literal("Gas")),
+            i(4, Op::EqBytes(2, 3)),
+        ],
+        terminator: branch(4, "eval_limit", carry.clone(), "ack_wait1", accepted),
+    });
+    blocks.push(Block {
+        id: "eval_limit".into(),
+        params: params.clone(),
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: 16,
+            body: "eval_retry".into(),
+            body_args: carry.clone(),
+            done: "failure".into(),
+            done_args: vec![9103, 9100],
+        },
+    });
+    blocks.push(Block {
+        id: "eval_retry".into(),
+        params,
+        instructions: vec![],
+        terminator: Terminator::Yield {
+            call: WorldCall::Send,
+            args: vec![9400],
+            next: "eval_sent".into(),
+            next_args: carry,
+        },
+    });
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn rejected_send_p1() {
+    let [_, p1, _] = retry_eval().programs;
+    check_send_retries(
+        p1,
+        "eval_sent",
+        vec![
+            Value::Bytes(vec![]),
+            Value::U32(0),
+            Value::U32(0),
+            Value::U32(17),
+            Value::U32(36),
+        ],
+    );
+}
