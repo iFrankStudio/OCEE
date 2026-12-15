@@ -7,7 +7,7 @@ mod pressure;
 use ocee_organism_seeds::{
     s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
 };
-use pressure::Pressure;
+use pressure::{Pressure, Variant};
 
 fn settings(group: Group, phase: u8) -> Vec<u8> {
     let mut flags = vec![group.mode(), draw(7, phase)];

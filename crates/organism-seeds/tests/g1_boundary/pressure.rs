@@ -1,4 +1,4 @@
-//! G1z and G1aa. Only the schedule enters the world. Decoding is independent audit.
+//! E001 resource pressure. Only the schedule enters the world. Decoding is independent audit.
 use super::*;
 use ocee_protocol_sim::Operation;
 use ocee_world_kernel::{AuditRecord, EventKind, ScheduledEvent};
@@ -8,10 +8,19 @@ pub(super) enum Pressure {
     Exact,
     Retry,
     Disabled,
+    Receive(Variant),
     QueryOld,
     QueryExact,
     QueryRetry,
     QueryDisabled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Variant {
+    Old,
+    Exact,
+    Retry,
+    Disabled,
 }
 
 fn request<'a>(w: &World, e: &'a AuditRecord, query: bool) -> Option<(&'a [u8], u32)> {
@@ -36,18 +45,36 @@ fn request<'a>(w: &World, e: &'a AuditRecord, query: bool) -> Option<(&'a [u8], 
 
 impl Pressure {
     pub(super) fn expects_fault(self) -> bool {
-        matches!(self, Self::Disabled | Self::QueryOld | Self::QueryDisabled)
+        matches!(
+            self,
+            Self::Disabled
+                | Self::QueryOld
+                | Self::QueryDisabled
+                | Self::Receive(Variant::Old | Variant::Disabled)
+        )
     }
 
     fn query(self) -> bool {
         matches!(
             self,
-            Self::QueryOld | Self::QueryExact | Self::QueryRetry | Self::QueryDisabled
+            Self::QueryOld
+                | Self::QueryExact
+                | Self::QueryRetry
+                | Self::QueryDisabled
+                | Self::Receive(_)
         )
     }
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
+            Self::Receive(v) => (
+                2,
+                match v {
+                    Variant::Old => 20323,
+                    Variant::Exact => 24484,
+                    _ => 24483,
+                },
+            ),
             Self::Exact => (1, 12327),
             Self::Retry | Self::Disabled => (1, 12326),
             Self::QueryOld => (2, 19465 - 1),
@@ -72,6 +99,22 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
+        if let Self::Receive(_) = self {
+            if matches!(e.action, Some(Action::Receive { .. })) && e.result.code == Code::Gas {
+                assert_eq!(e.result.gas_charged, 0);
+                let mailbox = &w.state.mailboxes[&NodeId::A];
+                assert_eq!(mailbox.len(), 1);
+                assert_eq!(
+                    mailbox[0].id,
+                    w.state.service_events.last().unwrap().response_message_id
+                );
+                println!(
+                    "refused {self:?} tick={} queued={}",
+                    w.state.step, mailbox[0].id
+                );
+            }
+            return;
+        }
         if request(w, e, self.query()).is_none() {
             return;
         }
@@ -114,6 +157,7 @@ impl Pressure {
             gas(w)
         );
         match self {
+            Self::Receive(_) => assert_eq!(codes, [Code::Ok]),
             Self::Disabled | Self::QueryOld | Self::QueryDisabled => {
                 assert_eq!(codes, [Code::Gas]);
                 let prev = &w.audit[w.audit.len() - 2];
@@ -151,20 +195,23 @@ impl Pressure {
                 .contains_key("/self/results/p1-remote-eval-ack"));
             assert!(charged[0].step < sends[0].0.step);
             assert!(sends.iter().all(|s| s.2 == id));
-            if !self.expects_fault() {
+            if !matches!(self, Self::QueryOld | Self::QueryDisabled) {
                 let (poll, frame, _) = sends.last().unwrap();
                 assert_eq!(
                     (poll.result.gas_charged, poll.result.bandwidth_charged),
                     (3, frame.len() as u64)
                 );
                 let msg = u64::from_le_bytes(poll.result.payload.as_slice().try_into().unwrap());
-                assert!(w
+                let service = w
                     .state
                     .service_events
                     .iter()
-                    .any(|s| s.request_message_id == msg
-                        && s.b_gas_charged == 0
-                        && s.diagnostic.is_none()));
+                    .find(|s| s.request_message_id == msg)
+                    .unwrap();
+                assert!(service.b_gas_charged == 0 && service.diagnostic.is_none());
+                if let Self::Receive(v) = self {
+                    audit_receive(w, poll.step, service.response_message_id, v);
+                }
             }
             (job, body)
         } else {
@@ -228,4 +275,39 @@ fn duplicate(w: &World, e: &AuditRecord) {
         r.gas_charged,
         r.bandwidth_charged
     );
+}
+
+fn audit_receive(w: &World, after: u64, id: u64, v: Variant) {
+    let reads: Vec<_> = w
+        .audit
+        .iter()
+        .filter(|e| e.step > after && matches!(e.action, Some(Action::Receive { .. })))
+        .collect();
+    let codes: Vec<_> = reads.iter().map(|e| e.result.code.clone()).collect();
+    println!(
+        "receive {v:?} response={id} codes={codes:?} ticks={:?}",
+        reads.iter().map(|r| r.step + 1).collect::<Vec<_>>()
+    );
+    match v {
+        Variant::Old | Variant::Disabled => {
+            assert_eq!(codes, [Code::Gas]);
+            assert_eq!(w.state.mailboxes[&NodeId::A][0].id, id);
+            assert!(!w
+                .state
+                .objects
+                .contains_key("/self/results/p1-job0/value_le"));
+            return;
+        }
+        Variant::Retry => {
+            assert_eq!(codes, [Code::Gas, Code::Ok]);
+            assert!(reads[0].step < 3072 && reads[1].step >= 3072);
+        }
+        Variant::Exact => assert_eq!(codes, [Code::Ok]),
+    }
+    let r = &reads.last().unwrap().result;
+    assert_eq!(r.gas_charged, 1);
+    let messages: Vec<ocee_world_kernel::Message> = serde_json::from_slice(&r.payload).unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].id, id);
+    assert!(w.state.mailboxes[&NodeId::A].is_empty());
 }

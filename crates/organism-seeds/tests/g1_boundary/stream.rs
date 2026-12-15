@@ -484,12 +484,12 @@ fn frozen_transfer_fault() {
 
 fn retry_eval() -> Bundle {
     let mut pack = learned_reply();
-    guard_send(&mut pack, "s188_end", "ack_wait1", "eval");
+    guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
     link(&mut pack);
     pack
 }
 
-fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
+fn guard_io(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
     let sent = format!("{prefix}_sent");
     let limit = format!("{prefix}_limit");
     let retry = format!("{prefix}_retry");
@@ -501,7 +501,7 @@ fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
     accepted.push(feedback.id);
     let send = blocks.iter_mut().find(|x| x.id == site).unwrap();
     let Terminator::Yield {
-        call: WorldCall::Send,
+        call,
         args,
         next,
         next_args,
@@ -510,9 +510,17 @@ fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
         unreachable!()
     };
     *next = sent.clone();
-    next_args.push(args[0]);
-    params.push(b(9400));
-    carry.push(9400);
+    let call = call.clone();
+    let retry_args = match call {
+        WorldCall::Send => {
+            next_args.push(args[0]);
+            params.push(b(9400));
+            carry.push(9400);
+            vec![9400]
+        }
+        WorldCall::Receive => vec![],
+        _ => unreachable!(),
+    };
     let mut receipt = params.clone();
     receipt.push(feedback.clone());
     blocks.push(Block {
@@ -543,8 +551,8 @@ fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
         params,
         instructions: vec![],
         terminator: Terminator::Yield {
-            call: WorldCall::Send,
-            args: vec![9400],
+            call,
+            args: retry_args,
             next: sent,
             next_args: carry,
         },
@@ -553,7 +561,7 @@ fn guard_send(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
 
 fn retry_query() -> Bundle {
     let mut pack = retry_eval();
-    guard_send(&mut pack, "s377_end", "result_wait1", "query");
+    guard_io(&mut pack, "s377_end", "result_wait1", "query");
     link(&mut pack);
     pack
 }
@@ -621,6 +629,48 @@ fn query_pressure() {
                     link(&mut pack);
                 }
                 trial_budget(&pack, Group::C, Stage::Prefix, None, false, Some(case));
+            });
+        }
+    });
+}
+
+fn retry_receive() -> Bundle {
+    let mut pack = retry_query();
+    guard_io(&mut pack, "result_receive", "result_decode", "recv");
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn receive_pressure() {
+    run_boundary(retry_query, retry_receive, "recv_sent", Pressure::Receive);
+}
+
+fn run_boundary(
+    old: fn() -> Bundle,
+    new: fn() -> Bundle,
+    check: &str,
+    case: fn(Variant) -> Pressure,
+) {
+    std::thread::scope(|scope| {
+        for v in [
+            Variant::Old,
+            Variant::Exact,
+            Variant::Retry,
+            Variant::Disabled,
+        ] {
+            scope.spawn(move || {
+                let mut pack = if v == Variant::Old { old() } else { new() };
+                if v == Variant::Disabled {
+                    let block = pack.programs[1].functions[0]
+                        .blocks
+                        .iter_mut()
+                        .find(|x| x.id == check)
+                        .unwrap();
+                    edit(block, 3, literal("Off"));
+                    link(&mut pack);
+                }
+                trial_budget(&pack, Group::C, Stage::Prefix, None, false, Some(case(v)));
             });
         }
     });
