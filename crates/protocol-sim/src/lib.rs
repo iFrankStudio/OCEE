@@ -40,6 +40,8 @@ pub struct Protocol {
     p2_order: [usize;5],
     #[serde(default,skip_serializing_if="Option::is_none")]
     p2_experiment: Option<(u8,Vec<u8>)>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    p1_swapped: Option<bool>,
 }
 
 fn draw(state:&mut u64)->u64 {
@@ -59,6 +61,12 @@ fn shuffle<T>(state:&mut u64,a:&mut [T]) {
 fn xor_bytes(bytes:&[u8])->u8 {bytes.iter().fold(0,|acc,&b|acc^b)}
 
 impl Protocol {
+    /// Swap the first two logical bytes before escaping. No change to generated worlds.
+    pub fn with_swapped_p1_header(mut self)->Result<Self,ParseError>{
+        if self.family!=Family::P1 {return Err(ParseError::BadField);}
+        self.p1_swapped=Some(true);
+        Ok(self)
+    }
     /// Local P1 experiment. Keep the escape byte and XOR mask unchanged.
     pub fn with_p1_delimiter(mut self, marker:u8)->Result<Self,ParseError>{
         if self.family!=Family::P1 || matches!(marker,0|1|0x7d|0x5d){
@@ -93,7 +101,7 @@ impl Protocol {
         shuffle(&mut rng,&mut tags);
         let mut p2_order=[0,1,2,3,4];
         shuffle(&mut rng,&mut p2_order);
-        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order,p2_experiment:None}
+        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order,p2_experiment:None,p1_swapped:None}
     }
     fn opcode(&self,op:Operation)->u8 {
         self.opcodes[OPCODES.iter().position(|o|*o==op).expect("known op")]
@@ -120,6 +128,7 @@ impl Protocol {
                     v.push(xor_bytes(&v));
                     v
                 } else {
+                    if self.p1_swapped==Some(true){v.swap(0,1);}
                     v.extend_from_slice(&(payload.len() as u16).to_be_bytes());
                     v.extend(payload);
                     v.push(xor_bytes(&v)^self.xor_key);
@@ -195,6 +204,7 @@ impl Protocol {
                 if inner.len()!=5+n {return Err(ParseError::BadLength);}
                 if xor_bytes(&inner)!=self.xor_key {return Err(ParseError::BadCheck);}
                 if n<4 {return Err(ParseError::BadBody);}
+                if self.p1_swapped==Some(true){inner.swap(0,1);}
                 (inner[0],inner[1],u32::from_le_bytes(inner[4..8].try_into().unwrap()),
                     inner[8..inner.len()-1].to_vec())
             },

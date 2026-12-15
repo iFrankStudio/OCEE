@@ -4281,3 +4281,7 @@ B39e.9b 冻结：同世界同actor同根双任务持久化前置实验。两臂�
 ### 2026-12-15 — G1t
 
 49d8986 上运行 [逐字节实验](experiments/E001/G1-STREAM.md) 中的 stream_transfer。九段通过，P1 的 D 费用增加 15371 A，仍可跨家族取回结果。下一轮检验字段换位。
+
+### 2026-12-15 — G1u
+
+7582fae 上运行 [paired_positions](experiments/E001/G1-STREAM.md)，固定图失败，同图推断两种位置均成功。模拟器四项与工作区全目标检查通过。保留两字段假设，下一轮去掉 P1 的 BadBody 选择。

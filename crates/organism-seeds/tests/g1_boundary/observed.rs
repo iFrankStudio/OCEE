@@ -428,8 +428,8 @@ fn relink(b: &mut Bundle) {
     b.hashes[0] = b.programs[0].content_hash().unwrap();
 }
 
-pub(super) fn audit_p1(w: &World) {
-    assert_eq!(w.state.objects[SHAPE].bytes, [17]);
+pub(super) fn audit_p1(w: &World, expected: &[u8]) {
+    assert_eq!(w.state.objects[SHAPE].bytes, expected);
     let mut seen = false;
     let mut escaped = false;
     for e in &w.audit {

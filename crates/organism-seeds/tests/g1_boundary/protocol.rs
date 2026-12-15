@@ -311,7 +311,7 @@ impl Policy<'_> {
         let delimiter = snapshot
             .get("/self/discoveries/framing-family")
             .and_then(|o| match o.bytes.as_slice() {
-                [d] => Some(*d),
+                [d] | [d, 0..=1] => Some(*d),
                 b"P1" => Some(0x7e),
                 _ => None,
             });
@@ -348,6 +348,8 @@ enum Stage {
     Changed,
     Donor,
     OldDelimiter,
+    FixedOrder,
+    Order(bool, u64),
     FromP1,
     ToP2,
     FromP2,
@@ -364,7 +366,8 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     let (family, seed, phase, index, input): (Family, u64, u8, usize, &[u8]) = match stage {
         ToP2 => (Family::P2, 42, 1, 2, &[5, 9, 3, 1]),
         FromP1 | OldDelimiter => (Family::P1, 24, 0, 1, &[]),
-        ToP1 => (Family::P1, 24, 1, 1, &[5, 9, 3, 1]),
+        Order(_, seed) => (Family::P1, seed, 1, 1, &[5, 9, 3, 1]),
+        FixedOrder | ToP1 => (Family::P1, 24, 1, 1, &[5, 9, 3, 1]),
         FromP2 | Changed | Old | Bytes(..) => (Family::P2, 42, 0, 2, &[]),
         Migrated => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
         Discovery | Donor => (Family::P1, 7, 0, 1, &[]),
@@ -382,9 +385,12 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         family,
         seed,
     );
-    if matches!(stage, FromP1 | OldDelimiter | ToP1) {
+    if matches!(stage, FromP1 | OldDelimiter | ToP1 | FixedOrder | Order(..)) {
         let service = w.state.protocol_service.as_mut().unwrap();
         service.protocol = service.protocol.clone().with_p1_delimiter(17).unwrap();
+        if matches!(stage, FixedOrder | Order(true, _)) {
+            service.protocol = service.protocol.clone().with_swapped_p1_header().unwrap();
+        }
     }
     if matches!(stage, FromP2 | ToP2) {
         observed::change(&mut w, 0x52, &[0xaf, 0, 0x19]);
@@ -491,7 +497,25 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         observed::check(&w, 0x52, &[0xaf, 0, 0x19]);
     }
     if matches!(stage, FromP1 | ToP1) {
-        observed::audit_p1(&w);
+        observed::audit_p1(&w, &[17]);
+    }
+    if let Order(swap, _) = stage {
+        observed::audit_p1(&w, &[17, u8::from(!swap)]);
+    }
+    if matches!(stage, FixedOrder) {
+        let sends = w
+            .audit
+            .iter()
+            .filter(|e| matches!(e.action, Some(Action::Send { .. })) && e.result.code == Code::Ok)
+            .count();
+        assert_eq!(sends, 112);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(0))
+        );
+        assert!(w.state.service_events.iter().all(|e| e.b_gas_charged == 0));
+        println!("fixed sends={sends} ticks={} A={}", w.state.step, gas(&w));
+        return (fresh, None, initial);
     }
     if let Bytes(tag, ext) = stage {
         observed::check(&w, tag, ext);
@@ -505,13 +529,21 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         .filter_map(|e| {
             if let Some(Action::Send { bytes, .. }) = &e.action {
                 if e.result.code == Code::Ok {
-                    Some(
+                    Some(if matches!(stage, Order(true, _)) {
+                        let mut canonical = bytes.clone();
+                        assert_eq!(
+                            canonical.remove(if canonical[1] == 0x7d { 3 } else { 2 }),
+                            0
+                        );
+                        canonical.insert(1, 0);
+                        opcode(&canonical, None).unwrap()
+                    } else {
                         opcode(
                             bytes,
                             w.state.objects.get(ROLES).map(|o| o.bytes.as_slice()),
                         )
-                        .unwrap(),
-                    )
+                        .unwrap()
+                    })
                 } else {
                     None
                 }
@@ -526,7 +558,7 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
     let label = if matches!(
         stage,
-        FromP2 | ToP1 | FromP1 | ToP2 | Changed | Donor | Migrated | Bytes(..)
+        Order(..) | FromP2 | ToP1 | FromP1 | ToP2 | Changed | Donor | Migrated | Bytes(..)
     ) {
         "Observed"
     } else {

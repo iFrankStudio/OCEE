@@ -177,3 +177,105 @@ fn link(pack: &mut Bundle) {
 fn stream_transfer() {
     paired_direction(stream, Stage::FromP2, Stage::ToP1);
 }
+
+// G1u: in a paired example the direction changes 0 -> 1, while
+// the operation is invariant. XOR of the first wire bytes is the
+// position of that invariant field, even when the opcode is escaped.
+fn order() -> Bundle {
+    let mut pack = stream();
+    for block in &mut pack.programs[0].functions[0].blocks {
+        match block.id.as_str() {
+            "p1_response_end" => {
+                block.instructions.extend([
+                    i(136, Op::ByteAt(100, 131)),
+                    i(137, Op::ByteAt(101, 131)),
+                    i(138, Op::Xor(136, 137)),
+                ]);
+                let Terminator::Branch { true_args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                true_args.push(138);
+            }
+            "store_p1" => {
+                block.params.push(n(9103));
+                block.instructions.splice(
+                    1..2,
+                    [
+                        i(206, Op::PackByte(9101)),
+                        i(207, Op::PackByte(9103)),
+                        i(201, Op::Concat(206, 207)),
+                    ],
+                );
+            }
+            _ => (),
+        }
+    }
+    for block in pack.programs[1].functions[0].blocks.iter_mut().skip(1) {
+        if block.id == "delimiter" {
+            block
+                .instructions
+                .extend([i(9104, Op::ConstU32(2)), i(9103, Op::ByteAt(2, 9104))]);
+        } else {
+            block.params.insert(0, n(9103));
+        }
+        match &mut block.terminator {
+            Terminator::Jump { args, .. } => args.insert(0, 9103),
+            Terminator::Branch {
+                true_args,
+                false_args,
+                ..
+            } => {
+                true_args.insert(0, 9103);
+                false_args.insert(0, 9103);
+            }
+            Terminator::RepeatScoped {
+                body_args,
+                done_args,
+                ..
+            }
+            | Terminator::RepeatBounded {
+                body_args,
+                done_args,
+                ..
+            } => {
+                body_args.insert(0, 9103);
+                done_args.insert(0, 9103);
+            }
+            Terminator::Yield { next_args, .. } => next_args.insert(0, 9103),
+            Terminator::Return { .. } => (),
+        }
+        match block.id.as_str() {
+            "probe" => edit(block, 46, Op::ReplaceByte(40, 9103, 42)),
+            "build_eval" => {
+                edit(block, 174, Op::ReplaceByte(172, 9103, 162));
+                block.instructions.splice(0..0, [i(9105, Op::ConstU32(4))]);
+                let pos = block.instructions.iter().position(|x| x.id == 175).unwrap();
+                block.instructions.splice(
+                    pos..=pos,
+                    [i(9106, Op::Len(165)), i(175, Op::Add(9106, 9105))],
+                );
+            }
+            "result_probe" => edit(block, 367, Op::ReplaceByte(365, 9103, 362)),
+            "s270_end" => edit(block, 271, Op::ByteAt(270, 9103)),
+            "result_kind" => {
+                block.instructions.insert(0, i(9105, Op::ConstU32(1)));
+                edit(block, 474, Op::Xor(9105, 9103));
+            }
+            "result_opcode" => edit(block, 485, Op::ByteAt(483, 9103)),
+            _ => (),
+        }
+    }
+    link(&mut pack);
+    pack
+}
+#[test]
+fn paired_positions() {
+    let pack = order();
+    std::thread::scope(|s| {
+        s.spawn(|| trial(&stream(), Group::C, Stage::FixedOrder, None, false));
+        for swap in [true, false] {
+            let bundle = &pack;
+            s.spawn(move || trial(bundle, Group::C, Stage::Order(swap, 24), None, false));
+        }
+    });
+}
