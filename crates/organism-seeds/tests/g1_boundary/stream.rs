@@ -809,3 +809,13 @@ fn payload_recovery() {
         }
     });
 }
+
+#[test]
+fn payload_transfer() {
+    std::thread::scope(|scope| {
+        scope.spawn(|| paired_direction(reuse_payload, Stage::FromP2, Stage::Prefix));
+        for stage in [Stage::Order(true, 73), Stage::Order(false, 91)] {
+            scope.spawn(move || trial(&reuse_payload(), Group::C, stage, None, false));
+        }
+    });
+}
