@@ -11,6 +11,8 @@ pub(super) enum Pressure {
     Receive(Variant),
     Save(Variant),
     StorageFull,
+    LeanCascade,
+    LeanFull,
     Cascade,
     Baseline,
     QueryOld,
@@ -68,6 +70,7 @@ impl Pressure {
                 | Self::Receive(_)
                 | Self::Save(_)
                 | Self::StorageFull
+                | Self::LeanFull
         )
     }
 
@@ -84,9 +87,14 @@ impl Pressure {
                     _ => 24483,
                 },
             ),
-            Self::Baseline => (1, 40000),
-            Self::Cascade => {
-                for (index, amount) in [12588, 23978, 37, 543, 12000].into_iter().enumerate() {
+            Self::Baseline | Self::LeanFull => (1, 40000),
+            Self::Cascade | Self::LeanCascade => {
+                let grants = if self == Self::LeanCascade {
+                    [12601, 20125, 37, 509, 12000]
+                } else {
+                    [12588, 23978, 37, 543, 12000]
+                };
+                for (index, amount) in grants.into_iter().enumerate() {
                     grant(w, index as u64 + 1, amount);
                 }
                 return;
@@ -107,7 +115,16 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
-        if matches!(self, Self::Cascade | Self::Baseline) {
+        if matches!(self, Self::Cascade | Self::LeanCascade | Self::Baseline) {
+            if self == Self::LeanCascade && e.action.is_some() && w.state.step >= 4097 {
+                println!(
+                    "tail tick={} left={} {:?} {:?}",
+                    w.state.step,
+                    w.state.nodes[&NodeId::A].gas_available,
+                    e.result.code,
+                    e.action
+                );
+            }
             if e.action.is_some() && e.result.code == Code::Gas {
                 println!(
                     "refused tick={} left={} {:?}",
@@ -125,7 +142,7 @@ impl Pressure {
             }
             return;
         }
-        if matches!(self, Self::Save(_) | Self::StorageFull) {
+        if matches!(self, Self::Save(_) | Self::StorageFull | Self::LeanFull) {
             if matches!(&e.action,Some(Action::Write{key,..}) if key==RESULT_KEY) {
                 println!(
                     "write {self:?} tick={} {:?} A={} left={} used={}",
@@ -200,8 +217,12 @@ impl Pressure {
             gas(w)
         );
         match self {
-            Self::Cascade | Self::Baseline => return audit_chain(w, self == Self::Cascade),
-            Self::Save(_) | Self::StorageFull | Self::Receive(_) => assert_eq!(codes, [Code::Ok]),
+            Self::Cascade | Self::LeanCascade | Self::Baseline => {
+                return audit_chain(w, self != Self::Baseline)
+            }
+            Self::Save(_) | Self::StorageFull | Self::LeanFull | Self::Receive(_) => {
+                assert_eq!(codes, [Code::Ok])
+            }
             Self::Disabled | Self::QueryOld | Self::QueryDisabled => {
                 assert_eq!(codes, [Code::Gas]);
                 let prev = &w.audit[w.audit.len() - 2];
@@ -253,7 +274,7 @@ impl Pressure {
                     .find(|s| s.request_message_id == msg)
                     .unwrap();
                 assert!(service.b_gas_charged == 0 && service.diagnostic.is_none());
-                if matches!(self, Self::Save(_) | Self::StorageFull) {
+                if matches!(self, Self::Save(_) | Self::StorageFull | Self::LeanFull) {
                     audit_receive(w, poll.step, service.response_message_id, Variant::Exact);
                     self.audit_write(w);
                 }
@@ -365,7 +386,7 @@ impl Pressure {
     pub(super) fn missing_result(self) -> bool {
         matches!(
             self,
-            Self::Save(Variant::Old | Variant::Disabled) | Self::StorageFull
+            Self::Save(Variant::Old | Variant::Disabled) | Self::StorageFull | Self::LeanFull
         )
     }
 
@@ -383,7 +404,7 @@ impl Pressure {
         );
         match self {
             Self::Save(Variant::Old | Variant::Disabled) => assert_eq!(codes, [Code::Gas]),
-            Self::StorageFull => assert_eq!(codes, [Code::Quota]),
+            Self::StorageFull | Self::LeanFull => assert_eq!(codes, [Code::Quota]),
             Self::Save(Variant::Exact) => assert_eq!(codes, [Code::Ok]),
             Self::Save(Variant::Retry) => {
                 assert_eq!(codes, [Code::Gas, Code::Ok]);

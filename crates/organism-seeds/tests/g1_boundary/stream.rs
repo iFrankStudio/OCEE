@@ -796,3 +796,16 @@ fn payload_cost() {
         }
     });
 }
+
+#[test]
+fn payload_recovery() {
+    let pack = reuse_payload();
+    std::thread::scope(|scope| {
+        for case in [Pressure::LeanCascade, Pressure::LeanFull] {
+            let pack = &pack;
+            scope.spawn(move || {
+                trial_budget(pack, Group::C, Stage::Prefix, None, false, Some(case))
+            });
+        }
+    });
+}

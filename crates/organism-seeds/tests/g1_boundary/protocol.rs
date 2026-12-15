@@ -411,6 +411,8 @@ fn trial_budget(
             seed,
             a_storage_bytes: if pressure == Some(Pressure::StorageFull) {
                 132450
+            } else if pressure == Some(Pressure::LeanFull) {
+                132912
             } else {
                 Config::default().a_storage_bytes
             },
