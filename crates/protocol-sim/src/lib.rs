@@ -38,6 +38,8 @@ pub struct Protocol {
     tags: [u8;5],
     // P2 fields occur in a seed-determined order.
     p2_order: [usize;5],
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    p2_experiment: Option<(u8,Vec<u8>)>,
 }
 
 fn draw(state:&mut u64)->u64 {
@@ -57,6 +59,16 @@ fn shuffle<T>(state:&mut u64,a:&mut [T]) {
 fn xor_bytes(bytes:&[u8])->u8 {bytes.iter().fold(0,|acc,&b|acc^b)}
 
 impl Protocol {
+    /// Development-only framing intervention, never selected by generate().
+    pub fn with_p2_envelope(mut self, tag:u8, extension:&[u8])->Result<Self,ParseError>{
+        if self.family!=Family::P2 || extension.len()>3{return Err(ParseError::BadField);}
+        self.p2_experiment=Some((tag,extension.to_vec()));
+        Ok(self)
+    }
+    fn envelope(&self)->(u8,&[u8]){
+        self.p2_experiment.as_ref().map(|(t,e)|(*t,e.as_slice())).unwrap_or((0x10,&[]))
+    }
+
     pub fn generate(family:Family,seed:u64)->Self {
         let domain=match family {Family::P0=>0x5030,Family::P1=>0x5031,Family::P2=>0x5032};
         let mut rng=seed^((GENERATOR_VERSION as u64)<<32)^domain;
@@ -73,7 +85,7 @@ impl Protocol {
         shuffle(&mut rng,&mut tags);
         let mut p2_order=[0,1,2,3,4];
         shuffle(&mut rng,&mut p2_order);
-        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order}
+        Self{generator_version:GENERATOR_VERSION,family,marker,xor_key,opcodes,tags,p2_order,p2_experiment:None}
     }
     fn opcode(&self,op:Operation)->u8 {
         self.opcodes[OPCODES.iter().position(|o|*o==op).expect("known op")]
@@ -129,8 +141,10 @@ impl Protocol {
                 parts[4]=tlv(self.tags[4],&[xor_bytes(&check_input)])?;
                 let mut children=vec![];
                 for &i in &self.p2_order {children.extend_from_slice(&parts[i]);}
-                let outer=tlv(0x10,&children)?;
+                let (tag,extension)=self.envelope();
+                let outer=tlv(tag,&children)?;
                 let mut wire=vec![self.marker];
+                wire.extend_from_slice(extension);
                 wire.extend_from_slice(&(outer.len() as u16).to_be_bytes());
                 wire.extend(outer);
                 wire
@@ -177,11 +191,15 @@ impl Protocol {
                     inner[8..inner.len()-1].to_vec())
             },
             Family::P2 => {
-                if wire.len()<6 || wire[0]!=self.marker {return Err(ParseError::BadFrame);}
-                let len=u16::from_be_bytes([wire[1],wire[2]]) as usize;
-                if wire.len()!=3+len {return Err(ParseError::BadLength);}
-                let (tag,outer,remaining)=next_tlv(&wire[3..])?;
-                if tag!=0x10 || !remaining.is_empty() {return Err(ParseError::BadField);}
+                let (expected,extension)=self.envelope();
+                let n=1+extension.len();
+                if wire.len()<n+5 || wire[0]!=self.marker || &wire[1..n]!=extension {
+                    return Err(ParseError::BadFrame);
+                }
+                let len=u16::from_be_bytes([wire[n],wire[n+1]]) as usize;
+                if wire.len()!=n+2+len {return Err(ParseError::BadLength);}
+                let (tag,outer,remaining)=next_tlv(&wire[n+2..])?;
+                if tag!=expected || !remaining.is_empty() {return Err(ParseError::BadField);}
                 let mut slots:BTreeMap<u8,Vec<u8>>=BTreeMap::new();
                 let mut rest=outer;
                 while !rest.is_empty() {
@@ -333,6 +351,25 @@ mod tests {
     fn request(proto:&Protocol,op:Operation,id:u32,body:Vec<u8>)->Vec<u8> {
         proto.encode(&Decoded{kind:FrameKind::Request,operation:op,
             request_id:id,body}).unwrap()
+    }
+    #[test]
+    fn experimental_envelopes_reject_crossed_or_damaged_frames(){
+        let base=Protocol::generate(Family::P2,42);
+        let frame=Decoded{kind:FrameKind::Request,operation:Operation::RemoteEval,
+            request_id:17,body:vec![1,0,1,2,3,4]};
+        let original=base.encode(&frame).unwrap();
+        for (tag,ext) in [(0x31,&[][..]),(0x10,&[0x88][..]),(0x31,&[0xfa,0x48][..])]{
+            let variant=base.clone().with_p2_envelope(tag,ext).unwrap();
+            let wire=variant.encode(&frame).unwrap();
+            assert_eq!(variant.decode(&wire),Ok(frame.clone()));
+            assert!(base.decode(&wire).is_err() && variant.decode(&original).is_err());
+            for i in 0..4+ext.len(){
+                let mut bad=wire.clone();
+                bad[i]^=1;
+                assert!(variant.decode(&bad).is_err());
+                assert!(variant.decode(&wire[..i]).is_err());
+            }
+        }
     }
     #[test]
     fn three_family_roundtrips_are_deterministic_and_malformed_frames_rejected() {
