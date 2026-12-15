@@ -2,9 +2,12 @@
 use super::*;
 #[path = "observed.rs"]
 mod observed;
+#[path = "pressure.rs"]
+mod pressure;
 use ocee_organism_seeds::{
     s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
 };
+use pressure::Pressure;
 
 fn settings(group: Group, phase: u8) -> Vec<u8> {
     let mut flags = vec![group.mode(), draw(7, phase)];
@@ -375,6 +378,17 @@ enum Stage {
     Reuse,
 }
 fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: bool) -> Trial {
+    trial_budget(b, group, stage, donor, remove, None)
+}
+
+fn trial_budget(
+    b: &Bundle,
+    group: Group,
+    stage: Stage,
+    donor: Option<&Tool>,
+    remove: bool,
+    pressure: Option<Pressure>,
+) -> Trial {
     use Stage::*;
     let (family, seed, phase, index, input): (Family, u64, u8, usize, &[u8]) = match stage {
         ToP2 => (Family::P2, 42, 1, 2, &[5, 9, 3, 1]),
@@ -443,6 +457,9 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         task.held_out_input = input.to_vec();
         w.state.objects.get_mut(TASK).unwrap().bytes = serde_json::to_vec(&task).unwrap();
     }
+    if let Some(case) = pressure {
+        case.schedule(&mut w);
+    }
     let fresh = w.state_hash();
     write(&mut w, MODE, policy.flags.clone());
     let before = gas(&w);
@@ -483,6 +500,14 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     while w.state.step < limit {
         let result = policy.step(&mut w, &permit).unwrap();
         assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
+        if let Some(case) = pressure {
+            case.observe(&w);
+            if case == Pressure::Disabled && result.code == Code::InvalidCode {
+                assert!(w == replay);
+                case.audit(&w);
+                return (fresh, None, initial);
+            }
+        }
         if matches!(stage, FrozenPrefix) && w.state.step == 2052 {
             assert!(w == replay && remove && group == Group::D);
             let send = w
@@ -530,6 +555,10 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         }
     }
     assert!(w == replay);
+    if let Some(case) = pressure {
+        assert_ne!(case, Pressure::Disabled);
+        case.audit(&w);
+    }
     if matches!(stage, Old | OldDelimiter) {
         assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[0].as_bytes());
         assert_eq!(

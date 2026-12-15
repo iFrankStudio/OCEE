@@ -564,3 +564,25 @@ fn rejected_send_p1() {
         ],
     );
 }
+
+#[test]
+fn resource_pressure() {
+    std::thread::scope(|scope| {
+        for case in [Pressure::Exact, Pressure::Retry, Pressure::Disabled] {
+            scope.spawn(move || {
+                let mut pack = retry_eval();
+                if case == Pressure::Disabled {
+                    // Preserve program size and comparison cost through the failed SEND.
+                    let block = pack.programs[1].functions[0]
+                        .blocks
+                        .iter_mut()
+                        .find(|x| x.id == "eval_sent")
+                        .unwrap();
+                    edit(block, 3, literal("Off"));
+                    link(&mut pack);
+                }
+                trial_budget(&pack, Group::C, Stage::Prefix, None, false, Some(case));
+            });
+        }
+    });
+}
