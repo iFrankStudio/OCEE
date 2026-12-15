@@ -9,6 +9,8 @@ pub(super) enum Pressure {
     Retry,
     Disabled,
     Receive(Variant),
+    Save(Variant),
+    StorageFull,
     QueryOld,
     QueryExact,
     QueryRetry,
@@ -62,11 +64,16 @@ impl Pressure {
                 | Self::QueryRetry
                 | Self::QueryDisabled
                 | Self::Receive(_)
+                | Self::Save(_)
+                | Self::StorageFull
         )
     }
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
+            Self::Save(Variant::Old) => (2, 25011),
+            Self::Save(Variant::Exact) | Self::StorageFull => (2, 25118),
+            Self::Save(_) => (2, 25117),
             Self::Receive(v) => (
                 2,
                 match v {
@@ -99,6 +106,23 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
+        if matches!(self, Self::Save(_) | Self::StorageFull) {
+            if matches!(&e.action,Some(Action::Write{key,..}) if key==RESULT_KEY) {
+                println!(
+                    "write {self:?} tick={} {:?} A={} left={} used={}",
+                    w.state.step,
+                    e.result.code,
+                    e.result.gas_charged,
+                    w.state.nodes[&NodeId::A].gas_available,
+                    w.state.organisms[&ORGANISM_ID].storage_used
+                );
+                if e.result.code != Code::Ok {
+                    assert_eq!(e.result.gas_charged, 0);
+                    assert!(!w.state.objects.contains_key(RESULT_KEY));
+                }
+            }
+            return;
+        }
         if let Self::Receive(_) = self {
             if matches!(e.action, Some(Action::Receive { .. })) && e.result.code == Code::Gas {
                 assert_eq!(e.result.gas_charged, 0);
@@ -157,7 +181,7 @@ impl Pressure {
             gas(w)
         );
         match self {
-            Self::Receive(_) => assert_eq!(codes, [Code::Ok]),
+            Self::Save(_) | Self::StorageFull | Self::Receive(_) => assert_eq!(codes, [Code::Ok]),
             Self::Disabled | Self::QueryOld | Self::QueryDisabled => {
                 assert_eq!(codes, [Code::Gas]);
                 let prev = &w.audit[w.audit.len() - 2];
@@ -209,6 +233,10 @@ impl Pressure {
                     .find(|s| s.request_message_id == msg)
                     .unwrap();
                 assert!(service.b_gas_charged == 0 && service.diagnostic.is_none());
+                if matches!(self, Self::Save(_) | Self::StorageFull) {
+                    audit_receive(w, poll.step, service.response_message_id, Variant::Exact);
+                    self.audit_write(w);
+                }
                 if let Self::Receive(v) = self {
                     audit_receive(w, poll.step, service.response_message_id, v);
                 }
@@ -310,4 +338,54 @@ fn audit_receive(w: &World, after: u64, id: u64, v: Variant) {
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].id, id);
     assert!(w.state.mailboxes[&NodeId::A].is_empty());
+}
+
+const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
+impl Pressure {
+    pub(super) fn missing_result(self) -> bool {
+        matches!(
+            self,
+            Self::Save(Variant::Old | Variant::Disabled) | Self::StorageFull
+        )
+    }
+
+    fn audit_write(self, w: &World) {
+        let writes: Vec<_> = w
+            .audit
+            .iter()
+            .filter(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==RESULT_KEY))
+            .collect();
+        let codes: Vec<_> = writes.iter().map(|e| e.result.code.clone()).collect();
+        let ret = &w.state.organisms[&ORGANISM_ID].last_return;
+        println!(
+            "saved {self:?} codes={codes:?} ret={ret:?} exists={}",
+            w.state.objects.contains_key(RESULT_KEY)
+        );
+        match self {
+            Self::Save(Variant::Old | Variant::Disabled) => assert_eq!(codes, [Code::Gas]),
+            Self::StorageFull => assert_eq!(codes, [Code::Quota]),
+            Self::Save(Variant::Exact) => assert_eq!(codes, [Code::Ok]),
+            Self::Save(Variant::Retry) => {
+                assert_eq!(codes, [Code::Gas, Code::Ok]);
+                assert_eq!(writes[0].action, writes[1].action);
+                assert!(writes[0].step < 3072 && writes[1].step >= 3072);
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            matches!(&writes[0].action,Some(Action::Write{expected_version:None,bytes,..}) if bytes.len()==4)
+        );
+        if self.missing_result() {
+            assert!(!w.state.objects.contains_key(RESULT_KEY));
+            // Preserve the old graph's false positive as a negative control.
+            assert_eq!(
+                ret,
+                &Some(Value::U32(u32::from(self == Self::Save(Variant::Old))))
+            );
+        } else {
+            assert_eq!(w.state.objects[RESULT_KEY].version, 0);
+            assert_eq!(writes.last().unwrap().result.gas_charged, 3);
+            assert_eq!(ret, &Some(Value::U32(1)));
+        }
+    }
 }

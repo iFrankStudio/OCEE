@@ -510,7 +510,7 @@ fn guard_io(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
         unreachable!()
     };
     *next = sent.clone();
-    let call = call.clone();
+    let call = *call;
     let retry_args = match call {
         WorldCall::Send => {
             next_args.push(args[0]);
@@ -519,6 +519,12 @@ fn guard_io(pack: &mut Bundle, site: &str, wait: &str, prefix: &str) {
             vec![9400]
         }
         WorldCall::Receive => vec![],
+        WorldCall::Write => {
+            next_args.extend_from_slice(args);
+            params.extend([b(9400), b(9401), n(9402)]);
+            carry.extend([9400, 9401, 9402]);
+            vec![9400, 9401, 9402]
+        }
         _ => unreachable!(),
     };
     let mut receipt = params.clone();
@@ -674,4 +680,43 @@ fn run_boundary(
             });
         }
     });
+}
+
+fn retry_write() -> Bundle {
+    let mut pack = retry_receive();
+    guard_io(&mut pack, "result_save", "success", "save");
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let success = blocks.iter_mut().find(|x| x.id == "success").unwrap();
+    success.instructions = vec![
+        i(1, literal("code")),
+        i(2, Op::JsonFieldString(300, 1)),
+        i(3, literal("Ok")),
+        i(4, Op::EqBytes(2, 3)),
+    ];
+    success.terminator = branch(4, "stored", vec![], "failure", vec![9103, 9100]);
+    blocks.push(Block {
+        id: "stored".into(),
+        params: vec![],
+        instructions: vec![i(301, Op::ConstU32(1))],
+        terminator: Terminator::Return { value: 301 },
+    });
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn write_pressure() {
+    run_boundary(retry_receive, retry_write, "save_sent", Pressure::Save);
+}
+
+#[test]
+fn write_storage_full() {
+    trial_budget(
+        &retry_write(),
+        Group::C,
+        Stage::Prefix,
+        None,
+        false,
+        Some(Pressure::StorageFull),
+    );
 }

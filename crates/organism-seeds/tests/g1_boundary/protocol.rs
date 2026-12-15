@@ -409,6 +409,11 @@ fn trial_budget(
     let mut w = World::with_protocol(
         Config {
             seed,
+            a_storage_bytes: if pressure == Some(Pressure::StorageFull) {
+                132450
+            } else {
+                Config::default().a_storage_bytes
+            },
             ..Config::default()
         },
         family,
@@ -558,6 +563,10 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
+        if case.missing_result() {
+            assert!(w.state.step < limit);
+            return (fresh, None, initial);
+        }
     }
     if matches!(stage, Old | OldDelimiter) {
         assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[0].as_bytes());
