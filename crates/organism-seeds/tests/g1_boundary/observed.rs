@@ -1,5 +1,7 @@
 //! G1m. All fitted envelope bytes originate inside the active VM.
 use super::*;
+#[path = "fields.rs"]
+mod fields;
 const SHAPE: &str = "/self/discoveries/framing-family";
 fn i(id: u32, op: Op) -> Instruction {
     Instruction { id, op }
@@ -238,9 +240,12 @@ fn actual_changed_envelope() {
 
 #[test]
 fn observed_migration() {
+    paired(bundle);
+}
+fn paired(build: fn() -> Bundle) {
     let workers = [Group::A, Group::B, Group::C, Group::D].map(|group| {
         std::thread::spawn(move || {
-            let b = bundle();
+            let b = build();
             let (first, tool, _) = trial(&b, group, Stage::Donor, None, false);
             let (next, carried, cost) = trial(&b, group, Stage::Migrated, tool.as_ref(), false);
             if group == Group::D {
@@ -379,14 +384,7 @@ fn plain() -> Bundle {
     let mut b = bundle();
     byte_router(&mut b.programs[0]);
     byte_consumer(&mut b.programs[2]);
-    b.hashes[2] = b.programs[2].content_hash().unwrap();
-    let store = b.programs[0].functions[0]
-        .blocks
-        .iter_mut()
-        .find(|x| x.id == "store_p2")
-        .unwrap();
-    edit(store, 215, literal(&b.hashes[2]));
-    b.hashes[0] = b.programs[0].content_hash().unwrap();
+    relink(&mut b);
     for p in [&b.programs[0], &b.programs[2]] {
         for block in &p.functions[0].blocks {
             for inst in &block.instructions {
@@ -415,4 +413,15 @@ fn ordinary_bytes() {
     ] {
         trial(&b, Group::C, Stage::Bytes(tag, extension), None, false);
     }
+}
+
+fn relink(b: &mut Bundle) {
+    b.hashes[2] = b.programs[2].content_hash().unwrap();
+    let store = b.programs[0].functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "store_p2")
+        .unwrap();
+    edit(store, 215, literal(&b.hashes[2]));
+    b.hashes[0] = b.programs[0].content_hash().unwrap();
 }
