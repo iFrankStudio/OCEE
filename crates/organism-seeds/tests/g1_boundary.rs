@@ -961,3 +961,6 @@ fn rejected_send_retries_exact_bytes_until_accepted_or_capped() {
 
 #[path = "g1_boundary/protocol.rs"]
 mod protocol;
+
+#[path = "g1_boundary/priors.rs"]
+mod priors;
