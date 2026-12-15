@@ -223,24 +223,48 @@ fn version(hash: &str) -> String {
     format!("/self/versions/{hash}")
 }
 
-// Extract only the exact bytes created by this run's VM. No donor
-// snapshot, paths chosen by the program or unrelated objects are imported.
-fn export(w: &World, from: usize) -> Option<(String, Vec<u8>)> {
+// Only a paid write in this episode or an unchanged, previously
+// authenticated import can supply the selected program and pointer.
+#[derive(Debug, PartialEq, Clone)]
+struct Tool {
+    hash: String,
+    bytes: Vec<u8>,
+}
+fn export(w: &World, from: usize, imported: Option<&Tool>) -> Option<Tool> {
     let registry = w.state.objects.get(TOOL)?;
     let hash = std::str::from_utf8(&registry.bytes).ok()?;
     let key = version(hash);
     let tool = w.state.objects.get(&key)?;
     let program: Program = serde_json::from_slice(&tool.bytes).ok()?;
-    if program.content_hash().ok()? != hash || program.canonical_bytes() != tool.bytes {
+    if program.content_hash().ok()? != hash
+        || program.canonical_bytes() != tool.bytes
+        || tool.version != 0
+        || tool.owner != ORGANISM_ID
+        || registry.owner != ORGANISM_ID
+    {
         return None;
     }
+    let selected = Tool {
+        hash: hash.into(),
+        bytes: tool.bytes.clone(),
+    };
     for (path, obj) in [(TOOL, registry), (key.as_str(), tool)] {
-        if obj.owner!=ORGANISM_ID || obj.version!=0 || !w.audit[from..].iter().any(|e|{
-            matches!(&e.action,Some(Action::Write{actor:ORGANISM_ID,key,bytes,..}) if key==path && bytes==&obj.bytes)
-             && e.result.code==Code::Ok && e.result.vm_gas_charged>0
-        }){return None;}
+        let paid = w.audit.iter().enumerate().any(|(index, e)| {
+            let origin = if index < from {
+                imported == Some(&selected) && obj.version == 0
+            } else {
+                e.result.vm_gas_charged > 0
+            };
+            origin
+                && e.result.code == Code::Ok
+                && matches!(&e.action,
+            Some(Action::Write{actor:ORGANISM_ID,key,bytes,..}) if key==path && bytes==&obj.bytes)
+        });
+        if !paid {
+            return None;
+        }
     }
-    Some((hash.into(), tool.bytes.clone()))
+    Some(selected)
 }
 
 struct Run {
@@ -249,8 +273,24 @@ struct Run {
     fresh: String,
     correct: bool,
     import: u64,
+    storage: u64,
+    tool: Option<Tool>,
+    phase: u8,
+    group: Group,
 }
 fn episode(group: Group, seed: u64, donor: Option<&Run>, perturb: bool) -> Run {
+    run(group, Family::P0, seed, donor, perturb, None, false)
+}
+
+fn run(
+    group: Group,
+    family: Family,
+    seed: u64,
+    donor: Option<&Run>,
+    perturb: bool,
+    input: Option<&[u8]>,
+    sham: bool,
+) -> Run {
     let program = root();
     let h = program.content_hash().unwrap();
     let mut w = World::with_protocol(
@@ -258,21 +298,32 @@ fn episode(group: Group, seed: u64, donor: Option<&Run>, perturb: bool) -> Run {
             seed,
             ..Config::default()
         },
-        Family::P0,
+        family,
         seed,
     );
     let fresh = w.state_hash();
-    let phase = u8::from(donor.is_some());
+    let phase = donor.map_or(0, |r| {
+        assert_eq!(group, r.group);
+        r.phase + 1
+    });
     write(&mut w, &version(&h), program.canonical_bytes());
     write(&mut w, ACTIVE, h.clone().into_bytes());
     write(&mut w, MODE, vec![group.mode(), draw(7, phase)]);
     let before = gas(&w);
     let mut allowed = vec![version(&h), ACTIVE.into(), MODE.into()];
+
+    let mut inherited = None;
     if let (Group::D, Some(old)) = (group, donor) {
-        let (hash, bytes) = export(&old.world, old.start).expect("D needs a VM-created tool");
-        write(&mut w, &version(&hash), bytes);
-        write(&mut w, TOOL, hash.as_bytes().to_vec());
-        allowed.extend([version(&hash), TOOL.into()]);
+        let tool = old.tool.as_ref().expect("D needs a VM-created tool");
+        let pointer = if sham {
+            "/self/tools/transform-v0"
+        } else {
+            TOOL
+        };
+        write(&mut w, &version(&tool.hash), tool.bytes.clone());
+        write(&mut w, pointer, tool.hash.as_bytes().to_vec());
+        allowed.extend([version(&tool.hash), pointer.into()]);
+        inherited = Some(tool);
     }
     let import = gas(&w) - before;
     assert_eq!(import > 0, group == Group::D && donor.is_some());
@@ -304,6 +355,11 @@ fn episode(group: Group, seed: u64, donor: Option<&Run>, perturb: bool) -> Run {
         for example in &mut task.examples {
             example.output ^= 1;
         }
+    }
+    if let Some(input) = input {
+        task.held_out_input = input.to_vec();
+    }
+    if input.is_some() || perturb {
         w.state.objects.get_mut(TASK).unwrap().bytes = serde_json::to_vec(&task).unwrap();
     }
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -349,6 +405,17 @@ fn episode(group: Group, seed: u64, donor: Option<&Run>, perturb: bool) -> Run {
         };
         x
     };
+    if group == Group::B {
+        assert_eq!(
+            output,
+            hidden_compose(draw(7, phase) as u64, &task.held_out_input)
+        );
+    }
+    let tool = if group == Group::D {
+        Some(export(&w, start, inherited).expect("invalid transfer provenance"))
+    } else {
+        None
+    };
     let correct = output == hidden_compose(seed, &task.held_out_input);
     let chosen = w
         .state
@@ -356,13 +423,17 @@ fn episode(group: Group, seed: u64, donor: Option<&Run>, perturb: bool) -> Run {
         .get(TOOL)
         .map(|o| std::str::from_utf8(&o.bytes).unwrap())
         .unwrap_or("-");
-    println!("PAIR group={group:?} seed={seed} perturb={perturb} root={h} mode={} first=mode storage={storage} balance={balance} import={import} ticks={} gas={} tool={chosen} output={output} correct={correct}",group.mode(),w.state.step,gas(&w));
+    println!("PAIR phase={phase} sham={sham} group={group:?} seed={seed} perturb={perturb} root={h} mode={} first=mode storage={storage} balance={balance} import={import} ticks={} gas={} tool={chosen} output={output} correct={correct}",group.mode(),w.state.step,gas(&w));
     Run {
         world: w,
         start,
         fresh,
         correct,
         import,
+        storage,
+        tool,
+        phase,
+        group,
     }
 }
 
@@ -398,4 +469,91 @@ fn random_draw_is_label_blind() {
     assert_ne!(a.world.state.objects[TASK], b.world.state.objects[TASK]);
     assert_eq!(a.world.state.objects[TOOL], b.world.state.objects[TOOL]);
     assert_eq!(a.world.state.objects[RESULT], b.world.state.objects[RESULT]);
+}
+
+#[test]
+fn four_stage_reuse_and_repair() {
+    let mut reference = None;
+    for group in [Group::A, Group::B, Group::C, Group::D] {
+        let first = episode(group, 7, None, false);
+        let second = run(
+            group,
+            Family::P0,
+            25,
+            Some(&first),
+            false,
+            Some(&[5, 9, 3, 1]),
+            false,
+        );
+        let third = run(
+            group,
+            Family::P1,
+            8,
+            Some(&second),
+            false,
+            Some(&[6, 2, 7]),
+            false,
+        );
+        let fourth = run(
+            group,
+            Family::P2,
+            26,
+            Some(&third),
+            false,
+            Some(&[17, 4, 2, 1, 9]),
+            false,
+        );
+        let chain = [&first, &second, &third, &fourth];
+        let states = chain.map(|r| r.fresh.clone());
+        assert_eq!(reference.get_or_insert(states.clone()), &states);
+        if matches!(group, Group::C | Group::D) {
+            for run in chain {
+                assert!(run.correct);
+                let w = &run.world;
+                let task: TransformTask =
+                    serde_json::from_slice(&w.state.objects[TASK].bytes).unwrap();
+                let hash = &w.state.objects[TOOL].bytes;
+                assert!(w.audit[run.start..].iter().any(
+                    |event| matches!(&event.action,Some(Action::Exec{program_hash,input,..})
+                    if program_hash.as_bytes()==hash && input==&task.held_out_input)
+                        && event.result.code == Code::Ok
+                ));
+            }
+        }
+        if group == Group::D {
+            assert_eq!(first.tool, second.tool);
+            assert_ne!(second.tool, third.tool);
+            assert_eq!(third.world.state.objects[TOOL].version, 1);
+            assert_eq!(third.tool, fourth.tool);
+            assert_eq!(fourth.world.state.objects[TOOL].version, 0);
+            assert!(!fourth
+                .world
+                .state
+                .objects
+                .contains_key(&version(&first.tool.as_ref().unwrap().hash)));
+            let sham = run(
+                group,
+                Family::P0,
+                25,
+                Some(&first),
+                false,
+                Some(&[5, 9, 3, 1]),
+                true,
+            );
+            assert_eq!((sham.import, sham.storage), (second.import, second.storage));
+            assert_eq!(
+                sham.world.state.objects[TASK],
+                second.world.state.objects[TASK]
+            );
+            assert_eq!(sham.correct, second.correct);
+            assert_eq!(sham.tool, second.tool);
+            assert!(export(&sham.world, sham.start, None).is_none());
+            let mut missing = sham.world.clone();
+            missing
+                .audit
+                .retain(|e| !matches!(&e.action,Some(Action::Write{key,..}) if key==TOOL));
+            assert!(export(&missing, sham.start, first.tool.as_ref()).is_none());
+            assert!(gas(&sham.world) > gas(&second.world));
+        }
+    }
 }
