@@ -11,6 +11,7 @@ pub(super) enum Pressure {
     Receive(Variant),
     Save(Variant),
     StorageFull,
+    Natural(bool),
     LeanCascade,
     LeanFull,
     Cascade,
@@ -76,6 +77,7 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
+            Self::Natural(_) => return,
             Self::Save(Variant::Old) => (2, 25011),
             Self::Save(Variant::Exact) | Self::StorageFull => (2, 25118),
             Self::Save(_) => (2, 25117),
@@ -115,6 +117,9 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
+        if matches!(self, Self::Natural(_)) {
+            return;
+        }
         if matches!(self, Self::Cascade | Self::LeanCascade | Self::Baseline) {
             if self == Self::LeanCascade && e.action.is_some() && w.state.step >= 4097 {
                 println!(
@@ -217,6 +222,7 @@ impl Pressure {
             gas(w)
         );
         match self {
+            Self::Natural(disabled) => return audit_natural(w, disabled),
             Self::Cascade | Self::LeanCascade | Self::Baseline => {
                 return audit_chain(w, self != Self::Baseline)
             }
@@ -531,4 +537,62 @@ fn audit_chain(w: &World, stress: bool) {
     ));
     assert!(matches!(&sequence[3*width].action,Some(Action::Write{key,..}) if key==RESULT_KEY));
     assert_eq!(w.state.objects[RESULT_KEY].version, 0);
+}
+
+fn audit_natural(w: &World, disabled: bool) {
+    let mut sends = w
+        .audit
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Send { .. })));
+    let mut prefix = Sha256::new();
+    let refused = sends
+        .find(|e| {
+            prefix.update(serde_json::to_vec(&(e.step, &e.action, &e.result)).unwrap());
+            e.result.code == Code::Gas
+        })
+        .unwrap();
+    let Some(Action::Send { bytes, .. }) = &refused.action else {
+        unreachable!()
+    };
+    let decoded = w
+        .state
+        .protocol_service
+        .as_ref()
+        .unwrap()
+        .protocol
+        .decode(bytes);
+    let spent: u64 = w
+        .audit
+        .iter()
+        .take_while(|e| e.step <= refused.step)
+        .map(|e| e.result.gas_charged + e.result.vm_gas_charged)
+        .sum();
+    let next = sends.next();
+    let bills: Vec<_> = w
+        .state
+        .service_events
+        .iter()
+        .filter(|e| e.b_gas_charged > 0)
+        .map(|e| (e.step, e.b_gas_charged))
+        .collect();
+    println!("natural disabled={disabled} digest={:x} step={} spent={spent} frame={bytes:?} decoded={decoded:?} next={:?} bills={bills:?} ret={:?} end={:?}",prefix.finalize(),refused.step+1,next.map(|e|e.step+1),w.state.organisms[&ORGANISM_ID].last_return,w.audit.last().unwrap().result.code);
+    assert_eq!(
+        (refused.result.gas_charged, refused.result.bandwidth_charged),
+        (0, 0)
+    );
+    if disabled {
+        assert!(next.is_none());
+        assert!(!w.state.objects.contains_key(RESULT_KEY));
+        assert!(w
+            .audit
+            .iter()
+            .skip_while(|e| e.step <= refused.step)
+            .any(|e| matches!(e.action, Some(Action::Receive { .. }))
+                && e.result.code == Code::Empty));
+    } else {
+        let retry = next.unwrap();
+        assert_eq!(refused.action, retry.action);
+        assert_eq!(retry.result.code, Code::Ok);
+        assert!(sends.all(|e| e.result.code == Code::Ok));
+    }
 }

@@ -509,7 +509,9 @@ fn trial_budget(
         assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
         if let Some(case) = pressure {
             case.observe(&w);
-            if case.expects_fault() && result.code == Code::InvalidCode {
+            if (case.expects_fault() || case == Pressure::Natural(true))
+                && result.code == Code::InvalidCode
+            {
                 assert!(w == replay);
                 case.audit(&w);
                 return (fresh, None, initial);
@@ -565,7 +567,7 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
-        if case.missing_result() {
+        if case.missing_result() || case == Pressure::Natural(true) {
             assert!(w.state.step < limit);
             return (fresh, None, initial);
         }

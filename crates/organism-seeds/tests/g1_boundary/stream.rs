@@ -819,3 +819,33 @@ fn payload_transfer() {
         }
     });
 }
+
+#[test]
+fn natural_retry() {
+    std::thread::scope(|scope| {
+        for disabled in [false, true] {
+            scope.spawn(move || {
+                let mut pack = reuse_payload();
+                if disabled {
+                    for name in ["eval_sent", "query_sent"] {
+                        let block = pack.programs[1].functions[0]
+                            .blocks
+                            .iter_mut()
+                            .find(|b| b.id == name)
+                            .unwrap();
+                        edit(block, 3, literal("Off"));
+                    }
+                    link(&mut pack);
+                }
+                trial_budget(
+                    &pack,
+                    Group::C,
+                    Stage::Order(false, 91),
+                    None,
+                    false,
+                    Some(Pressure::Natural(disabled)),
+                );
+            });
+        }
+    });
+}
