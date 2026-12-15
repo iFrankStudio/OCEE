@@ -567,6 +567,12 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
+        if matches!(case, Pressure::Choice { skip: true, .. })
+            && w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(0))
+        {
+            assert!(w.state.step < limit);
+            return (fresh, None, initial);
+        }
         if case.missing_result() || case == Pressure::Natural(true) {
             assert!(w.state.step < limit);
             return (fresh, None, initial);
@@ -707,8 +713,14 @@ fn trial_budget(
         );
     }
     if ret == &Some(Value::U32(1)) {
+        // Skip trials already checked the alternative SEND transition in audit_natural.
+        let verify = if matches!(pressure, Some(Pressure::Choice { skip: true, .. })) {
+            verify_result
+        } else {
+            verify_family
+        };
         assert_eq!(
-            verify_family(
+            verify(
                 &w,
                 if index == 1 {
                     "/self/results/p1-job0/value_le"

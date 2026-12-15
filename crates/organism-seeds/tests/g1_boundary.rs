@@ -768,7 +768,26 @@ fn remote_root() -> Program {
 fn verify_remote(w: &World) -> u32 {
     verify_family(w,"/self/results/p2-job0/value_le")
 }
-fn verify_family(w:&World,key:&str)->u32 {
+fn verify_family(w: &World, key: &str) -> u32 {
+    let mut pending = None;
+    let mut retries = 0;
+    for e in &w.audit {
+        if let Some(Action::Send { bytes, .. }) = &e.action {
+            if let Some(old) = pending.take() {
+                assert_eq!(bytes, old);
+            }
+            if e.result.code == Code::Gas {
+                pending = Some(bytes);
+                retries += 1;
+            }
+        }
+    }
+    assert!(pending.is_none() && retries <= 16);
+    println!("SEND retries={retries}");
+    verify_result(w, key)
+}
+
+fn verify_result(w: &World, key: &str) -> u32 {
     use ocee_protocol_sim::{FrameKind, Operation};
     let job: ocee_world_kernel::WorkItem =
         serde_json::from_slice(&w.state.objects["/public/E001/job0"].bytes).unwrap();
@@ -799,21 +818,6 @@ fn verify_family(w:&World,key:&str)->u32 {
         })
         .collect();
     assert_eq!(requests.len(), 1);
-    let mut pending = None;
-    let mut retries = 0;
-    for e in &w.audit {
-        if let Some(Action::Send { bytes, .. }) = &e.action {
-            if let Some(old) = pending.take() {
-                assert_eq!(bytes, old);
-            }
-            if e.result.code == Code::Gas {
-                pending = Some(bytes);
-                retries += 1;
-            }
-        }
-    }
-    assert!(pending.is_none() && retries <= 16);
-    println!("SEND retries={retries}");
     let body = &requests[0].body;
     assert_eq!(body, &w.state.objects[JOB].bytes);
     assert_eq!(body[..2], [4, 0]);

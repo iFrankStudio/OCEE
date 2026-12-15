@@ -12,6 +12,7 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Natural(bool),
+    Choice { skip: bool, natural: bool },
     LeanCascade,
     LeanFull,
     Cascade,
@@ -77,7 +78,13 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
-            Self::Natural(_) => return,
+            Self::Choice { natural: true, .. } | Self::Natural(_) => return,
+            Self::Choice { natural: false, .. } => {
+                grant(w, 1, 12601);
+                grant(w, 2, 40000);
+                grant(w, 3, 12000);
+                return;
+            }
             Self::Save(Variant::Old) => (2, 25011),
             Self::Save(Variant::Exact) | Self::StorageFull => (2, 25118),
             Self::Save(_) => (2, 25117),
@@ -117,7 +124,7 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
-        if matches!(self, Self::Natural(_)) {
+        if matches!(self, Self::Natural(_) | Self::Choice { .. }) {
             return;
         }
         if matches!(self, Self::Cascade | Self::LeanCascade | Self::Baseline) {
@@ -222,7 +229,8 @@ impl Pressure {
             gas(w)
         );
         match self {
-            Self::Natural(disabled) => return audit_natural(w, disabled),
+            Self::Natural(disabled) => return audit_natural(w, disabled, false),
+            Self::Choice { skip, .. } => return audit_natural(w, false, skip),
             Self::Cascade | Self::LeanCascade | Self::Baseline => {
                 return audit_chain(w, self != Self::Baseline)
             }
@@ -539,12 +547,23 @@ fn audit_chain(w: &World, stress: bool) {
     assert_eq!(w.state.objects[RESULT_KEY].version, 0);
 }
 
-fn audit_natural(w: &World, disabled: bool) {
+fn audit_natural(w: &World, disabled: bool, skip: bool) {
     let mut sends = w
         .audit
         .iter()
         .filter(|e| matches!(e.action, Some(Action::Send { .. })));
     let mut prefix = Sha256::new();
+    for e in w.audit.iter().filter(
+        |e| matches!(&e.action,Some(Action::Send{bytes,..}) if opcode(bytes,None)==Some(35)),
+    ) {
+        let cost: u64 = w
+            .audit
+            .iter()
+            .filter(|x| x.step >= 1024 && x.step <= e.step)
+            .map(|x| x.result.gas_charged + x.result.vm_gas_charged)
+            .sum();
+        println!("candidate 35 tick={} cost={cost}", e.step + 1);
+    }
     let refused = sends
         .find(|e| {
             prefix.update(serde_json::to_vec(&(e.step, &e.action, &e.result)).unwrap());
@@ -575,12 +594,38 @@ fn audit_natural(w: &World, disabled: bool) {
         .filter(|e| e.b_gas_charged > 0)
         .map(|e| (e.step, e.b_gas_charged))
         .collect();
-    println!("natural disabled={disabled} digest={:x} step={} spent={spent} frame={bytes:?} decoded={decoded:?} next={:?} bills={bills:?} ret={:?} end={:?}",prefix.finalize(),refused.step+1,next.map(|e|e.step+1),w.state.organisms[&ORGANISM_ID].last_return,w.audit.last().unwrap().result.code);
+    println!("candidate disabled={disabled} skip={skip} digest={:x} step={} spent={spent} frame={bytes:?} decoded={decoded:?} next={:?} bills={bills:?} ret={:?} end={:?}",prefix.finalize(),refused.step+1,next.map(|e|e.step+1),w.state.organisms[&ORGANISM_ID].last_return,w.audit.last().unwrap().result.code);
     assert_eq!(
         (refused.result.gas_charged, refused.result.bandwidth_charged),
         (0, 0)
     );
-    if disabled {
+    if skip {
+        let candidate = next.unwrap();
+        assert!(sends.all(|e| e.result.code == Code::Ok));
+        assert_eq!(candidate.result.code, Code::Ok);
+        let Some(Action::Send {
+            bytes: following, ..
+        }) = &candidate.action
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            opcode(following, None),
+            opcode(bytes, None).map(|op| op + 1)
+        );
+        println!(
+            "skip next={following:?} sends={}",
+            w.audit
+                .iter()
+                .filter(
+                    |e| matches!(e.action, Some(Action::Send { .. })) && e.result.code == Code::Ok
+                )
+                .count()
+        );
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(0)) {
+            assert!(bills.is_empty() && !w.state.objects.contains_key(RESULT_KEY));
+        }
+    } else if disabled {
         assert!(next.is_none());
         assert!(!w.state.objects.contains_key(RESULT_KEY));
         assert!(w

@@ -849,3 +849,54 @@ fn natural_retry() {
         }
     });
 }
+
+// Only the Gas edge changes. Keep the unused retry blocks installed and
+// compensate for the shorter edge in the name of the now unused block.
+fn skip_candidate() -> Bundle {
+    let mut pack = reuse_payload();
+    let size = pack.programs[1].canonical_bytes().len();
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let sent = blocks.iter_mut().find(|b| b.id == "eval_sent").unwrap();
+    let Terminator::Branch {
+        if_true, true_args, ..
+    } = &mut sent.terminator
+    else {
+        unreachable!()
+    };
+    *if_true = "increment".into();
+    *true_args = vec![9103, 9100, 9200, 9201, 200];
+    blocks.iter_mut().find(|b| b.id == "eval_limit").unwrap().id = "eval_limit_spare".into();
+    assert_eq!(pack.programs[1].canonical_bytes().len(), size);
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn candidate_choice() {
+    std::thread::scope(|scope| {
+        for skip in [false, true] {
+            for natural in [true, false] {
+                scope.spawn(move || {
+                    let pack = if skip {
+                        skip_candidate()
+                    } else {
+                        reuse_payload()
+                    };
+                    let stage = if natural {
+                        Stage::Order(false, 91)
+                    } else {
+                        Stage::Prefix
+                    };
+                    trial_budget(
+                        &pack,
+                        Group::C,
+                        stage,
+                        None,
+                        false,
+                        Some(Pressure::Choice { skip, natural }),
+                    );
+                });
+            }
+        }
+    });
+}
