@@ -207,7 +207,7 @@ fn shared_offset() -> Program {
 }
 
 // Same six candidates as shared_offset, carried in one bounded loop.
-fn loop_offset() -> Program {
+pub(super) fn loop_offset() -> Program {
     let mut p = observed_tag();
     let blocks = &mut p.functions[0].blocks;
     let i = |id, op| Instruction { id, op };

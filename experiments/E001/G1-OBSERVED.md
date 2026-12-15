@@ -7,3 +7,29 @@ G1m 假设 G1k 的有界搜索可让 VM 自行把观察到的外层标签和前�
 G1n 四组共享新图，P1/7 → 变体 P2/25，延用 G1f 规则，输入 [5,9,3,1]，每组 40960 + 16384 tick，完整重放，额外等成本移除 D 的工具。检查主动读写证据、工作实收、费用及成功率；不携带协议字段。只移除外层固定常量。仍预置单 TLV、二字节大端长度、内层角色假设、专家算法和工作格式。
 
 G1l 验证通过。运行 `cargo test --offline --locked -p ocee-protocol-sim --lib` 命中 3 项，含 3 种干预的往返与破损帧拒绝。变体只由实验显式启用。未设置时不写新增序列化字段。
+
+## G1m 实测
+
+第一次合并时 S5 的搜索循环和 G1k 的偏移循环均名为 advance，VM 按原校验拒绝重复块。改名后同预算重跑。用 release 的 actual_changed_envelope 过滤器复核。旧图 P2/42 在 23 tick、6511 A 时拒绝，没有发送。新图检验偏移 3–6，写入 [标签, 原始前缀…]，在 P2 分支中付费读回。构帧、HELLO 剥头、响应前缀与大端长度、外层重建校验都使用这份观察。审计逐帧验证标签及前缀。40 次受理发送，1197 tick、23000 A、24 B，第四值 13，结果 26581191。原始日志 local/g1m.log、local/g1m2.log。
+
+活动图 df8d8f9b59709575cc997214207f74fb06f4d9d2858c79799c39367db8af628e，P1 53f6332f57c46fd789a0e21480164fca0beb4b609397513f9d9ce1c62ce4c5d6，P2 96b7757d001d52af090f2ae4620b16bf4cd3c7d01803b036cf0a59f6d3070b65。
+
+## G1n 实测
+
+|组|P1/7 总 A|变体 P2/25 总 A|P2 受理帧|P2 tick|P2 目标完成|
+|---|---:|---:|---:|---:|---|
+|固定|5713|6543|1|24|否|
+|随机|6091|6921|1|29|否|
+|当轮 C|39916|71704|161|5302|是|
+|累积 D|39916|69690|161|5267|是|
+|D 移除工具|沿用首段|71733|161|5302|是|
+
+C/D 都以本轮观察在新参数下收发。两轮第四值分别为 21、19，独立计算返回 1574161793、2932950545，每轮 B 只收费 24。D 的同一计算工具跨家族执行，导入支付 29 A。D 比 C 省 2014 A，等成本移除后增加 2043 A。D 两个条件启动存储 82178 字节、余额 6848 A、7 步。没有协议探测次数或完成率优势。A/B 各发一次，使用正确外层格式但预选操作码未完成任务。结论限于协议变体，未发现新语法。
+
+~~~powershell
+$env:RUST_MIN_STACK='16777216'
+cargo test --release --offline --locked -p ocee-organism-seeds --test g1_boundary actual_changed_envelope -- --nocapture
+cargo test --release --offline --locked -p ocee-organism-seeds --test g1_boundary observed_migration -- --nocapture
+~~~
+
+两项共 11 段均逐步复演。local/g1n.log 保存迁移轨迹摘要。另跑内核 program_bridge、protocol_bridge 与独立 three_family_reference 共 12 项通过。

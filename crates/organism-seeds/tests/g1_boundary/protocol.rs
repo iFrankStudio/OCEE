@@ -1,5 +1,7 @@
 //! Protocol comparison for the development bundle, not a frozen initial S.
 use super::*;
+#[path = "observed.rs"]
+mod observed;
 use ocee_organism_seeds::{
     s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
 };
@@ -149,7 +151,12 @@ impl Bundle {
 // service decoder, private tag assignments or correctness to grant a send.
 fn opcode(wire: &[u8], roles: Option<&[u8]>) -> Option<u8> {
     if let Some(tags) = roles {
-        let mut tail = wire.get(6..)?;
+        let offset = if tags.len() == 11 {
+            6
+        } else {
+            tags.len().checked_sub(7)?
+        };
+        let mut tail = wire.get(offset..)?;
         while !tail.is_empty() {
             let n = u16::from_be_bytes(tail.get(1..3)?.try_into().ok()?) as usize;
             if tail[0] == *tags.get(2)? && n == 1 {
@@ -218,7 +225,12 @@ impl Policy<'_> {
         match a {
             Action::Read { key, .. } => matches!(
                 key.as_str(),
-                MODE | TASK | TOOL | JOB | "/public/C/hello" | "/public/E001/job0"
+                MODE | TASK
+                    | TOOL
+                    | JOB
+                    | "/self/discoveries/framing-family"
+                    | "/public/C/hello"
+                    | "/public/E001/job0"
             ),
             Action::Observe { .. } | Action::Receive { .. } => !initial,
             Action::Send {
@@ -315,6 +327,10 @@ type Trial = (String, Option<Tool>, Initial);
 #[derive(Clone, Copy, Debug)]
 enum Stage {
     Discovery,
+    Old,
+    Changed,
+    Donor,
+    Migrated,
     Same,
     Cross,
     Repair,
@@ -323,7 +339,9 @@ enum Stage {
 fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: bool) -> Trial {
     use Stage::*;
     let (family, seed, phase, index, input): (Family, u64, u8, usize, &[u8]) = match stage {
-        Discovery => (Family::P1, 7, 0, 1, &[]),
+        Changed | Old => (Family::P2, 42, 0, 2, &[]),
+        Migrated => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
+        Discovery | Donor => (Family::P1, 7, 0, 1, &[]),
         Same => (Family::P1, 25, 1, 1, &[5, 9, 3, 1]),
         Cross => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
         Repair => (Family::P2, 8, 2, 2, &[6, 2, 7]),
@@ -338,6 +356,9 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         family,
         seed,
     );
+    if matches!(stage, Old | Changed | Migrated) {
+        observed::change(&mut w, 0x31, &[0xfa, 0x48]);
+    }
     let policy = Policy {
         bundle: b,
         group,
@@ -416,7 +437,23 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         }
     }
     assert!(w == replay);
+    if matches!(stage, Old) {
+        assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[0].as_bytes());
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(0))
+        );
+        assert!(!w
+            .audit
+            .iter()
+            .any(|e| matches!(e.action, Some(Action::Send { .. }))));
+        println!("G1 old rejected ticks={} A={}", w.state.step, gas(&w));
+        return (fresh, None, initial);
+    }
     assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[index].as_bytes());
+    if matches!(stage, Changed | Migrated) {
+        observed::check(&w, 0x31, &[0xfa, 0x48]);
+    }
     let frames: Vec<_> = w
         .audit
         .iter()
@@ -442,7 +479,12 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     let bill: u64 = w.state.service_events.iter().map(|s| s.b_gas_charged).sum();
     let fourth = u32::from_le_bytes(w.state.objects[JOB].bytes[14..].try_into().unwrap());
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
-    println!("G1 stage={stage:?} remove={remove} initial={initial:?} group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
+    let label = if matches!(stage, Changed | Donor | Migrated) {
+        "Observed"
+    } else {
+        "G1"
+    };
+    println!("{label} stage={stage:?} remove={remove} initial={initial:?} group={group:?} seed={seed} flags={:?} sends={} first={:?} ticks={} A={} import={import} B={bill} fourth={fourth} correct={correct} ret={ret:?}",policy.flags,frames.len(),frames.first(),w.state.step,gas(&w));
     assert!(w.state.step < limit && !frames.is_empty());
     if group.mode() != 2 {
         assert_eq!(frames[0], policy.flags[2]);
