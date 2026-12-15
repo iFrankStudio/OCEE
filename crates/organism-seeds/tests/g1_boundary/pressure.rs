@@ -474,6 +474,21 @@ fn audit_chain(w: &World, stress: bool) {
         "chain stress={stress} ticks={:?} response={response:?}",
         sequence.iter().map(|e| e.step + 1).collect::<Vec<_>>()
     );
+    if !stress {
+        for e in &sequence {
+            let spent: u64 = w
+                .audit
+                .iter()
+                .filter(|x| x.step >= w.state.config.epoch_length && x.step <= e.step)
+                .map(|x| x.result.gas_charged + x.result.vm_gas_charged)
+                .sum();
+            println!(
+                "boundary storage={} tick={} spent={spent}",
+                w.state.organisms[&ORGANISM_ID].storage_used,
+                e.step + 1
+            );
+        }
+    }
     let width = if stress { 2 } else { 1 };
     assert_eq!(sequence.len(), 4 * width);
     for (i, pair) in sequence.chunks(width).enumerate() {

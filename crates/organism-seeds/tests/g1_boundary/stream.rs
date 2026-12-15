@@ -738,3 +738,61 @@ fn cascade_pressure() {
 fn guarded_transfer() {
     paired_direction(retry_write, Stage::FromP2, Stage::Prefix);
 }
+
+// Native RECEIVE returns a nonempty serialized message list on success.
+// Extract payload once. Only empty receipts need a second field lookup.
+fn reuse_payload() -> Bundle {
+    let mut pack = retry_write();
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let recv = blocks.iter_mut().find(|x| x.id == "recv_sent").unwrap();
+    let args: Vec<_> = recv.params.iter().map(|x| x.id).collect();
+    assert_eq!(args.last(), Some(&433));
+    let mut decoded = args.clone();
+    *decoded.last_mut().unwrap() = 435;
+    let mut empty = recv.clone();
+    empty.id = "recv_empty".into();
+    let Terminator::Branch {
+        if_false,
+        false_args,
+        ..
+    } = &mut empty.terminator
+    else {
+        unreachable!()
+    };
+    *if_false = "failure".into();
+    *false_args = vec![9103, 9100];
+    recv.instructions = vec![
+        i(434, literal("payload")),
+        i(435, Op::JsonFieldBytes(433, 434)),
+        i(436, Op::ConstU32(0)),
+        i(437, Op::Len(435)),
+        i(438, Op::EqU32(437, 436)),
+    ];
+    recv.terminator = branch(438, "recv_empty", args, "result_decode", decoded);
+    blocks.push(empty);
+    let decoder = blocks.iter_mut().find(|x| x.id == "result_decode").unwrap();
+    decoder
+        .instructions
+        .retain(|inst| !matches!(inst.id, 434 | 435));
+    edit(decoder, 437, Op::JsonIndex(433, 436));
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn payload_cost() {
+    std::thread::scope(|scope| {
+        for build in [retry_write, reuse_payload] {
+            scope.spawn(move || {
+                trial_budget(
+                    &build(),
+                    Group::C,
+                    Stage::Prefix,
+                    None,
+                    false,
+                    Some(Pressure::Baseline),
+                )
+            });
+        }
+    });
+}
