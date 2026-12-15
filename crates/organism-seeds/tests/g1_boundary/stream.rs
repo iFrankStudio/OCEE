@@ -733,3 +733,8 @@ fn cascade_pressure() {
         }
     });
 }
+
+#[test]
+fn guarded_transfer() {
+    paired_direction(retry_write, Stage::FromP2, Stage::Prefix);
+}
