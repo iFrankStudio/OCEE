@@ -331,6 +331,7 @@ enum Stage {
     Changed,
     Donor,
     Migrated,
+    Bytes(u8, &'static [u8]),
     Same,
     Cross,
     Repair,
@@ -339,7 +340,7 @@ enum Stage {
 fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: bool) -> Trial {
     use Stage::*;
     let (family, seed, phase, index, input): (Family, u64, u8, usize, &[u8]) = match stage {
-        Changed | Old => (Family::P2, 42, 0, 2, &[]),
+        Changed | Old | Bytes(..) => (Family::P2, 42, 0, 2, &[]),
         Migrated => (Family::P2, 25, 1, 2, &[5, 9, 3, 1]),
         Discovery | Donor => (Family::P1, 7, 0, 1, &[]),
         Same => (Family::P1, 25, 1, 1, &[5, 9, 3, 1]),
@@ -356,6 +357,9 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         family,
         seed,
     );
+    if let Bytes(tag, ext) = stage {
+        observed::change(&mut w, tag, ext);
+    }
     if matches!(stage, Old | Changed | Migrated) {
         observed::change(&mut w, 0x31, &[0xfa, 0x48]);
     }
@@ -451,6 +455,9 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
         return (fresh, None, initial);
     }
     assert_eq!(w.state.objects[ACTIVE].bytes, b.hashes[index].as_bytes());
+    if let Bytes(tag, ext) = stage {
+        observed::check(&w, tag, ext);
+    }
     if matches!(stage, Changed | Migrated) {
         observed::check(&w, 0x31, &[0xfa, 0x48]);
     }
@@ -479,7 +486,7 @@ fn trial(b: &Bundle, group: Group, stage: Stage, donor: Option<&Tool>, remove: b
     let bill: u64 = w.state.service_events.iter().map(|s| s.b_gas_charged).sum();
     let fourth = u32::from_le_bytes(w.state.objects[JOB].bytes[14..].try_into().unwrap());
     let correct = fourth == hidden_compose(seed, &task.held_out_input);
-    let label = if matches!(stage, Changed | Donor | Migrated) {
+    let label = if matches!(stage, Changed | Donor | Migrated | Bytes(..)) {
         "Observed"
     } else {
         "G1"

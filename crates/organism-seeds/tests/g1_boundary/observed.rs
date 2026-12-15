@@ -256,3 +256,163 @@ fn observed_migration() {
     let pairs = workers.map(|w| w.join()).map(|r| r.unwrap());
     assert!(pairs.iter().all(|p| p == &pairs[0]));
 }
+
+// G1o. Check the two lengths and the shared tag with ordinary VM bytes.
+// For candidate k the variable prefix has size k-2. The next five
+// bytes contain the outer size, tag and inner size, respectively.
+fn byte_router(root: &mut Program) {
+    for block in &mut root.functions[0].blocks {
+        match block.id.as_str() {
+            "try_offset" | "p2_response_size" => {
+                // Before slicing, require at least k+3 bytes in both frames.
+                edit(block, 902, Op::ConstU32(3));
+            }
+            "p2_request_check" | "p2_response_check" => {
+                let (source, condition) = if block.id == "p2_request_check" {
+                    (100, 155)
+                } else {
+                    (101, 175)
+                };
+                block.instructions = vec![
+                    i(1, Op::ConstU32(1)),
+                    i(2, Op::ConstU32(2)),
+                    i(3, Op::ConstU32(3)),
+                    i(4, Op::ConstU32(5)),
+                    i(5, Op::Len(source)),
+                    i(6, Op::Sub(5, 901)),
+                    i(7, Op::Sub(6, 3)),
+                    i(8, Op::PackU16Be(6)),
+                    i(9, Op::PackU16Be(7)),
+                    i(10, Op::Slice(100, 901, 1)),
+                    i(11, Op::Concat(8, 10)),
+                    i(12, Op::Concat(11, 9)),
+                    i(13, Op::Sub(901, 2)),
+                    i(14, Op::Slice(source, 13, 4)),
+                    i(condition, Op::EqBytes(12, 14)),
+                ];
+            }
+            _ => (),
+        }
+    }
+}
+
+// Emit the same wire layout as the reference graph without any TlvEncode.
+// No decoded value, host instruction or fitted constant is inserted.
+fn lower_encoders(block: &mut Block) {
+    let mut scratch = 9000;
+    for inst in std::mem::take(&mut block.instructions) {
+        if let Op::TlvEncode(tag, value) = inst.op {
+            let r = scratch;
+            scratch += 4;
+            block.instructions.extend([
+                i(r, Op::PackByte(tag)),
+                i(r + 1, Op::Len(value)),
+                i(r + 2, Op::PackU16Be(r + 1)),
+                i(r + 3, Op::Concat(r, r + 2)),
+                i(inst.id, Op::Concat(r + 3, value)),
+            ]);
+        } else {
+            block.instructions.push(inst)
+        }
+    }
+}
+fn byte_consumer(p: &mut Program) {
+    for block in &mut p.functions[0].blocks {
+        match block.id.as_str() {
+            "outer" => {
+                // Recheck both public samples against the saved record.
+                block.instructions = vec![
+                    i(24, Op::Len(850)),
+                    i(25, Op::ConstU32(1)),
+                    i(26, Op::ConstU32(3)),
+                    i(27, Op::Add(24, 26)),
+                    i(28, Op::Len(21)),
+                    i(29, Op::Len(22)),
+                    i(30, Op::Sub(28, 27)),
+                    i(31, Op::Sub(29, 27)),
+                    i(34, Op::Slice(21, 27, 30)),
+                    i(35, Op::Slice(22, 27, 31)),
+                    i(39, Op::ByteAt(850, 25)),
+                ];
+                for (r, wire, body, ok) in [(100, 21, 34, 40), (120, 22, 35, 41)] {
+                    block.instructions.extend([
+                        i(r, Op::TlvEncode(39, body)),
+                        i(r + 1, Op::Len(r)),
+                        i(r + 2, Op::PackU16Be(r + 1)),
+                        i(r + 3, Op::ConstU32(2)),
+                        i(r + 4, Op::Sub(24, r + 3)),
+                        i(r + 5, Op::Slice(850, r + 3, r + 4)),
+                        i(r + 6, Op::Concat(r + 5, r + 2)),
+                        i(r + 7, Op::Concat(r + 6, r)),
+                        i(ok, Op::EqBytes(wire, r + 7)),
+                    ]);
+                }
+            }
+            "outer_response" => {
+                block.instructions.retain(|x| x.id >= 57);
+                edit(block, 57, Op::TlvDecode(50));
+                edit(block, 58, Op::TlvDecode(51));
+                let Terminator::Branch { true_args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                true_args[2] = 50;
+                true_args[3] = 51;
+            }
+            "s22_outer" => {
+                block.instructions.retain(|x| !matches!(x.id, 698..=702));
+                let pos = block.instructions.iter().position(|x| x.id == 703).unwrap();
+                block.instructions.splice(
+                    pos..pos,
+                    [
+                        i(698, Op::ConstU32(3)),
+                        i(699, Op::Sub(696, 698)),
+                        i(702, Op::Slice(697, 698, 699)),
+                    ],
+                );
+            }
+            _ => (),
+        }
+        lower_encoders(block);
+    }
+}
+fn plain() -> Bundle {
+    let mut b = bundle();
+    byte_router(&mut b.programs[0]);
+    byte_consumer(&mut b.programs[2]);
+    b.hashes[2] = b.programs[2].content_hash().unwrap();
+    let store = b.programs[0].functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "store_p2")
+        .unwrap();
+    edit(store, 215, literal(&b.hashes[2]));
+    b.hashes[0] = b.programs[0].content_hash().unwrap();
+    for p in [&b.programs[0], &b.programs[2]] {
+        for block in &p.functions[0].blocks {
+            for inst in &block.instructions {
+                assert!(!matches!(inst.op, Op::TlvEncode(..)));
+                if matches!(inst.op, Op::TlvDecode(..)) {
+                    assert_eq!(block.id, "outer_response");
+                }
+                if matches!(inst.op, Op::TlvMatchesOrder(..)) {
+                    assert_eq!(block.id, "s22_inner");
+                }
+            }
+        }
+    }
+    println!("plain hashes {:?}", b.hashes);
+    b
+}
+#[test]
+fn ordinary_bytes() {
+    let b = plain();
+    for (tag, extension) in [
+        (0x10, &[][..]),
+        (0x45, &[][..]),
+        (0x10, &[0xa2][..]),
+        (0x52, &[0xaf, 0, 0x19][..]),
+        (0x31, &[0xfa, 0x48][..]),
+    ] {
+        trial(&b, Group::C, Stage::Bytes(tag, extension), None, false);
+    }
+}
