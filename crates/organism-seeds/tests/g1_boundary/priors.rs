@@ -59,6 +59,7 @@ fn classify(p: &Program, family: Family, seed: u64, case: Sample) -> Option<Vec<
     let h = p.content_hash().unwrap();
     write(&mut w, &version(&h), p.canonical_bytes());
     write(&mut w, ACTIVE, h.as_bytes().to_vec());
+    let install = gas(&w);
     let obj = w.state.objects.get_mut("/public/C/hello").unwrap();
     let mut hello: HelloSample = serde_json::from_slice(&obj.bytes).unwrap();
     match case {
@@ -106,10 +107,10 @@ fn classify(p: &Program, family: Family, seed: u64, case: Sample) -> Option<Vec<
         Some(Value::U32(u32::from(result.is_some())))
     );
     println!(
-        "G1i {family:?} seed={seed} sample={case:?} root={} ticks={} A={} result={result:?}",
+        "G1i {family:?} seed={seed} sample={case:?} root={} ticks={} A={} install={install} execution={} result={result:?}",
         &h[..10],
         w.state.step,
-        gas(&w)
+        gas(&w),gas(&w)-install
     );
     result
 }
@@ -121,6 +122,7 @@ fn paired_public_tag_without_a_constant() {
         (s26_public_family_router(), false, false),
         (observed_tag(), true, false),
         (shared_offset(), true, true),
+        (loop_offset(), true, true),
     ] {
         for seed in [7, 25] {
             for (family, label) in [
@@ -200,6 +202,85 @@ fn shared_offset() -> Program {
             blocks.push(block);
         }
     }
+    p.validate().unwrap();
+    p
+}
+
+// Same six candidates as shared_offset, carried in one bounded loop.
+fn loop_offset() -> Program {
+    let mut p = observed_tag();
+    let blocks = &mut p.functions[0].blocks;
+    let i = |id, op| Instruction { id, op };
+    let n = |id| Param { id, ty: Type::U32 };
+    let bytes = |id| Param {
+        id,
+        ty: Type::Bytes,
+    };
+    let params = || vec![bytes(100), bytes(101), n(901)];
+    for b in blocks.iter_mut().filter(|b| b.id.starts_with("p2_")) {
+        b.params.push(n(901));
+        let check = b.id.ends_with("_check");
+        if check {
+            // Copy the cursor to the existing offset register.
+            b.instructions[1].op = Op::Add(901, 902);
+            b.instructions.insert(1, i(902, Op::ConstU32(0)));
+        } else {
+            b.instructions[1].op = Op::Add(901, 902);
+            b.instructions.insert(1, i(902, Op::ConstU32(1)));
+        }
+        let Terminator::Branch {
+            if_true,
+            true_args,
+            if_false,
+            false_args,
+            ..
+        } = &mut b.terminator
+        else {
+            unreachable!()
+        };
+        if check {
+            if if_true.starts_with("p2_") {
+                true_args.push(901);
+            }
+            *if_false = "advance".into();
+            *false_args = vec![100, 101, 901];
+        } else {
+            false_args.push(901);
+        }
+        if b.id == "p2_request_size" {
+            b.id = "try_offset".into();
+        }
+    }
+    blocks.push(Block {
+        id: "p2_request_size".into(),
+        params: vec![bytes(100), bytes(101)],
+        instructions: vec![i(901, Op::ConstU32(1))],
+        terminator: Terminator::Jump {
+            target: "offsets".into(),
+            args: vec![100, 101, 901],
+        },
+    });
+    blocks.push(Block {
+        id: "offsets".into(),
+        params: params(),
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: 6,
+            body: "try_offset".into(),
+            body_args: vec![100, 101, 901],
+            done: "failed".into(),
+            done_args: vec![],
+        },
+    });
+    blocks.push(Block {
+        id: "advance".into(),
+        params: params(),
+        instructions: vec![i(902, Op::ConstU32(1)), i(903, Op::Add(901, 902))],
+        terminator: Terminator::Jump {
+            target: "offsets".into(),
+            args: vec![100, 101, 903],
+        },
+    });
     p.validate().unwrap();
     p
 }
