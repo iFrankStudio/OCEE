@@ -171,3 +171,6 @@ fn indexed_fields() {
     );
     paired(indexed);
 }
+
+#[path = "cursor.rs"]
+mod cursor;
