@@ -909,3 +909,144 @@ fn compare_choices(quotas: &[Option<u64>]) {
         }
     });
 }
+
+fn revisit(later: bool) -> Bundle {
+    let mut pack = reuse_payload();
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+
+    let limit = blocks
+        .iter()
+        .find(|x| x.id == "eval_limit")
+        .unwrap()
+        .params
+        .clone();
+    let save = vec![9103, 9100, 9200, 9201, 200];
+    if later {
+        let sent = blocks.iter_mut().find(|x| x.id == "eval_sent").unwrap();
+        let Terminator::Branch { if_true, .. } = &mut sent.terminator else {
+            unreachable!()
+        };
+        *if_true = "defer_work".into();
+    }
+    let scan = blocks.iter_mut().find(|x| x.id == "scan_allowed").unwrap();
+    let Terminator::RepeatBounded {
+        done, done_args, ..
+    } = &mut scan.terminator
+    else {
+        unreachable!()
+    };
+    *done = "recall".into();
+    *done_args = vec![9103, 9100, 30, 31];
+    let base = vec![n(9103), n(9100), b(30), n(31)];
+    let args = vec![9103, 9100, 30, 31];
+    let fail = vec![9103, 9100];
+    blocks.push(Block {
+        id: "defer_work".into(),
+        params: limit,
+        instructions: vec![
+            i(1, literal(DEFERRED)),
+            i(2, Op::PackByte(200)),
+            i(3, Op::ConstU32(u32::MAX)),
+        ],
+        terminator: Terminator::Yield {
+            call: WorldCall::Write,
+            args: vec![1, 2, 3],
+            next: "saved_candidate".into(),
+            next_args: save,
+        },
+    });
+    let mut saved = base.clone();
+    saved.extend([n(32), b(33)]);
+    blocks.push(Block {
+        id: "saved_candidate".into(),
+        params: saved,
+        instructions: vec![
+            i(1, literal("code")),
+            i(2, Op::JsonFieldString(33, 1)),
+            i(3, literal("Ok")),
+            i(4, Op::EqBytes(2, 3)),
+        ],
+        terminator: branch(
+            4,
+            "increment",
+            vec![9103, 9100, 30, 31, 32],
+            "failure",
+            fail.clone(),
+        ),
+    });
+    blocks.push(Block {
+        id: "recall".into(),
+        params: base.clone(),
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: 1,
+            body: "read_saved".into(),
+            body_args: args.clone(),
+            done: "failure".into(),
+            done_args: fail.clone(),
+        },
+    });
+    blocks.push(Block {
+        id: "read_saved".into(),
+        params: base.clone(),
+        instructions: vec![i(1, literal(DEFERRED))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![1],
+            next: "check_saved".into(),
+            next_args: args,
+        },
+    });
+    let mut checked = base;
+    checked.push(b(33));
+    blocks.push(Block {
+        id: "check_saved".into(),
+        params: checked,
+        instructions: vec![
+            i(1, Op::Len(33)),
+            i(2, Op::ConstU32(2)),
+            i(3, Op::EqU32(1, 2)),
+        ],
+        terminator: branch(3, "restore", vec![9103, 9100, 30, 31, 33], "failure", fail),
+    });
+    blocks.push(Block {
+        id: "restore".into(),
+        params: vec![n(9103), n(9100), b(30), n(31), b(33)],
+        instructions: vec![i(1, Op::ConstU32(1)), i(2, Op::ByteAt(33, 1))],
+        terminator: jump("read_job", vec![9103, 9100, 30, 31, 2]),
+    });
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn revisit_probe() {
+    trial_budget(
+        &revisit(false),
+        Group::C,
+        Stage::Prefix,
+        None,
+        false,
+        Some(Pressure::Baseline),
+    );
+}
+
+#[test]
+fn revisit_pair() {
+    std::thread::scope(|scope| {
+        for later in [false, true] {
+            for amount in [12045, 12746] {
+                scope.spawn(move || {
+                    trial_budget(
+                        &revisit(later),
+                        Group::C,
+                        Stage::Prefix,
+                        None,
+                        false,
+                        Some(Pressure::Revisit { later, amount }),
+                    );
+                });
+            }
+        }
+    });
+}

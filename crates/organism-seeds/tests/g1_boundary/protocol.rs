@@ -215,6 +215,8 @@ impl Permit {
     }
 }
 
+const DEFERRED: &str = "/self/discoveries/p1-operation-candidate";
+
 struct Policy<'a> {
     bundle: &'a Bundle,
     group: Group,
@@ -236,6 +238,9 @@ impl Policy<'_> {
             return false;
         }
         match a {
+            Action::Read { key, .. } if key == DEFERRED => {
+                !initial && !p2 && self.group.mode() == 2
+            }
             Action::Read { key, .. } => matches!(
                 key.as_str(),
                 MODE | TASK
@@ -714,7 +719,10 @@ fn trial_budget(
     }
     if ret == &Some(Value::U32(1)) {
         // Skip trials already checked the alternative SEND transition in audit_natural.
-        let verify = if matches!(pressure, Some(Pressure::Choice { skip: true, .. })) {
+        let verify = if matches!(
+            pressure,
+            Some(Pressure::Choice { skip: true, .. } | Pressure::Revisit { later: true, .. })
+        ) {
             verify_result
         } else {
             verify_family

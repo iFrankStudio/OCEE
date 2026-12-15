@@ -12,6 +12,7 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Natural(bool),
+    Revisit { later: bool, amount: u64 },
     Choice { skip: bool, quota: Option<u64> },
     LeanCascade,
     LeanFull,
@@ -79,7 +80,8 @@ impl Pressure {
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
             Self::Choice { quota: None, .. } | Self::Natural(_) => return,
-            Self::Choice {
+            Self::Revisit { amount, .. }
+            | Self::Choice {
                 quota: Some(amount),
                 ..
             } => {
@@ -127,7 +129,20 @@ impl Pressure {
 
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
-        if matches!(self, Self::Natural(_) | Self::Choice { .. }) {
+        if self == Self::Baseline
+            && matches!(&e.action,Some(Action::Send{bytes,..}) if matches!(opcode(bytes,None),Some(35|36)))
+        {
+            println!(
+                "probe tick={} left={} {:?}",
+                w.state.step,
+                w.state.nodes[&NodeId::A].gas_available,
+                e.action
+            );
+        }
+        if matches!(
+            self,
+            Self::Natural(_) | Self::Choice { .. } | Self::Revisit { .. }
+        ) {
             return;
         }
         if matches!(self, Self::Cascade | Self::LeanCascade | Self::Baseline) {
@@ -232,6 +247,10 @@ impl Pressure {
             gas(w)
         );
         match self {
+            Self::Revisit { later, amount } => {
+                audit_natural(w, false, later);
+                return audit_revisit(w, later, amount);
+            }
             Self::Natural(disabled) => return audit_natural(w, disabled, false),
             Self::Choice { skip, quota } => {
                 let expected = match quota {
@@ -650,5 +669,61 @@ fn audit_natural(w: &World, disabled: bool, skip: bool) {
         assert_eq!(refused.action, retry.action);
         assert_eq!(retry.result.code, Code::Ok);
         assert!(sends.all(|e| e.result.code == Code::Ok));
+    }
+}
+
+fn audit_revisit(w: &World, later: bool, amount: u64) {
+    let rejected = w
+        .audit
+        .iter()
+        .find(|e| matches!(e.action, Some(Action::Send { .. })) && e.result.code == Code::Gas)
+        .unwrap();
+    let Some(Action::Send { bytes, .. }) = &rejected.action else {
+        unreachable!()
+    };
+    let op = opcode(bytes, None).unwrap();
+    println!(
+        "revisit later={later} quota={amount} op={op} A={} ticks={}",
+        gas(w),
+        w.state.step
+    );
+    assert_eq!(op, if amount == 12045 { 35 } else { 36 });
+    let writes: Vec<_> = w
+        .audit
+        .iter()
+        .filter(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==DEFERRED))
+        .collect();
+    let reads: Vec<_> = w
+        .audit
+        .iter()
+        .filter(|e| matches!(&e.action,Some(Action::Read{key,..}) if key==DEFERRED))
+        .collect();
+    assert_eq!(writes.len(), usize::from(later));
+    assert_eq!(reads.len(), usize::from(later && op == 36));
+    if later {
+        assert_eq!(w.state.objects[DEFERRED].bytes, [op]);
+        assert_eq!(writes[0].result.code, Code::Ok);
+        assert!(writes[0].step > rejected.step);
+        println!(
+            "remember tick={} fee={}",
+            writes[0].step + 1,
+            writes[0].result.gas_charged
+        );
+    }
+    let repeats: Vec<_> = w
+        .audit
+        .iter()
+        .filter(|e| e.step > rejected.step && e.action == rejected.action)
+        .collect();
+    assert_eq!(repeats.len(), usize::from(!later || op == 36));
+    if let Some(read) = reads.first() {
+        assert_eq!(read.result.code, Code::Ok);
+        assert!(writes[0].step < read.step && read.step < repeats[0].step);
+        println!(
+            "recall tick={} fee={} repeat={}",
+            read.step + 1,
+            read.result.gas_charged,
+            repeats[0].step + 1
+        );
     }
 }
