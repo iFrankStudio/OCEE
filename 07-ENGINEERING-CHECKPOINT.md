@@ -4426,3 +4426,7 @@ dd45dbf 上[发布中断与过期记录](experiments/E001/G1-STREAM.md#g1az--发
 ### 2026-12-17 — E001 G1be
 
 d0bad7c 上[换题后凭确认恢复](experiments/E001/G1-STREAM.md#g1be--换题后凭确认恢复)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_paid_recovery -- --nocapture。C / Prefix / 24，九次交付及中断复演通过。B1 有效确认后 339 tick，55 帧中一次有效查询，累计 48 B，无重交；损坏确认不发送。主线三代总 B 72。另跑同目标 -- permissions rejected_send_p1 task_turnover task_publication 四项及 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。下一步需区分已登记未发送与已受理无持久确认，当前均不盲重发。G1 未过。
+
+### 2026-12-17 — E001 G1bf
+
+69ae570 上 G1-STREAM 等时对照。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_paid_recovery -- --nocapture。C / Prefix / 24，首次公共样本不同，等时后九次交付和分叉复演通过。未提交和已受理均停止，下一轮主动查询。G1 未过。

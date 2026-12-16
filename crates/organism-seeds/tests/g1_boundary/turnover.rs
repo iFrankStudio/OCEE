@@ -525,11 +525,37 @@ fn input(body: &[u8], generation: u8, operand: u32) -> Vec<u8> {
 fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool, value: &str) {
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let mut cuts = Vec::new();
+    let mut registered = None;
     let check_cuts = expected
         && w.state.objects.get(JOB).is_some_and(|o| o.bytes[0] == 1)
         && w.state.objects.get(PENDING).is_some_and(|o| o.version == 0);
     for _ in 0..4096 {
         let r = policy.step(w, permit).unwrap();
+        if check_cuts
+            && policy.bundle.programs[1].functions[0]
+                .blocks
+                .iter()
+                .any(|b| b.id == "resume_ack")
+        {
+            match &w.audit.last().unwrap().action {
+                Some(Action::Write { key, .. }) if key == PENDING => registered = Some(w.clone()),
+                Some(Action::Write { key, .. }) if key == P1_ACK => {
+                    let mut idle = registered.take().unwrap();
+                    while idle.state.step < replay.state.step {
+                        idle.tick(None);
+                    }
+                    assert_eq!(idle.state.step, replay.state.step);
+                    assert!(idle.state.objects == replay.state.objects);
+                    interrupted(&idle, policy, permit, PENDING, value);
+                    assert!(matches!(
+                        replay.audit.last().unwrap().action,
+                        Some(Action::Receive { .. })
+                    ));
+                    interrupted(&replay, policy, permit, "received", value);
+                }
+                _ => (),
+            }
+        }
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
         if check_cuts {
             if let Some(Action::Write { key, .. }) = &w.audit.last().unwrap().action {
