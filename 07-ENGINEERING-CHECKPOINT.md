@@ -4430,3 +4430,7 @@ d0bad7c 上[换题后凭确认恢复](experiments/E001/G1-STREAM.md#g1be--换题
 ### 2026-12-17 — E001 G1bf
 
 69ae570 上 G1-STREAM 等时对照。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_paid_recovery -- --nocapture。C / Prefix / 24，首次公共样本不同，等时后九次交付和分叉复演通过。未提交和已受理均停止，下一轮主动查询。G1 未过。
+
+### 2026-12-17 — E001 G1bg
+
+aacc986 上 G1-STREAM 先查后交。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_uncertain -- --nocapture。C / Prefix / 24，九次交付及分叉复演通过。B1 未交两支各 801 tick，已受理 343 tick，均仅一次工作和一次 24 B 账单。限稳定服务及空信箱，下一轮提前到回执在途并改变答案。G1 未过。

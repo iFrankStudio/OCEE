@@ -1,0 +1,284 @@
+use super::*;
+
+// Only register indices change. Preserve literal values, bounds and edge order.
+pub(super) fn compact(block: &mut Block) {
+    let mut ids = std::collections::BTreeMap::new();
+    for id in block
+        .params
+        .iter_mut()
+        .map(|p| &mut p.id)
+        .chain(block.instructions.iter_mut().map(|i| &mut i.id))
+    {
+        let new = ids.len() as u32;
+        assert!(ids.insert(*id, new).is_none());
+        *id = new;
+    }
+    let reg = |v: &mut u32| *v = ids[&*v];
+    use Op::*;
+    for inst in &mut block.instructions {
+        match &mut inst.op {
+            ConstU32(_) | ConstBytes { .. } | ConstBool(_) => (),
+            Len(a) | Sha256(a) | PackByte(a) | PackU16Le(a) | XorFold(a) | HexEncode(a)
+            | PackU16Be(a) => reg(a),
+            Add(a, b)
+            | Sub(a, b)
+            | Xor(a, b)
+            | And(a, b)
+            | Mod(a, b)
+            | Div(a, b)
+            | EqU32(a, b)
+            | EqBytes(a, b)
+            | ByteAt(a, b)
+            | Concat(a, b)
+            | JsonFieldBytes(a, b)
+            | JsonFieldString(a, b)
+            | JsonFieldU32(a, b)
+            | JsonFieldJson(a, b)
+            | JsonIndex(a, b) => {
+                reg(a);
+                reg(b);
+            }
+            Slice(a, b, c) | ReplaceByte(a, b, c) => {
+                reg(a);
+                reg(b);
+                reg(c);
+            }
+            Concat4(a, b, c, d) => {
+                reg(a);
+                reg(b);
+                reg(c);
+                reg(d);
+            }
+            op => panic!("unmapped {op:?}"),
+        }
+    }
+    let list = |args: &mut Vec<u32>| args.iter_mut().for_each(reg);
+    match &mut block.terminator {
+        Terminator::Jump { args, .. } => list(args),
+        Terminator::Return { value } => reg(value),
+        Terminator::Branch {
+            condition,
+            true_args,
+            false_args,
+            ..
+        } => {
+            reg(condition);
+            list(true_args);
+            list(false_args);
+        }
+        Terminator::RepeatBounded {
+            body_args,
+            done_args,
+            ..
+        } => {
+            list(body_args);
+            list(done_args);
+        }
+        Terminator::RepeatScoped {
+            scope,
+            body_args,
+            done_args,
+            ..
+        } => {
+            reg(scope);
+            list(body_args);
+            list(done_args);
+        }
+        Terminator::Yield {
+            args, next_args, ..
+        } => {
+            list(args);
+            list(next_args);
+        }
+    }
+}
+
+pub(super) fn extend(blocks: &mut Vec<Block>) {
+    let base = vec![9103, 9100];
+    let check = |cond, id: &str, args| branch(cond, id, args, "failure", base.clone());
+    let claim = blocks.iter_mut().find(|x| x.id == "claimed").unwrap();
+    claim.terminator = branch(4, "fresh", base.clone(), "resolve", vec![9103, 9100, 2]);
+    let decode = blocks.iter_mut().find(|x| x.id == "result_decode").unwrap();
+    let Terminator::Branch {
+        if_false,
+        false_args,
+        ..
+    } = &mut decode.terminator
+    else {
+        unreachable!()
+    };
+    assert_eq!(if_false, "result_increment");
+    let inc = false_args.clone();
+    *if_false = "diagnostic".into();
+    false_args.push(439);
+    let params = decode.params.clone();
+    let save = blocks.iter_mut().find(|x| x.id == "result_save").unwrap();
+    save.instructions.extend([
+        i(1, Op::Len(9600)),
+        i(2, Op::ConstU32(0)),
+        i(3, Op::EqU32(1, 2)),
+    ]);
+    save.terminator = branch(
+        3,
+        "evidence",
+        vec![9103, 9100, 520, 523],
+        "seal",
+        vec![9103, 9100, 9600, 523],
+    );
+    blocks.push(Block {
+        id: "diagnostic".into(),
+        params,
+        instructions: vec![
+            i(1, literal("code")),
+            i(2, Op::JsonFieldString(433, 1)),
+            i(3, literal("Unauthorized")),
+            i(5, Op::Concat(2, 9600)),
+            i(4, Op::EqBytes(5, 3)),
+        ],
+        terminator: branch(4, "fresh", base.clone(), "result_increment", inc),
+    });
+    let mut add = |id: &str, count: u32, instructions, terminator| {
+        let mut params = vec![n(9103), n(9100)];
+        params.extend((30..30 + count).map(b));
+        blocks.push(Block {
+            id: id.into(),
+            params,
+            instructions,
+            terminator,
+        });
+    };
+    add(
+        "resolve",
+        1,
+        vec![i(1, literal(PENDING))],
+        Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![1],
+            next: "same".into(),
+            next_args: vec![9103, 9100, 30],
+        },
+    );
+    // Binary success tag is zero. Generation zero has no previous receipt:
+    // 1/(generation+1) yields a deliberately nonmatching tag for that case.
+    add(
+        "same",
+        2,
+        vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ByteAt(INPUT, 1)),
+            i(3, Op::Add(2, 1)),
+            i(4, Op::Div(1, 3)),
+            i(5, Op::PackByte(4)),
+            i(6, literal("Conflict")),
+            i(7, Op::Concat(6, 5)),
+            i(8, Op::Concat(7, INPUT)),
+            i(9, Op::Concat(30, 31)),
+            i(10, Op::EqBytes(8, 9)),
+        ],
+        check(10, "previous", base.clone()),
+    );
+    add(
+        "previous",
+        0,
+        vec![i(1, literal(P1_ACK))],
+        Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![1],
+            next: "query_first".into(),
+            next_args: base.clone(),
+        },
+    );
+    add(
+        "query_first",
+        1,
+        vec![
+            i(1, Op::ConstU32(33)),
+            i(2, Op::Len(30)),
+            i(3, Op::Sub(2, 1)),
+            i(4, Op::Slice(30, 1, 3)),
+            i(5, Op::ConstU32(4)),
+            i(6, Op::ConstU32(1)),
+            i(7, Op::ByteAt(INPUT, 6)),
+            i(8, Op::ReplaceByte(4, 5, 7)),
+            i(9, literal("")),
+        ],
+        jump("result_read", vec![8, 9, 9103, 9100, 30]),
+    );
+    add(
+        "evidence",
+        2,
+        vec![
+            i(1, literal(P1_ACK)),
+            i(2, Op::ConstU32(1)),
+            i(3, Op::ByteAt(INPUT, 2)),
+            i(4, Op::Sub(3, 2)),
+            i(5, Op::Concat(INPUT, 30)),
+            i(6, Op::Sha256(5)),
+            i(7, Op::Concat(6, 30)),
+        ],
+        Terminator::Yield {
+            call: WorldCall::Write,
+            args: vec![1, 7, 4],
+            next: "confirmed".into(),
+            next_args: vec![9103, 9100, 7, 31],
+        },
+    );
+    add(
+        "confirmed",
+        3,
+        vec![
+            i(1, literal("code")),
+            i(2, Op::JsonFieldString(32, 1)),
+            i(3, literal("Ok")),
+            i(4, Op::EqBytes(2, 3)),
+        ],
+        check(4, "seal", vec![9103, 9100, 30, 31]),
+    );
+}
+
+pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
+    let mut fork = pressure::cold_start(w);
+    let start = w
+        .audit
+        .iter()
+        .rposition(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==PENDING))
+        .unwrap();
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..2048 {
+        let r = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert!(
+            matches!(
+                r.code,
+                Code::Ok | Code::Conflict | Code::Empty | Code::NotFound | Code::Gas
+            ),
+            "{:?}",
+            r.code
+        );
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    println!(
+        "recover {key} ticks={} return={:?} events={}",
+        fork.audit.len() - w.audit.len(),
+        org.last_return,
+        fork.state.service_events.len()
+    );
+    assert_eq!(org.last_return, Some(Value::U32(1)));
+    audit_frames(&fork, start, 0, 1, VERSION_VALUE, key == PENDING);
+    let mut second = pressure::cold_start(&fork);
+    run(&mut second, policy, permit, true, VERSION_VALUE);
+    assert!(second.state.objects == fork.state.objects);
+    assert_eq!(second.state.service_events, fork.state.service_events);
+    assert!(second.audit[fork.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+}

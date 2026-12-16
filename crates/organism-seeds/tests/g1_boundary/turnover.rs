@@ -4,7 +4,9 @@ use super::*;
 
 const INPUT: u32 = 9700;
 
-fn sequence(repair: bool, resume: bool) -> Bundle {
+#[path = "uncertain.rs"]
+mod uncertain;
+fn sequence(repair: bool, resume: bool, resolve: bool) -> Bundle {
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
     let mut pack = carry_reply(true);
     guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
@@ -427,6 +429,9 @@ fn sequence(repair: bool, resume: bool) -> Bundle {
             _ => (),
         }
     }
+    if resolve {
+        uncertain::extend(blocks);
+    }
     let mut entry = blocks[0].clone();
     blocks[0].params.push(b(INPUT));
     blocks[0].id = "shape".into();
@@ -445,7 +450,12 @@ fn sequence(repair: bool, resume: bool) -> Bundle {
         .filter(|(_, b)| {
             !matches!(
                 b.id.as_str(),
-                "read_ack" | "read_completion" | "save_pending" | "repair_value" | "resume_ack"
+                "read_ack"
+                    | "read_completion"
+                    | "save_pending"
+                    | "repair_value"
+                    | "resume_ack"
+                    | "resolve"
             )
         })
         .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
@@ -509,6 +519,11 @@ fn sequence(repair: bool, resume: bool) -> Bundle {
         }
     }
     blocks.insert(0, entry);
+    if resolve {
+        for block in blocks {
+            uncertain::compact(block);
+        }
+    }
     println!("sequence size={}", pack.programs[1].canonical_bytes().len());
     link(&mut pack);
     pack
@@ -600,6 +615,16 @@ fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool, valu
 }
 
 fn audit_job(w: &World, start: usize, events: usize, generation: u8, value: &str) {
+    audit_frames(w, start, events, generation, value, false)
+}
+fn audit_frames(
+    w: &World,
+    start: usize,
+    events: usize,
+    generation: u8,
+    value: &str,
+    missing: bool,
+) {
     use ocee_protocol_sim::Operation;
     let body = &w.state.objects[JOB].bytes[1..19];
     let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
@@ -617,7 +642,15 @@ fn audit_job(w: &World, start: usize, events: usize, generation: u8, value: &str
                         .iter()
                         .find(|s| s.request_message_id == id)
                         .unwrap();
-                    assert!(service.diagnostic.is_none());
+                    if missing && frames.is_empty() {
+                        assert_eq!(frame.operation, Operation::Result);
+                        assert_eq!(
+                            service.diagnostic,
+                            Some(ocee_protocol_sim::ParseError::Unauthorized)
+                        );
+                    } else {
+                        assert!(service.diagnostic.is_none());
+                    }
                     if frame.operation == Operation::RemoteEval {
                         assert_eq!(frame.body, body);
                         assert_eq!(service.b_gas_charged, 24);
@@ -629,7 +662,14 @@ fn audit_job(w: &World, start: usize, events: usize, generation: u8, value: &str
             }
         }
     }
-    assert_eq!(frames, [Operation::RemoteEval, Operation::Result]);
+    if missing {
+        assert_eq!(
+            frames,
+            [Operation::Result, Operation::RemoteEval, Operation::Result]
+        );
+    } else {
+        assert_eq!(frames, [Operation::RemoteEval, Operation::Result]);
+    }
     let answer = body[2..]
         .chunks_exact(4)
         .enumerate()
@@ -693,19 +733,23 @@ fn setup(policy: &Policy<'_>) -> (World, Permit) {
 
 #[test]
 fn task_turnover() {
-    series(false, false);
+    series(false, false, false);
 }
 #[test]
 fn task_publication() {
-    series(true, false);
+    series(true, false, false);
 }
 #[test]
 fn task_paid_recovery() {
-    series(true, true);
+    series(true, true, false);
 }
-fn series(repair: bool, resume: bool) {
+#[test]
+fn task_uncertain() {
+    series(true, true, true);
+}
+fn series(repair: bool, resume: bool, resolve: bool) {
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
-    let pack = sequence(repair, resume);
+    let pack = sequence(repair, resume, resolve);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -758,6 +802,15 @@ fn series(repair: bool, resume: bool) {
 }
 
 fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str, value: &str) {
+    if matches!(key, PENDING | "received")
+        && policy.bundle.programs[1].functions[0]
+            .blocks
+            .iter()
+            .any(|b| b.id == "resolve")
+    {
+        uncertain::recover(w, policy, permit, key);
+        return;
+    }
     if key == P1_ACK
         && policy.bundle.programs[1].functions[0]
             .blocks
