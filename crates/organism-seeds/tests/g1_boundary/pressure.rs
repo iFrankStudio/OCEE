@@ -931,13 +931,18 @@ fn delayed_resend(w: &World, job: &AuditRecord, poll: &AuditRecord, id: u32) {
     }
 }
 
-pub(super) fn cold_start(w: &World) -> World {
+pub(super) fn reset_execution(w: &World) -> World {
     let mut fork = World::from_snapshot(&w.snapshot_json()).unwrap();
     let org = fork.state.organisms.get_mut(&ORGANISM_ID).unwrap();
     assert!(org.active_program_hash.is_some() && org.local_wait.is_none());
     org.vm_continuation = None;
     org.pending_feedback = None;
     org.last_return = None;
+    fork
+}
+
+pub(super) fn cold_start(w: &World) -> World {
+    let fork = reset_execution(w);
     assert!(fork.state.pending_deliveries.is_empty());
     assert!(fork.state.mailboxes.values().all(|m| m.is_empty()));
     fork

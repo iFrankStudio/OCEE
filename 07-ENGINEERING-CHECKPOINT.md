@@ -4434,3 +4434,7 @@ d0bad7c 上[换题后凭确认恢复](experiments/E001/G1-STREAM.md#g1be--换题
 ### 2026-12-17 — E001 G1bg
 
 aacc986 上 G1-STREAM 先查后交。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_uncertain -- --nocapture。C / Prefix / 24，九次交付及分叉复演通过。B1 未交两支各 801 tick，已受理 343 tick，均仅一次工作和一次 24 B 账单。限稳定服务及空信箱，下一轮提前到回执在途并改变答案。G1 未过。
+
+### 2026-12-17 — E001 G1bh
+
+fe55a93 上 G1-STREAM 确认在途。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- task_in_flight task_uncertain permissions rejected_send_p1 task_paid_recovery --nocapture 五项、cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 增加扣费当步失态轨迹，344 tick 发布不同答案，无重交。限固定延迟与独占信箱，下一轮核对同代输入替换。G1 未过。

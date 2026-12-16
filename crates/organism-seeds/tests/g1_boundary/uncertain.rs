@@ -202,7 +202,14 @@ pub(super) fn extend(blocks: &mut Vec<Block>) {
             i(8, Op::ReplaceByte(4, 5, 7)),
             i(9, literal("")),
         ],
-        jump("result_read", vec![8, 9, 9103, 9100, 30]),
+        // Exclusive stream: drain one outstanding response before probing.
+        // Neither an empty mailbox nor the discarded bytes authorize a send.
+        Terminator::Yield {
+            call: WorldCall::Receive,
+            args: vec![],
+            next: "result_read".into(),
+            next_args: vec![8, 9, 9103, 9100],
+        },
     );
     add(
         "evidence",
@@ -237,7 +244,11 @@ pub(super) fn extend(blocks: &mut Vec<Block>) {
 }
 
 pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
-    let mut fork = pressure::cold_start(w);
+    let mut fork = if key == "in_flight" {
+        pressure::reset_execution(w)
+    } else {
+        pressure::cold_start(w)
+    };
     let start = w
         .audit
         .iter()
@@ -273,6 +284,18 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
         fork.state.service_events.len()
     );
     assert_eq!(org.last_return, Some(Value::U32(1)));
+    if key == "in_flight" {
+        let first = fork.audit[w.audit.len()..]
+            .iter()
+            .find(|e| matches!(e.action, Some(Action::Send { .. } | Action::Receive { .. })))
+            .unwrap();
+        assert!(matches!(first.action, Some(Action::Receive { .. })));
+        assert_eq!(first.result.code, Code::Ok);
+        assert_ne!(
+            &fork.state.objects[VERSION_VALUE].bytes[1..],
+            &w.state.objects[VERSION_VALUE].bytes[1..]
+        );
+    }
     audit_frames(&fork, start, 0, 1, VERSION_VALUE, key == PENDING);
     let mut second = pressure::cold_start(&fork);
     run(&mut second, policy, permit, true, VERSION_VALUE);
@@ -281,4 +304,41 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
     assert!(second.audit[fork.audit.len()..]
         .iter()
         .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+}
+
+// Lose VM state on the exact service debit tick, before ACK delivery.
+#[test]
+fn task_in_flight() {
+    let pack = sequence(true, true, true);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = setup(&policy);
+    run(&mut w, &policy, &permit, true, VERSION_VALUE);
+    audit_job(&w, 0, 0, 0, VERSION_VALUE);
+    let data = input(&w.state.objects[JOB].bytes[1..19], 1, 10);
+    pressure::deliver_job(&mut w, data);
+    w = pressure::cold_start(&w);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    for _ in 0..1024 {
+        let events = w.state.service_events.len();
+        assert_eq!(
+            policy.step(&mut w, &permit).unwrap(),
+            policy.step(&mut replay, &permit).unwrap()
+        );
+        if w.state.service_events[events..]
+            .iter()
+            .any(|s| s.b_gas_charged > 0)
+        {
+            assert!(w == replay);
+            assert_eq!(w.state.pending_deliveries.len(), 1);
+            assert_eq!(w.state.objects[PENDING].version, 1);
+            assert_eq!(w.state.objects[P1_ACK].version, 0);
+            recover(&w, &policy, &permit, "in_flight");
+            return;
+        }
+    }
+    panic!("no B1 debit");
 }
