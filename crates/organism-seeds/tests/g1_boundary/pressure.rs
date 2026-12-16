@@ -102,7 +102,8 @@ impl Pressure {
                 grant(w, start, quota);
                 let recovery = start + count as u64;
                 for period in start + 1..recovery {
-                    grant(w, period, 15);
+                    let reserve = matches!(self,Self::QueryBurst{cap,resume:true,..} if period==start+cap as u64+1);
+                    grant(w, period, if reserve { 29 } else { 15 });
                 }
                 grant(w, recovery, 12000);
                 return;
@@ -385,7 +386,9 @@ impl Pressure {
                     Some(Value::U32(0))
                 );
                 assert!(!w.state.objects.contains_key(RESULT_KEY));
-                delayed_resend(w, job, sends[0].0, id);
+                if matches!(self, Self::QueryBurst { resume: false, .. }) {
+                    delayed_resend(w, job, sends[0].0, id);
+                }
             } else if !matches!(self, Self::QueryOld | Self::QueryDisabled) {
                 let (poll, frame, _) = sends.last().unwrap();
                 assert_eq!(

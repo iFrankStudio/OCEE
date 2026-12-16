@@ -521,6 +521,19 @@ fn trial_budget(
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < limit {
         let result = policy.step(&mut w, &permit).unwrap();
+        if matches!(
+            pressure,
+            Some(Pressure::QueryBurst {
+                count: 3,
+                cap: 2,
+                resume: true
+            })
+        ) && matches!(&w.audit.last().unwrap().action,Some(Action::Read{key,..}) if key==P1_ACK)
+        {
+            let snapshot = replay.snapshot_json();
+            replay = World::from_snapshot(&snapshot).unwrap();
+            receipt_forks(&replay, &policy, &permit);
+        }
         assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
         if let Some(case) = pressure {
             case.observe(&w);
@@ -911,4 +924,78 @@ fn permissions() {
         expected_version: Some(0),
     };
     assert!(!policy.allows(b.hashes[0].as_bytes(), None, None, 3, false, &replacement));
+}
+
+// The live world never sees these writes. Match their cost and version
+// increment so only the receipt bytes distinguish the two forks.
+fn receipt_forks(before: &World, policy: &Policy<'_>, permit: &Permit) {
+    let events = before.state.service_events.len();
+    let original = before
+        .audit
+        .iter()
+        .rev()
+        .find(|e| matches!(e.action, Some(Action::Send { .. })))
+        .unwrap();
+    assert_eq!(original.result.code, Code::Gas);
+    for changed in [false, true] {
+        let mut fork = before.clone();
+        let receipt = &before.state.objects[P1_ACK];
+        let mut bytes = receipt.bytes.clone();
+        bytes[1] ^= u8::from(changed);
+        let write = fork.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key: P1_ACK.into(),
+            expected_version: Some(receipt.version),
+            bytes: bytes.clone(),
+        }));
+        assert_eq!(write.code, Code::Ok);
+        let start = fork.audit.len();
+        for _ in 0..16 {
+            let result = policy.step(&mut fork, permit).unwrap();
+            assert_eq!(result.code, Code::Ok);
+            if fork.state.organisms[&ORGANISM_ID]
+                .vm_continuation
+                .as_ref()
+                .unwrap()
+                .finished
+            {
+                break;
+            }
+        }
+        let tail = &fork.audit[start..];
+        assert!(matches!(&tail[0].action,Some(Action::Read{key,..}) if key==P1_ACK));
+        assert_eq!(tail[0].result.payload, bytes);
+        let sends: Vec<_> = tail
+            .iter()
+            .filter(|e| matches!(e.action, Some(Action::Send { .. })))
+            .collect();
+        assert_eq!(sends.len(), usize::from(!changed));
+        let org = &fork.state.organisms[&ORGANISM_ID];
+        assert!(org.vm_continuation.as_ref().unwrap().finished);
+        assert_eq!(org.last_return, Some(Value::U32(u32::from(!changed))));
+        assert_eq!(fork.state.service_events.len(), events + sends.len());
+        assert_eq!(
+            fork.state
+                .service_events
+                .iter()
+                .map(|e| e.b_gas_charged)
+                .sum::<u64>(),
+            24
+        );
+        if changed {
+            assert!(!fork
+                .state
+                .objects
+                .contains_key("/self/results/p1-job0/value_le"));
+        } else {
+            assert_eq!(sends[0].action, original.action);
+            verify_family(&fork, "/self/results/p1-job0/value_le");
+        }
+        println!(
+            "receipt fork changed={changed} fee={} sends={} end={}",
+            write.gas_charged,
+            sends.len(),
+            fork.state.step
+        );
+    }
 }

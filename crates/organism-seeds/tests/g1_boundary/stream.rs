@@ -1415,7 +1415,7 @@ fn resume_query(cap: u32) -> Bundle {
 #[test]
 fn receipt_recovery() {
     std::thread::scope(|scope| {
-        for cap in [2, 3] {
+        for (count, cap) in [(3, 2), (3, 3), (4, 2)] {
             scope.spawn(move || {
                 trial_budget(
                     &resume_query(cap as u32),
@@ -1424,7 +1424,7 @@ fn receipt_recovery() {
                     None,
                     false,
                     Some(Pressure::QueryBurst {
-                        count: 3,
+                        count,
                         cap,
                         resume: true,
                     }),
