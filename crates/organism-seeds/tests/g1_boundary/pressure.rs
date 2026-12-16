@@ -12,6 +12,7 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Burst(usize),
+    Cold(u64),
     QueryBurst {
         count: usize,
         cap: usize,
@@ -78,7 +79,8 @@ impl Pressure {
     fn query(self) -> bool {
         matches!(
             self,
-            Self::QueryBurst { .. }
+            Self::Cold(_)
+                | Self::QueryBurst { .. }
                 | Self::QueryOld
                 | Self::QueryExact
                 | Self::QueryRetry
@@ -92,6 +94,17 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
+            Self::Cold(quota) => {
+                grant(w, 2, quota);
+                if quota != 40000 {
+                    grant(w, 3, 15);
+                    grant(w, 4, 15);
+                    grant(w, 5, 12000);
+                } else {
+                    grant(w, 3, 12000);
+                }
+                return;
+            }
             Self::Burst(count) | Self::QueryBurst { count, .. } => {
                 let (start, quota) = match self {
                     Self::QueryBurst { resume: true, .. } => (2, 20498),
@@ -249,7 +262,10 @@ impl Pressure {
             assert_eq!((r.gas_charged, r.bandwidth_charged), (0, 0));
         } else if matches!(self, Self::Retry | Self::Burst(_)) {
             duplicate(w, e);
-        } else if !matches!(self, Self::QueryRetry | Self::QueryBurst { .. }) {
+        } else if !matches!(
+            self,
+            Self::Cold(_) | Self::QueryRetry | Self::QueryBurst { .. }
+        ) {
             assert_eq!(left, 0);
         }
     }
@@ -276,6 +292,33 @@ impl Pressure {
             gas(w)
         );
         match self {
+            Self::Cold(quota) if quota != 40000 => {
+                assert_eq!(codes, [Code::Gas, Code::Gas, Code::Gas]);
+                for (k, (event, bytes, id)) in sends.iter().enumerate() {
+                    assert_eq!(event.step / w.state.config.epoch_length, 2 + k as u64);
+                    assert_eq!((*bytes, *id), (sends[0].1, sends[0].2));
+                }
+                assert_eq!(charged.len(), 1);
+                assert_eq!(charged[0].b_gas_charged, 24);
+                assert!(charged[0].step < sends[0].0.step);
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(0))
+                );
+                assert!(!w.state.objects.contains_key(RESULT_KEY));
+                let saved = w
+                    .audit
+                    .iter()
+                    .find(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==PENDING))
+                    .unwrap();
+                assert_eq!(saved.result.code, Code::Ok);
+                assert!(saved.step > sends[2].0.step);
+                assert!(!w.state.objects[PENDING]
+                    .bytes
+                    .windows(sends[0].1.len())
+                    .any(|x| x == sends[0].1));
+                return;
+            }
             Self::Revisit { later, amount } => {
                 audit_natural(w, false, later);
                 return audit_revisit(w, later, amount);
@@ -335,7 +378,7 @@ impl Pressure {
                     );
                 }
             }
-            Self::Exact | Self::QueryExact => assert_eq!(codes, [Code::Ok]),
+            Self::Cold(_) | Self::Exact | Self::QueryExact => assert_eq!(codes, [Code::Ok]),
             Self::Retry | Self::QueryRetry => {
                 assert_eq!(codes, [Code::Gas, Code::Ok]);
                 assert_eq!(sends[0].1, sends[1].1);
@@ -948,4 +991,82 @@ pub(super) fn cold_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
         }
     }
     panic!("no repeated submission within cold budget");
+}
+
+pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let mut fork = cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    let start = fork.audit.len();
+    let events = fork.state.service_events.len();
+    let job = w
+        .audit
+        .iter()
+        .find(|e| request(w, e, false).is_some())
+        .unwrap();
+    let query = w
+        .audit
+        .iter()
+        .find(|e| request(w, e, true).is_some())
+        .unwrap();
+    assert_eq!(
+        request(w, job, false).unwrap().1,
+        request(w, query, true).unwrap().1
+    );
+    for _ in 0..64 {
+        let result = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(result, policy.step(&mut replay, permit).unwrap());
+        assert_eq!(
+            result.code,
+            Code::Ok,
+            "{:?}",
+            fork.audit.last().unwrap().action
+        );
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let tail = &fork.audit[start..];
+    println!(
+        "cold rebuild bytes={} start={} end={} A={} actions={:?}",
+        w.state.objects[PENDING].bytes.len(),
+        w.state.step,
+        fork.state.step,
+        gas(&fork) - gas(w),
+        tail.iter()
+            .filter_map(|e| e.action.as_ref())
+            .collect::<Vec<_>>()
+    );
+    let reads: Vec<_> = tail
+        .iter()
+        .filter_map(|e| match &e.action {
+            Some(Action::Read { key, .. }) => Some(key.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(reads, ["/self/discoveries/framing-family", PENDING, P1_ACK]);
+    let sends: Vec<_> = tail
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Send { .. })))
+        .collect();
+    assert_eq!(sends.len(), 1);
+    assert_eq!(sends[0].action, query.action);
+    let [event] = &fork.state.service_events[events..] else {
+        panic!("expected single service response")
+    };
+    assert_eq!(
+        event.request_message_id.to_le_bytes().as_slice(),
+        sends[0].result.payload
+    );
+    assert!(event.diagnostic.is_none() && event.b_gas_charged == 0);
+    assert_eq!(
+        fork.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(1))
+    );
+    verify_family(&fork, RESULT_KEY);
 }

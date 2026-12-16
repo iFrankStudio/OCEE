@@ -4385,3 +4385,7 @@ c914f48 上[续查的失配与额度耗尽](experiments/E001/G1-STREAM.md#g1at--
 ### 2026-12-16 — E001 G1au
 
 6b00400 上[原图冷启动](experiments/E001/G1-STREAM.md#g1au--原图冷启动)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture，一项三段和一条冷启动分叉同步复演通过。三拒上限 2 时清空 VM、反馈与返回值，原程序重交工作，至服务事件用 14888 A，服务去重后总 B 为 24。下一轮验证仅凭对象重建查询。
+
+### 2026-12-16 — E001 G1av
+
+1000198 上[持久字段重建查询](experiments/E001/G1-STREAM.md#g1av--持久字段重建查询)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cold_ -- --nocapture。C / Prefix / 24 校准及三拒各一段，第三周期 40000 或 20640 A。压测冷启动同步复演只读 3 个自有对象，10 tick、785 A 内重建查询并保存结果，无工作重交，B 总计 24。冷启动由实验触发，策略为预置。下轮检验持久记录异常及写入前后失态。

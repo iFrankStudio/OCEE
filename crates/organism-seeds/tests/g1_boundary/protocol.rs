@@ -4,6 +4,7 @@ use super::*;
 mod observed;
 #[path = "pressure.rs"]
 mod pressure;
+const PENDING: &str = "/self/results/p1-job0/pending";
 const P1_ACK: &str = "/self/results/p1-remote-eval-ack";
 use ocee_organism_seeds::{
     s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
@@ -239,6 +240,15 @@ impl Policy<'_> {
             return false;
         }
         match a {
+            Action::Read { key, .. } | Action::Write { key, .. } if key == PENDING => {
+                !initial
+                    && !p2
+                    && self.group.mode() == 2
+                    && self.bundle.programs[1].functions[0]
+                        .blocks
+                        .iter()
+                        .any(|b| b.id == "save_pending")
+            }
             Action::Read { key, .. } if key == P1_ACK => {
                 !initial
                     && !p2
@@ -595,6 +605,11 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
+        if matches!(case,Pressure::Cold(quota) if quota!=40000) {
+            assert!(w.state.step < limit);
+            pressure::cold_rebuild(&w, &policy, &permit);
+            return (fresh, None, initial);
+        }
         if matches!(case, Pressure::QueryBurst { .. }) && case.missing_result() {
             if matches!(case, Pressure::QueryBurst { resume: false, .. }) {
                 pressure::cold_baseline(&w, &policy, &permit);

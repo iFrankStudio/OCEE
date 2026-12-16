@@ -1433,3 +1433,6 @@ fn receipt_recovery() {
         }
     });
 }
+
+#[path = "cold.rs"]
+mod cold;
