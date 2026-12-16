@@ -572,6 +572,43 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
+        if matches!(case, Pressure::QueryBurst { .. }) && case.missing_result() {
+            let stop = w.state.step;
+            let cost = gas(&w);
+            let events = w.state.service_events.len();
+            assert!(
+                w.state.organisms[&ORGANISM_ID]
+                    .vm_continuation
+                    .as_ref()
+                    .unwrap()
+                    .finished
+            );
+            for _ in 0..=w.state.config.epoch_length {
+                let result = policy.step(&mut w, &permit).unwrap();
+                assert_eq!(result, policy.step(&mut replay, &permit).unwrap());
+                assert_eq!(result.code, Code::Empty);
+                assert!(w.audit.last().unwrap().action.is_none());
+            }
+            assert!(w == replay);
+            assert_eq!(gas(&w), cost);
+            assert_eq!(w.state.service_events.len(), events);
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(0))
+            );
+            assert!(w
+                .state
+                .objects
+                .contains_key("/self/results/p1-remote-eval-ack"));
+            assert!(!w
+                .state
+                .objects
+                .contains_key("/self/results/p1-job0/value_le"));
+            println!(
+                "terminal stop={stop} end={} A={cost} events={events}",
+                w.state.step
+            );
+        }
         if matches!(case, Pressure::Choice { skip: true, .. })
             && w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(0))
         {

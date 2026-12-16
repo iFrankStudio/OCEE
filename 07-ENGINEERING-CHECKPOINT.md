@@ -4369,3 +4369,7 @@ a9bbc43 上[末端游标对照](experiments/E001/G1-STREAM.md#g1an--末端游标
 ### 2026-12-16 — E001 G1aq
 
 1044726 上[耗尽快照的延迟重发](experiments/E001/G1-STREAM.md#g1aq--耗尽快照的延迟重发)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture 复跑三段及两个独立宿主分叉通过。5122 tick 同帧重发与查询都花 3 A、追加 0 B，后者节省 18 字节并直接获得结果响应。G1ap 同一测试目标另用 -- consecutive_pressure resource_pressure query_pressure --test-threads=2 三项通过。cargo check --offline --locked --workspace --all-targets 通过，有既存警告。尚未验证个体终止后自行续查或服务丢失状态。下一步检查保留工作确认时能否自主恢复查询。G1 未过。
+
+### 2026-12-16 — E001 G1ar
+
+f01b218 上[终止后继续调度](experiments/E001/G1-STREAM.md#g1ar--终止后继续调度)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture。本地一项三段快照复演通过，沿用 G1ap 参数。耗尽组追加 1025 tick 无动作，已扣 24 B，确认仍在，无结果。检验退出前读取确认并限一次续查。
