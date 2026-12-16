@@ -4,7 +4,7 @@ use super::*;
 
 const INPUT: u32 = 9700;
 
-fn sequence(repair: bool) -> Bundle {
+fn sequence(repair: bool, resume: bool) -> Bundle {
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
     let mut pack = carry_reply(true);
     guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
@@ -266,6 +266,89 @@ fn sequence(repair: bool) -> Bundle {
             check(1, "publish", vec![9103, 9100, 31]),
         );
     }
+    if resume {
+        // No precommitted arm in this experiment. Retain both mode checks
+        // and reject unsupported modes instead of selecting a fixed opcode.
+        blocks.retain(|x| {
+            !x.id.ends_with("_precommitted") && x.id != "success" && x.id != "read_job"
+        });
+        for block in blocks.iter_mut() {
+            match block.id.as_str() {
+                "scan_check" | "result_scan_check" => {
+                    let Terminator::Branch {
+                        if_false,
+                        false_args,
+                        ..
+                    } = &mut block.terminator
+                    else {
+                        unreachable!()
+                    };
+                    *if_false = "failure".into();
+                    *false_args = base.clone();
+                }
+                "scan_allowed" => {
+                    let Terminator::RepeatBounded {
+                        body, body_args, ..
+                    } = &mut block.terminator
+                    else {
+                        unreachable!()
+                    };
+                    *body = "build_eval".into();
+                    body_args.push(INPUT);
+                }
+                "binding" => {
+                    let Terminator::Branch {
+                        if_false,
+                        false_args,
+                        ..
+                    } = &mut block.terminator
+                    else {
+                        unreachable!()
+                    };
+                    *if_false = "next_ack".into();
+                    *false_args = vec![9103, 9100, 3, 31];
+                }
+                _ => (),
+            }
+        }
+        let params = vec![n(9103), n(9100), b(30), b(31)];
+        blocks.push(Block {
+            id: "next_ack".into(),
+            params: params.clone(),
+            instructions: vec![
+                i(1, Op::ConstU32(1)),
+                i(2, Op::ByteAt(30, 1)),
+                i(3, Op::Add(2, 1)),
+                i(4, Op::ByteAt(INPUT, 1)),
+                i(5, Op::Xor(3, 4)),
+                i(6, Op::Len(31)),
+                i(7, Op::ConstU32(42)),
+                i(8, Op::Div(7, 6)),
+                i(9, Op::Add(5, 8)),
+                i(10, Op::ConstU32(0)),
+                i(11, Op::EqU32(9, 10)),
+            ],
+            terminator: check(11, "resume_ack", vec![9103, 9100, 30, 31]),
+        });
+        blocks.push(Block {
+            id: "resume_ack".into(),
+            params,
+            instructions: vec![
+                i(1, Op::ConstU32(1)),
+                i(2, Op::ConstU32(32)),
+                i(3, Op::Slice(31, 1, 2)),
+                i(4, Op::ConstU32(33)),
+                i(5, Op::Len(31)),
+                i(6, Op::Sub(5, 4)),
+                i(7, Op::Slice(31, 4, 6)),
+                i(8, Op::Concat(INPUT, 7)),
+                i(9, Op::Sha256(8)),
+                i(10, Op::EqBytes(3, 9)),
+                i(11, Op::Concat(3, 7)),
+            ],
+            terminator: check(10, "result_read", vec![7, 11, 9103, 9100, 31]),
+        });
+    }
     for block in blocks.iter_mut().skip(1) {
         match block.id.as_str() {
             "compare_saved" if repair => {
@@ -324,6 +407,19 @@ fn sequence(repair: bool) -> Bundle {
                     unreachable!()
                 };
                 *args = vec![1, 290, 4];
+                if resume {
+                    block.instructions.extend([
+                        i(5, Op::Concat(INPUT, 9300)),
+                        i(6, Op::Sha256(5)),
+                        i(7, Op::Concat(6, 9300)),
+                    ]);
+                    args[1] = 7;
+                    let Terminator::Yield { next_args, .. } = &mut block.terminator else {
+                        unreachable!()
+                    };
+                    assert_eq!(next_args[1], 290);
+                    next_args[1] = 7;
+                }
             }
             "result_probe" => edit(block, 368, Op::Slice(9300, 364, 364)),
             "result_id" => edit(block, 516, Op::Slice(9300, 514, 514)),
@@ -349,7 +445,7 @@ fn sequence(repair: bool) -> Bundle {
         .filter(|(_, b)| {
             !matches!(
                 b.id.as_str(),
-                "read_ack" | "read_completion" | "save_pending" | "repair_value"
+                "read_ack" | "read_completion" | "save_pending" | "repair_value" | "resume_ack"
             )
         })
         .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
@@ -571,15 +667,19 @@ fn setup(policy: &Policy<'_>) -> (World, Permit) {
 
 #[test]
 fn task_turnover() {
-    series(false);
+    series(false, false);
 }
 #[test]
 fn task_publication() {
-    series(true);
+    series(true, false);
 }
-fn series(repair: bool) {
+#[test]
+fn task_paid_recovery() {
+    series(true, true);
+}
+fn series(repair: bool, resume: bool) {
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
-    let pack = sequence(repair);
+    let pack = sequence(repair, resume);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -632,6 +732,15 @@ fn series(repair: bool) {
 }
 
 fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str, value: &str) {
+    if key == P1_ACK
+        && policy.bundle.programs[1].functions[0]
+            .blocks
+            .iter()
+            .any(|b| b.id == "resume_ack")
+    {
+        paid_cut(w, policy, permit);
+        return;
+    }
     let mut fork = pressure::cold_start(w);
     let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
     for _ in 0..64 {
@@ -693,4 +802,78 @@ fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str, value
     assert!(tail
         .iter()
         .all(|e| !matches!(e.action, Some(Action::Send { .. }))));
+}
+
+fn paid_cut(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    for damaged in [false, true] {
+        let mut fork = pressure::cold_start(w);
+        if damaged {
+            let ack = &w.state.objects[P1_ACK];
+            let mut bytes = ack.bytes.clone();
+            bytes[0] ^= 1;
+            assert_eq!(
+                fork.tick(Some(Action::Write {
+                    actor: ORGANISM_ID,
+                    key: P1_ACK.into(),
+                    bytes,
+                    expected_version: Some(ack.version)
+                }))
+                .code,
+                Code::Ok
+            );
+        }
+        let start = fork.audit.len();
+        let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+        for _ in 0..1024 {
+            let r = policy.step(&mut fork, permit).unwrap();
+            assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+            assert!(matches!(r.code, Code::Ok | Code::Empty | Code::NotFound));
+            if fork.state.organisms[&ORGANISM_ID]
+                .vm_continuation
+                .as_ref()
+                .unwrap()
+                .finished
+            {
+                break;
+            }
+        }
+        assert!(fork == replay);
+        assert_eq!(
+            fork.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(u32::from(!damaged)))
+        );
+        let tail = &fork.audit[start..];
+        let sends = tail
+            .iter()
+            .filter(|e| matches!(e.action, Some(Action::Send { .. })))
+            .count();
+        println!(
+            "paid cut damaged={damaged} ticks={} sends={sends}",
+            tail.len()
+        );
+        if damaged {
+            assert_eq!(sends, 0);
+            assert_eq!(fork.state.service_events, w.state.service_events);
+        } else {
+            let job = w
+                .audit
+                .iter()
+                .rposition(|e| matches!(&e.action, Some(Action::Send { .. })))
+                .unwrap();
+            audit_job(
+                &fork,
+                job,
+                w.state.service_events.len() - 1,
+                1,
+                VERSION_VALUE,
+            );
+            let mut second = pressure::cold_start(&fork);
+            run(&mut second, policy, permit, true, VERSION_VALUE);
+            assert_eq!(second.state.objects, fork.state.objects);
+            assert_eq!(second.state.service_events, fork.state.service_events);
+            assert!(second.audit[fork.audit.len()..]
+                .iter()
+                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+        }
+    }
 }
