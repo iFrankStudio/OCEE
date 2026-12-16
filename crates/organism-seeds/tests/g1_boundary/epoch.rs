@@ -258,7 +258,7 @@ fn epoch_baseline() {
 
 // Each original pair tests x==mark and x==escape, in either order.
 // Preserve both exits, including rejection of an invalid escaped byte.
-pub(super) fn fold_reserved(blocks: &mut Vec<Block>) {
+pub(super) fn fold_reserved(blocks: &mut Vec<Block>, include_encoders: bool) {
     for (prefix, encode) in [
         (23, false),
         (188, true),
@@ -267,6 +267,9 @@ pub(super) fn fold_reserved(blocks: &mut Vec<Block>) {
         (377, true),
         (462, false),
     ] {
+        if encode && !include_encoders {
+            continue;
+        }
         let id = |suffix: &str| format!("s{prefix}_{suffix}");
         let (first, second) = if encode {
             (id("read"), id("marker"))
@@ -350,6 +353,104 @@ fn epoch_chain() {
         &policy,
         &permit,
         &[24261, 563, 440],
+        &[Query, Evidence, Publish],
+        true,
+    );
+}
+
+// Re-enter only the pure construction of this write. Do not re-execute
+// the previous read, send or receive. Preserve the original success edge.
+pub(super) fn rebuild_write(blocks: &mut Vec<Block>, site: &str) {
+    let sent = format!("{site}_receipt");
+    let limit = format!("{site}_budget");
+    let write = blocks.iter_mut().find(|b| b.id == site).unwrap();
+    let Terminator::Yield {
+        call: WorldCall::Write,
+        next,
+        next_args,
+        ..
+    } = &mut write.terminator
+    else {
+        unreachable!()
+    };
+    let destination = std::mem::replace(next, sent.clone());
+    let original = write.params.clone();
+    // The first two parameters (protocol bytes) already travel on both edges.
+    assert_eq!(&next_args[..2], &[9103, 9100]);
+    next_args.extend(original[2..].iter().map(|p| p.id));
+    let mut receipt = blocks
+        .iter()
+        .find(|b| b.id == destination)
+        .unwrap()
+        .params
+        .clone();
+    let feedback = receipt.pop().unwrap();
+    let mut accepted: Vec<_> = receipt.iter().map(|p| p.id).collect();
+    accepted.push(feedback.id);
+    let mut retry = vec![9103, 9100];
+    for p in &original[2..] {
+        let mut saved = p.clone();
+        saved.id += 9800;
+        retry.push(saved.id);
+        receipt.push(saved);
+    }
+    let instructions = vec![
+        i(1, literal("code")),
+        i(2, Op::JsonFieldString(feedback.id, 1)),
+        i(3, literal("Gas")),
+        i(4, Op::EqBytes(2, 3)),
+    ];
+    receipt.push(feedback);
+    blocks.push(Block {
+        id: sent,
+        params: receipt,
+        instructions,
+        terminator: branch(4, &limit, retry, &destination, accepted),
+    });
+    let body_args = original.iter().map(|p| p.id).collect();
+    blocks.push(Block {
+        id: limit,
+        params: original,
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: 16,
+            body: site.into(),
+            body_args,
+            done: "failure".into(),
+            done_args: vec![9103, 9100],
+        },
+    });
+}
+
+#[test]
+fn epoch_rebuild() {
+    let pack = sequence(true, true, Recovery::RebuildWrite);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    let control = trial(&root, &policy, &permit, &[FULL], &[], true);
+    assert!(control[2].1 < 25232);
+    // Choose each budget from a separate trajectory where this action succeeded.
+    let mut grants = vec![control[0].1 - 1];
+    for (t, cost) in control {
+        let measured = trial(&root, &policy, &permit, &[cost - 1], &[t], true);
+        if let Some(next) = match t {
+            Query => Some(Evidence),
+            Evidence => Some(Publish),
+            Publish => None,
+        } {
+            let (_, used) = measured.into_iter().find(|(s, _)| *s == next).unwrap();
+            grants.push(used - 1);
+        }
+    }
+    trial(
+        &root,
+        &policy,
+        &permit,
+        &grants,
         &[Query, Evidence, Publish],
         true,
     );

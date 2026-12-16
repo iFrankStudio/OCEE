@@ -14,6 +14,7 @@ enum Recovery {
     Probe,
     Tagged,
     Retry,
+    RebuildWrite,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -441,14 +442,21 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     }
     if resolve {
         uncertain::extend(blocks);
-        if matches!(recovery, Recovery::Tagged | Recovery::Retry) {
+        if matches!(
+            recovery,
+            Recovery::Tagged | Recovery::Retry | Recovery::RebuildWrite
+        ) {
             uncertain::tagged(blocks);
         }
     }
     if recovery == Recovery::Retry {
-        epoch::fold_reserved(blocks);
+        epoch::fold_reserved(blocks, true);
         guard_io(&mut pack, "evidence", "confirmed", "proof");
         guard_io(&mut pack, "publish", "accepted", "publication");
+    } else if recovery == Recovery::RebuildWrite {
+        epoch::fold_reserved(blocks, false);
+        epoch::rebuild_write(blocks, "evidence");
+        epoch::rebuild_write(blocks, "publish");
     }
     let blocks = &mut pack.programs[1].functions[0].blocks;
     let mut entry = blocks[0].clone();
