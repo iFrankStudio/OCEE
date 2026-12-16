@@ -43,6 +43,13 @@ pub(super) fn compact(block: &mut Block) {
                 reg(b);
                 reg(c);
             }
+            FindByteStrided(a, b, c, d, e) => {
+                reg(a);
+                reg(b);
+                reg(c);
+                reg(d);
+                reg(e);
+            }
             Concat4(a, b, c, d) => {
                 reg(a);
                 reg(b);

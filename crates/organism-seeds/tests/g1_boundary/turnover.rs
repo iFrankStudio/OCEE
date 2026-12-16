@@ -4,15 +4,16 @@ use super::*;
 
 const INPUT: u32 = 9700;
 
-#[path = "uncertain.rs"]
-mod uncertain;
 #[path = "epoch.rs"]
 mod epoch;
+#[path = "uncertain.rs"]
+mod uncertain;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Off,
     Probe,
     Tagged,
+    Retry,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -440,10 +441,16 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     }
     if resolve {
         uncertain::extend(blocks);
-        if recovery == Recovery::Tagged {
+        if matches!(recovery, Recovery::Tagged | Recovery::Retry) {
             uncertain::tagged(blocks);
         }
     }
+    if recovery == Recovery::Retry {
+        epoch::fold_reserved(blocks);
+        guard_io(&mut pack, "evidence", "confirmed", "proof");
+        guard_io(&mut pack, "publish", "accepted", "publication");
+    }
+    let blocks = &mut pack.programs[1].functions[0].blocks;
     let mut entry = blocks[0].clone();
     blocks[0].params.push(b(INPUT));
     blocks[0].id = "shape".into();

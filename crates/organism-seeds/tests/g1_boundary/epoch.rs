@@ -227,3 +227,82 @@ fn epoch_baseline() {
         trial(&root, &policy, &permit, &[cost - 1], &[t], t == Query);
     }
 }
+
+// Each original pair tests x==mark and x==escape, in either order.
+// Preserve both exits, including rejection of an invalid escaped byte.
+pub(super) fn fold_reserved(blocks: &mut Vec<Block>) {
+    for (prefix, encode) in [
+        (23, false),
+        (188, true),
+        (270, false),
+        (343, false),
+        (377, true),
+        (462, false),
+    ] {
+        let id = |suffix: &str| format!("s{prefix}_{suffix}");
+        let (first, second) = if encode {
+            (id("read"), id("marker"))
+        } else {
+            (id("unmask"), id("validate"))
+        };
+        let other = blocks.remove(blocks.iter().position(|b| b.id == second).unwrap());
+        let block = blocks.iter_mut().find(|b| b.id == first).unwrap();
+        assert_eq!(block.params, other.params);
+        let Op::EqU32(byte, a) = block.instructions.pop().unwrap().op else {
+            unreachable!()
+        };
+        let Op::EqU32(same, b) = other.instructions.last().unwrap().op else {
+            unreachable!()
+        };
+        assert_eq!(byte, same);
+        let Terminator::Branch {
+            if_true,
+            true_args,
+            if_false,
+            ..
+        } = &block.terminator
+        else {
+            unreachable!()
+        };
+        assert_eq!(if_false, &second);
+        let Terminator::Branch {
+            if_true: other_true,
+            true_args: other_args,
+            if_false: miss,
+            false_args,
+            ..
+        } = other.terminator
+        else {
+            unreachable!()
+        };
+        assert_eq!(if_true, &other_true);
+        assert_eq!(true_args, &other_args);
+        block.instructions.extend([
+            i(850, Op::PackByte(a)),
+            i(851, Op::PackByte(b)),
+            i(852, Op::Concat(850, 851)),
+            i(853, Op::ConstU32(0)),
+            i(854, Op::ConstU32(1)),
+            i(855, Op::ConstU32(2)),
+            i(856, Op::FindByteStrided(852, 853, 854, 855, byte)),
+            i(857, Op::ConstU32(u32::MAX)),
+            i(858, Op::EqU32(856, 857)),
+        ]);
+        block.terminator = branch(858, &miss, false_args, &other_true, other_args);
+    }
+}
+
+#[test]
+fn epoch_retry() {
+    let pack = sequence(true, true, Recovery::Retry);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    let costs = trial(&root, &policy, &permit, &[FULL], &[], true);
+    for (t, cost) in costs {
+        trial(&root, &policy, &permit, &[cost - 1], &[t], true);
+    }
+}
