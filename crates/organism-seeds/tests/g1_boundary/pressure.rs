@@ -12,6 +12,7 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Burst(usize),
+    QueryBurst { count: usize, cap: usize },
     Natural(bool),
     Revisit { later: bool, amount: u64 },
     Choice { skip: bool, quota: Option<u64> },
@@ -67,7 +68,8 @@ impl Pressure {
     fn query(self) -> bool {
         matches!(
             self,
-            Self::QueryOld
+            Self::QueryBurst { .. }
+                | Self::QueryOld
                 | Self::QueryExact
                 | Self::QueryRetry
                 | Self::QueryDisabled
@@ -80,12 +82,14 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
-            Self::Burst(count) => {
-                grant(w, 1, 12326);
-                for period in 2..=count {
-                    grant(w, period as u64, 15);
+            Self::Burst(count) | Self::QueryBurst { count, .. } => {
+                let (start, quota) = if self.query() { (2, 20301) } else { (1, 12326) };
+                grant(w, start, quota);
+                let recovery = start + count as u64;
+                for period in start + 1..recovery {
+                    grant(w, period, 15);
                 }
-                grant(w, count as u64 + 1, 12000);
+                grant(w, recovery, 12000);
                 return;
             }
             Self::Choice { quota: None, .. } | Self::Natural(_) => return,
@@ -229,7 +233,7 @@ impl Pressure {
             assert_eq!((r.gas_charged, r.bandwidth_charged), (0, 0));
         } else if matches!(self, Self::Retry | Self::Burst(_)) {
             duplicate(w, e);
-        } else if self != Self::QueryRetry {
+        } else if !matches!(self, Self::QueryRetry | Self::QueryBurst { .. }) {
             assert_eq!(left, 0);
         }
     }
@@ -301,11 +305,14 @@ impl Pressure {
                     return;
                 }
             }
-            Self::Burst(count) => {
-                assert_eq!(sends.len(), count + 1);
+            Self::Burst(count) | Self::QueryBurst { count, .. } => {
+                assert_eq!(sends.len(), count + usize::from(!self.missing_result()));
                 for (index, (event, bytes, _)) in sends.iter().enumerate() {
                     assert_eq!(*bytes, sends[0].1);
-                    assert_eq!(event.step / w.state.config.epoch_length, index as u64 + 1);
+                    assert_eq!(
+                        event.step / w.state.config.epoch_length,
+                        index as u64 + 1 + u64::from(self.query())
+                    );
                     assert_eq!(
                         event.result.code,
                         if index < count { Code::Gas } else { Code::Ok }
@@ -335,7 +342,13 @@ impl Pressure {
                 .contains_key("/self/results/p1-remote-eval-ack"));
             assert!(charged[0].step < sends[0].0.step);
             assert!(sends.iter().all(|s| s.2 == id));
-            if !matches!(self, Self::QueryOld | Self::QueryDisabled) {
+            if self.missing_result() && matches!(self, Self::QueryBurst { .. }) {
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(0))
+                );
+                assert!(!w.state.objects.contains_key(RESULT_KEY));
+            } else if !matches!(self, Self::QueryOld | Self::QueryDisabled) {
                 let (poll, frame, _) = sends.last().unwrap();
                 assert_eq!(
                     (poll.result.gas_charged, poll.result.bandwidth_charged),
@@ -459,6 +472,9 @@ fn audit_receive(w: &World, after: u64, id: u64, v: Variant) {
 const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
 impl Pressure {
     pub(super) fn missing_result(self) -> bool {
+        if let Self::QueryBurst { count, cap } = self {
+            return count > cap;
+        }
         matches!(
             self,
             Self::Save(Variant::Old | Variant::Disabled) | Self::StorageFull | Self::LeanFull

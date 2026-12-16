@@ -4361,3 +4361,7 @@ a9bbc43 上[末端游标对照](experiments/E001/G1-STREAM.md#g1an--末端游标
 ### 2026-12-16 — E001 G1ao
 
 6d427da 上[连续工作发送拒绝](experiments/E001/G1-STREAM.md#g1ao--连续工作发送拒绝)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_pressure -- --nocapture。C / Prefix / 24，首跑 17 A 低配额未造成连续拒绝。改用 12326、随后零至两期 15、恢复 12000 A，一项三段各限 16384 tick，同步复演通过。拒绝 1–3 次均恢复，B 仅一次 24。分叉额外发送仍付 A 及带宽。下一步验证已扣费后的连续查询拒绝与上限耗尽。
+
+### 2026-12-16 — E001 G1ap
+
+9352223 上[已扣费后的查询上限](experiments/E001/G1-STREAM.md#g1ap--已扣费后的查询上限)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture，一项三段各限 16384 tick，快照复演通过。第三周期 20301 A，之后一至两期 15，再给 12000。两拒上限 2、三拒上限 3 成功，三拒上限 2 返回失败，均唯一扣 24 B。仅针对 C / Prefix / 24，后续对耗尽快照做延迟重发与查询对照。

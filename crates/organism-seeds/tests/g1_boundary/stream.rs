@@ -1305,3 +1305,32 @@ fn consecutive_pressure() {
         }
     });
 }
+
+#[test]
+fn consecutive_queries() {
+    std::thread::scope(|scope| {
+        for (count, cap) in [(2, 2), (3, 2), (3, 3)] {
+            scope.spawn(move || {
+                let mut pack = retry_query();
+                let guard = pack.programs[1].functions[0]
+                    .blocks
+                    .iter_mut()
+                    .find(|b| b.id == "query_limit")
+                    .unwrap();
+                let Terminator::RepeatBounded { limit, .. } = &mut guard.terminator else {
+                    unreachable!()
+                };
+                *limit = cap as u32;
+                link(&mut pack);
+                trial_budget(
+                    &pack,
+                    Group::C,
+                    Stage::Prefix,
+                    None,
+                    false,
+                    Some(Pressure::QueryBurst { count, cap }),
+                );
+            });
+        }
+    });
+}
