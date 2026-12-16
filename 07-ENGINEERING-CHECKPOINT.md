@@ -4389,3 +4389,7 @@ c914f48 上[续查的失配与额度耗尽](experiments/E001/G1-STREAM.md#g1at--
 ### 2026-12-16 — E001 G1av
 
 1000198 上[持久字段重建查询](experiments/E001/G1-STREAM.md#g1av--持久字段重建查询)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cold_ -- --nocapture。C / Prefix / 24 校准及三拒各一段，第三周期 40000 或 20640 A。压测冷启动同步复演只读 3 个自有对象，10 tick、785 A 内重建查询并保存结果，无工作重交，B 总计 24。冷启动由实验触发，策略为预置。下轮检验持久记录异常及写入前后失态。
+
+### 2026-12-16 — E001 G1aw
+
+1012c4b 上[持久写入边界与损坏对照](experiments/E001/G1-STREAM.md#g1aw--持久写入边界与损坏对照)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cold_rebuild -- --nocapture。本地一项一段六分叉各限 64 tick，均复演通过。提交前、候选或确认损坏均无出站。已提交未消费反馈、退出后、原值重写均 785 A 恢复。各自总 B 24。另跑同目标 -- permissions rejected_send_p1 window_end 三项与 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。单种子、服务保留状态，后续检验已保存结果后的再次冷启动。G1 未过。

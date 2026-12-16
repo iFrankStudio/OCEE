@@ -1070,3 +1070,83 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
     );
     verify_family(&fork, RESULT_KEY);
 }
+
+pub(super) fn cold_boundary(before: &World, after: &World, policy: &Policy<'_>, permit: &Permit) {
+    assert_eq!(before.state.step + 1, after.state.step);
+    assert!(!before.state.objects.contains_key(PENDING));
+    assert!(before.state.objects.contains_key(P1_ACK));
+    assert!(after.state.objects.contains_key(PENDING));
+    let org = &after.state.organisms[&ORGANISM_ID];
+    assert!(org.pending_feedback.is_some() && !org.vm_continuation.as_ref().unwrap().finished);
+    cold_stop(before, policy, permit);
+    cold_rebuild(after, policy, permit);
+}
+
+pub(super) fn cold_damage(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    for (key, index) in [(PENDING, None), (PENDING, Some(32)), (P1_ACK, Some(1))] {
+        let mut branch = w.clone();
+        let object = &w.state.objects[key];
+        let mut bytes = object.bytes.clone();
+        if let Some(at) = index {
+            bytes[at] ^= 1;
+        }
+        let result = branch.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key: key.into(),
+            expected_version: Some(object.version),
+            bytes,
+        }));
+        assert_eq!(result.code, Code::Ok);
+        println!(
+            "cold CAS key={key} index={index:?} fee={}",
+            result.gas_charged
+        );
+        if index.is_none() {
+            cold_rebuild(&branch, policy, permit);
+        } else {
+            cold_stop(&branch, policy, permit);
+        }
+    }
+}
+
+fn cold_stop(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let mut fork = cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..64 {
+        let result = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(result, policy.step(&mut replay, permit).unwrap());
+        assert!(matches!(result.code, Code::Ok | Code::NotFound));
+        assert!(matches!(
+            fork.audit.last().unwrap().action,
+            Some(Action::Read { .. }) | None
+        ));
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    assert!(org.vm_continuation.as_ref().unwrap().finished);
+    assert_eq!(org.last_return, Some(Value::U32(0)));
+    assert!(!fork.state.objects.contains_key(RESULT_KEY));
+    assert_eq!(fork.state.service_events, w.state.service_events);
+    assert_eq!(
+        fork.state
+            .service_events
+            .iter()
+            .map(|e| e.b_gas_charged)
+            .sum::<u64>(),
+        24
+    );
+    println!(
+        "cold stop start={} end={} A={}",
+        w.state.step,
+        fork.state.step,
+        gas(&fork) - gas(w)
+    );
+}
