@@ -130,7 +130,7 @@ impl Pressure {
     pub(super) fn observe(self, w: &World) {
         let e = w.audit.last().unwrap();
         if self == Self::Baseline
-            && matches!(&e.action,Some(Action::Send{bytes,..}) if matches!(opcode(bytes,None),Some(35|36)))
+            && matches!(&e.action,Some(Action::Send{bytes,..}) if matches!(opcode(bytes,None),Some(34|35|36)))
         {
             println!(
                 "probe tick={} left={} {:?}",
@@ -687,7 +687,33 @@ fn audit_revisit(w: &World, later: bool, amount: u64) {
         gas(w),
         w.state.step
     );
-    assert_eq!(op, if amount == 12045 { 35 } else { 36 });
+    assert_eq!(
+        op,
+        match amount {
+            11613 => 34,
+            12045 | 12322 => 35,
+            12746 | 13031 => 36,
+            _ => unreachable!(),
+        }
+    );
+    if later && matches!(amount, 11613 | 12322 | 13031) {
+        let ops: Vec<_> = w
+            .audit
+            .iter()
+            .filter(|e| e.step > rejected.step)
+            .filter_map(|e| match &e.action {
+                Some(Action::Send { bytes, .. }) if bytes.len() > 20 => opcode(bytes, None),
+                _ => None,
+            })
+            .collect();
+        let expected: &[u8] = match op {
+            34 => &[35, 34, 36],
+            35 => &[36],
+            36 => &[37, 36],
+            _ => unreachable!(),
+        };
+        assert_eq!(ops, expected);
+    }
     let writes: Vec<_> = w
         .audit
         .iter()
@@ -699,7 +725,7 @@ fn audit_revisit(w: &World, later: bool, amount: u64) {
         .filter(|e| matches!(&e.action,Some(Action::Read{key,..}) if key==DEFERRED))
         .collect();
     assert_eq!(writes.len(), usize::from(later));
-    assert_eq!(reads.len(), usize::from(later && op == 36));
+    assert_eq!(reads.len(), usize::from(later && op != 35));
     if later {
         assert_eq!(w.state.objects[DEFERRED].bytes, [op]);
         assert_eq!(writes[0].result.code, Code::Ok);
@@ -715,7 +741,7 @@ fn audit_revisit(w: &World, later: bool, amount: u64) {
         .iter()
         .filter(|e| e.step > rejected.step && e.action == rejected.action)
         .collect();
-    assert_eq!(repeats.len(), usize::from(!later || op == 36));
+    assert_eq!(repeats.len(), usize::from(!later || op != 35));
     if let Some(read) = reads.first() {
         assert_eq!(read.result.code, Code::Ok);
         assert!(writes[0].step < read.step && read.step < repeats[0].step);

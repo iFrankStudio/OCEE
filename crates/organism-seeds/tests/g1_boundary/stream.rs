@@ -1050,3 +1050,183 @@ fn revisit_pair() {
         }
     });
 }
+
+// Carry a phase only between assembling a request and rejecting its ACK.
+// 0 scans normally, 1 tries the successor, 2 revisits the saved candidate.
+fn window(later: bool) -> Bundle {
+    let mut pack = revisit(later);
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let carries = |id: &str| {
+        id.starts_with("s188_")
+            || id.starts_with("eval_")
+            || matches!(
+                id,
+                "read_job"
+                    | "build_eval"
+                    | "ack_wait1"
+                    | "ack_wait2"
+                    | "ack_wait3"
+                    | "ack_recv"
+                    | "ack_decode"
+            )
+    };
+    for block in blocks.iter_mut() {
+        let id = block.id.as_str();
+        if id == "increment" {
+            block.instructions.extend([
+                i(135, Op::ConstU32(128)),
+                i(136, Op::Div(134, 135)),
+                i(137, Op::ConstU32(0)),
+                i(138, Op::EqU32(136, 137)),
+            ]);
+            let Terminator::Jump { args, .. } = &block.terminator else {
+                unreachable!()
+            };
+            block.terminator = branch(138, "scan", args.clone(), "failure", vec![9103, 9100]);
+        } else if id == "scan_allowed" {
+            block.instructions.push(i(9500, Op::ConstU32(0)));
+            let Terminator::RepeatBounded {
+                body_args,
+                done,
+                done_args,
+                ..
+            } = &mut block.terminator
+            else {
+                unreachable!()
+            };
+            body_args.insert(0, 9500);
+            *done = "failure".into();
+            *done_args = vec![9103, 9100];
+        } else if id == "saved_candidate" {
+            let Terminator::Branch { if_true, .. } = &mut block.terminator else {
+                unreachable!()
+            };
+            *if_true = "look".into();
+        } else if id == "restore" {
+            block.instructions.push(i(9500, Op::ConstU32(2)));
+            let Terminator::Jump { args, .. } = &mut block.terminator else {
+                unreachable!()
+            };
+            args.insert(0, 9500);
+        } else if carries(id) {
+            block.params.insert(0, n(9500));
+            let pass = |target: &str, args: &mut Vec<u32>| {
+                if carries(target) {
+                    args.insert(0, 9500)
+                }
+            };
+            match &mut block.terminator {
+                Terminator::Jump { target, args } => pass(target, args),
+                Terminator::Yield {
+                    next, next_args, ..
+                } => pass(next, next_args),
+                Terminator::Branch {
+                    if_true,
+                    true_args,
+                    if_false,
+                    false_args,
+                    ..
+                } => {
+                    pass(if_true, true_args);
+                    pass(if_false, false_args);
+                    if id == "ack_decode" {
+                        *if_false = "miss".into();
+                        false_args.insert(0, 9500);
+                    }
+                }
+                Terminator::RepeatBounded {
+                    body, body_args, ..
+                }
+                | Terminator::RepeatScoped {
+                    body, body_args, ..
+                } => pass(body, body_args),
+                _ => unreachable!(),
+            }
+        }
+    }
+    let cursor = vec![n(9103), n(9100), b(30), n(31), n(32)];
+    let common = vec![9103, 9100, 30, 31];
+    blocks.push(Block {
+        id: "look".into(),
+        params: cursor.clone(),
+        instructions: vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::Add(32, 1)),
+            i(3, Op::ConstU32(127)),
+            i(4, Op::EqU32(32, 3)),
+        ],
+        terminator: branch(
+            4,
+            "recall",
+            common.clone(),
+            "read_job",
+            vec![1, 9103, 9100, 30, 31, 2],
+        ),
+    });
+    let mut phase = cursor.clone();
+    phase.insert(0, n(9500));
+    blocks.push(Block {
+        id: "miss".into(),
+        params: phase,
+        instructions: vec![i(1, Op::ConstU32(0)), i(2, Op::EqU32(9500, 1))],
+        terminator: branch(
+            2,
+            "increment",
+            vec![9103, 9100, 30, 31, 32],
+            "after_miss",
+            vec![9103, 9100, 30, 31, 32, 9500],
+        ),
+    });
+    let mut after = cursor;
+    after.push(n(9500));
+    blocks.push(Block {
+        id: "after_miss".into(),
+        params: after,
+        instructions: vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::EqU32(9500, 1)),
+            i(3, Op::Add(32, 1)),
+        ],
+        terminator: branch(
+            2,
+            "recall",
+            common,
+            "increment",
+            vec![9103, 9100, 30, 31, 3],
+        ),
+    });
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn window_probe() {
+    trial_budget(
+        &window(false),
+        Group::C,
+        Stage::Prefix,
+        None,
+        false,
+        Some(Pressure::Baseline),
+    );
+}
+
+#[test]
+fn window_pair() {
+    std::thread::scope(|scope| {
+        for later in [false, true] {
+            for amount in [11613, 12322, 13031] {
+                scope.spawn(move || {
+                    trial_budget(
+                        &window(later),
+                        Group::C,
+                        Stage::Prefix,
+                        None,
+                        false,
+                        Some(Pressure::Revisit { later, amount }),
+                    );
+                });
+            }
+        }
+    });
+}

@@ -4349,3 +4349,7 @@ a6805ff 上[相邻候选对照与条件成本](experiments/E001/G1-STREAM.md#g1a
 ### 2026-12-15 — E001 G1al
 
 29f9b91 上[扫描耗尽后回访](experiments/E001/G1-STREAM.md#g1al--扫描耗尽后回访)。C / P1 Prefix / 24，本地校准一段及等长配对四段，限各 16384 tick。第二周期 12045 或 12746 A，第三周期 40000 A。回访救回被拒的 36，均只扣 24 B，但多耗 64614 A。拒绝 35 则省 128 A。下一轮限制为只试一个新候选。
+
+### 2026-12-16 — E001 G1am
+
+5c3a8f6 上[只前探一个候选](experiments/E001/G1-STREAM.md#g1am--只前探一个候选)。本地 RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary window_ -- --nocapture 可复跑两项。C / Prefix / 24，初校及加上限后重校各一段，三对六段同步复演，每段上限 16384 tick。第二周期 11613、12322、13031 A，第三周期 40000 A。34、35、36 短回访较立即分别 +572、−145、+1280 A。六段成功且各扣一次 24 B。单点资源压力，策略由研究者提供。继续独立验证末端游标。G1 未过。
