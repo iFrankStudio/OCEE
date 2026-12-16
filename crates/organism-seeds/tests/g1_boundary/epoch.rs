@@ -115,6 +115,7 @@ fn exercise(
     let mut completed = vec![];
     let mut pending = None;
     let mut cuts = 0;
+    let mut read_binding = false;
     for _ in 0..4096 {
         let r = policy.step(&mut w, permit).unwrap();
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
@@ -129,7 +130,18 @@ fn exercise(
         );
         if let Some(action) = &event.action {
             if let Some((previous, _)) = &pending {
-                if !cold {
+                if cold {
+                    if matches!(action,Action::Read{key,..} if key==PENDING && r.code==Code::Ok) {
+                        read_binding = true;
+                    }
+                    match action {
+                        Action::Send { .. } | Action::Receive { .. } => {
+                            assert_ne!(site(&w, previous), Some(Publish));
+                            assert!(read_binding);
+                        }
+                        _ => (),
+                    }
+                } else {
                     assert_eq!(previous, action);
                 }
             }
@@ -171,6 +183,7 @@ fn exercise(
                     );
                     assert!(w.state.objects == restart.state.objects);
                     println!("lost {t:?} at {} grants={grants:?}", event.step);
+                    read_binding = false;
                     w = restart;
                     replay = World::from_snapshot(&w.snapshot_json()).unwrap();
                     continue;
@@ -539,4 +552,24 @@ fn epoch_lost_feedback() {
             });
         }
     });
+}
+
+#[test]
+fn epoch_cold_chain() {
+    let pack = sequence(true, true, Recovery::RebuildWrite);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    // Freeze the schedule before boot. No grant depends on a live VM decision.
+    exercise(
+        &root,
+        &policy,
+        &permit,
+        &[20298, 20843, 21262],
+        &[Query, Evidence, Publish],
+        Check::Cold,
+    );
 }
