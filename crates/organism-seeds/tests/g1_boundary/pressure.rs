@@ -553,7 +553,6 @@ fn audit_receive(w: &World, after: u64, id: u64, v: Variant) {
     assert!(w.state.mailboxes[&NodeId::A].is_empty());
 }
 
-const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
 impl Pressure {
     pub(super) fn missing_result(self) -> bool {
         if let Self::QueryBurst { count, cap, resume } = self {
@@ -1017,7 +1016,12 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
         assert_eq!(result, policy.step(&mut replay, permit).unwrap());
         assert_eq!(
             result.code,
-            Code::Ok,
+            if matches!(&fork.audit.last().unwrap().action,Some(Action::Read{key,..}) if key==COMPLETION || key==RESULT_KEY)
+            {
+                Code::NotFound
+            } else {
+                Code::Ok
+            },
             "{:?}",
             fork.audit.last().unwrap().action
         );
@@ -1049,7 +1053,11 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
             _ => None,
         })
         .collect();
-    assert_eq!(reads, ["/self/discoveries/framing-family", PENDING, P1_ACK]);
+    let mut expected = vec!["/self/discoveries/framing-family", PENDING, P1_ACK];
+    if policy.completion_enabled(&w.state.objects[ACTIVE].bytes) {
+        expected.extend([COMPLETION, RESULT_KEY, JOB]);
+    }
+    assert_eq!(reads, expected);
     let sends: Vec<_> = tail
         .iter()
         .filter(|e| matches!(e.action, Some(Action::Send { .. })))
@@ -1193,6 +1201,23 @@ fn reboot_saved(w: &World, policy: &Policy<'_>, permit: &Permit) -> World {
 }
 
 pub(super) fn saved_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    if policy.completion_enabled(&w.state.objects[ACTIVE].bytes) {
+        let mut previous = w.clone();
+        for _ in 0..2 {
+            let next = reboot_saved(&previous, policy, permit);
+            assert_eq!(
+                next.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(1))
+            );
+            assert_eq!(next.state.objects, previous.state.objects);
+            assert_eq!(next.state.service_events, previous.state.service_events);
+            assert!(next.audit[previous.audit.len()..]
+                .iter()
+                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+            previous = next;
+        }
+        return;
+    }
     let fork = reboot_saved(w, policy, permit);
     let pending = w.state.objects.contains_key(PENDING);
     let tail = &fork.audit[w.audit.len()..];

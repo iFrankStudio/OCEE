@@ -4,6 +4,8 @@ use super::*;
 mod observed;
 #[path = "pressure.rs"]
 mod pressure;
+const COMPLETION: &str = "/self/results/p1-job0/completion";
+const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
 const PENDING: &str = "/self/results/p1-job0/pending";
 const P1_ACK: &str = "/self/results/p1-remote-eval-ack";
 use ocee_organism_seeds::{
@@ -225,6 +227,14 @@ struct Policy<'a> {
     flags: Vec<u8>,
 }
 impl Policy<'_> {
+    fn completion_enabled(&self, active: &[u8]) -> bool {
+        self.group.mode() == 2
+            && active == self.bundle.hashes[1].as_bytes()
+            && self.bundle.programs[1].functions[0]
+                .blocks
+                .iter()
+                .any(|b| b.id == "read_completion")
+    }
     fn allows(
         &self,
         active: &[u8],
@@ -240,6 +250,10 @@ impl Policy<'_> {
             return false;
         }
         match a {
+            Action::Read { key, .. } if key == RESULT_KEY => self.completion_enabled(active),
+            Action::Read { key, .. } | Action::Write { key, .. } if key == COMPLETION => {
+                self.completion_enabled(active)
+            }
             Action::Read { key, .. } | Action::Write { key, .. } if key == PENDING => {
                 !initial
                     && !p2
