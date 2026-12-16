@@ -4353,3 +4353,7 @@ a6805ff 上[相邻候选对照与条件成本](experiments/E001/G1-STREAM.md#g1a
 ### 2026-12-16 — E001 G1am
 
 5c3a8f6 上[只前探一个候选](experiments/E001/G1-STREAM.md#g1am--只前探一个候选)。本地 RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary window_ -- --nocapture 可复跑两项。C / Prefix / 24，初校及加上限后重校各一段，三对六段同步复演，每段上限 16384 tick。第二周期 11613、12322、13031 A，第三周期 40000 A。34、35、36 短回访较立即分别 +572、−145、+1280 A。六段成功且各扣一次 24 B。单点资源压力，策略由研究者提供。继续独立验证末端游标。G1 未过。
+
+### 2026-12-16 — E001 G1an
+
+a9bbc43 上[末端游标对照](experiments/E001/G1-STREAM.md#g1an--末端游标对照)。本地 cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary window_end 一项，七个合成切片，各限 1000。去掉守卫后预期失败，普通 127 未中进入 128。还原后通过。未新增世界轨迹。G1am 另跑同命令将过滤器替换为 -- revisit_pair permissions，两项通过，cargo check --offline --locked --workspace --all-targets 通过，有既存警告。仍需区分连续拒绝和单次拒绝，不推断多次重试可安全扣费。G1 未过。

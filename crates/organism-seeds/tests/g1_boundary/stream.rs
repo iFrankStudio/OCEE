@@ -1230,3 +1230,60 @@ fn window_pair() {
         }
     });
 }
+
+// Synthetic entry points leave loop counters empty so the cursor guard
+// must work independently of the ordinary scan budget.
+#[test]
+fn window_end() {
+    use ocee_organism_vm::{Continuation, SliceResult};
+    let pack = window(true);
+    let program = &pack.programs[1];
+    let step = |block: &str, phase, cursor| {
+        let mut vm = Continuation::start(program, vec![]).unwrap();
+        vm.block = block.into();
+        vm.registers = [
+            (9103, Value::U32(0)),
+            (9100, Value::U32(17)),
+            (30, Value::Bytes(vec![])),
+            (31, Value::U32(85)),
+            (32, Value::U32(cursor)),
+            (9500, Value::U32(phase)),
+        ]
+        .into_iter()
+        .collect();
+        match vm.resume(program, None, 1000).unwrap() {
+            SliceResult::Returned {
+                output: Value::U32(0),
+                ..
+            } => None,
+            SliceResult::Yielded {
+                call: WorldCall::ReadBinary | WorldCall::Read,
+                ..
+            } => {
+                let next = vm.awaiting.unwrap();
+                let cursor = if next.next == "check_saved" {
+                    None
+                } else {
+                    Some(next.forwarded.last().unwrap().clone())
+                };
+                Some((next.next, cursor))
+            }
+            result => panic!("{block} phase={phase} cursor={cursor}: {result:?}"),
+        }
+    };
+    let recall = Some(("check_saved".into(), None));
+    assert_eq!(
+        step("look", 0, 126),
+        Some(("build_eval".into(), Some(Value::U32(127))))
+    );
+    assert_eq!(step("look", 0, 127), recall);
+    assert_eq!(step("miss", 1, 127), recall);
+    assert_eq!(step("miss", 0, 127), None);
+    assert_eq!(
+        step("miss", 2, 125),
+        Some(("scan_check".into(), Some(Value::U32(127))))
+    );
+    for cursor in [126, 127] {
+        assert_eq!(step("miss", 2, cursor), None);
+    }
+}
