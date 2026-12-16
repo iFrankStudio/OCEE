@@ -4406,3 +4406,7 @@ d617014 上[按完成记录识别已保存结果](experiments/E001/G1-STREAM.md#
 
 dd45dbf 上[发布中断与过期记录](experiments/E001/G1-STREAM.md#g1az--发布中断与过期记录)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary saved_ -- --nocapture，C / Prefix / 24 两段通过。四次丢失 VM 均在 8 tick 内本地补写一次；四次写入冲突和 16 个错配分叉均不误报成功。各自总 B 为 24。另跑同测试目标 -- permissions rejected_send_p1 window_end 三项通过，cargo check --offline --locked --workspace --all-targets 通过，有既存警告。仅实验图，尚未验证写入完成记录前失态及换任务后的正常重开，G1 未过。
 最终代码以 cold_ 过滤器复跑旧图两项，直接保存后返回 0、恢复后重复查询各自按预期复现。
+
+### 2026-12-16 — E001 G1ba
+
+506325f 上[同键换题基线](experiments/E001/G1-STREAM.md#g1ba--同键换题基线)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary saved_direct -- --nocapture。C / Prefix / 24，A、B、A 冷启动分别返回 1、0、1，没有新发送，总 B 为 24。下一轮引入顺序编号及完整性检查，区分旧任务与新任务。

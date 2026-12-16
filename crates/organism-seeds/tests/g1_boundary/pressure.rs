@@ -1207,6 +1207,9 @@ fn reboot_saved(w: &World, policy: &Policy<'_>, permit: &Permit) -> World {
 pub(super) fn check_saved(w: &World, policy: &Policy<'_>, permit: &Permit) {
     if policy.completion_enabled(&w.state.objects[ACTIVE].bytes) {
         check_stale(w, policy, permit);
+        if !w.state.objects.contains_key(PENDING) {
+            replacement_baseline(w, policy, permit);
+        }
         let mut previous = w.clone();
         for _ in 0..2 {
             previous = read_only_boot(&previous, policy, permit, true);
@@ -1310,5 +1313,32 @@ fn check_stale(w: &World, policy: &Policy<'_>, permit: &Permit) {
         }));
         assert_eq!(r.code, Code::Ok);
         read_only_boot(&branch, policy, permit, false);
+    }
+}
+
+fn deliver_job(w: &mut World, bytes: Vec<u8>) {
+    let version = w.state.objects[JOB].version;
+    let receipt = w.tick(Some(Action::Write {
+        actor: ORGANISM_ID,
+        key: JOB.into(),
+        expected_version: Some(version),
+        bytes,
+    }));
+    assert_eq!(receipt.code, Code::Ok);
+}
+
+fn replacement_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let mut branch = w.clone();
+    for operand in [9u32, 10, 9] {
+        let mut bytes = w.state.objects[JOB].bytes.clone();
+        bytes[14..].copy_from_slice(&operand.to_le_bytes());
+        let same = bytes == w.state.objects[JOB].bytes;
+        assert_eq!(same, operand == 9);
+        deliver_job(&mut branch, bytes);
+        branch = read_only_boot(&branch, policy, permit, same);
+        println!(
+            "replacement operand={operand} returned={:?}",
+            branch.state.organisms[&ORGANISM_ID].last_return
+        );
     }
 }
