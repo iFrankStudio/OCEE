@@ -71,6 +71,33 @@ fn trial(
     denials: &[Site],
     success: bool,
 ) -> Vec<(Site, u64)> {
+    exercise(
+        root,
+        policy,
+        permit,
+        grants,
+        denials,
+        if success { Check::Retry } else { Check::Stop },
+    )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Check {
+    Retry,
+    Stop,
+    Cold,
+}
+
+fn exercise(
+    root: &World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    grants: &[u64],
+    denials: &[Site],
+    check: Check,
+) -> Vec<(Site, u64)> {
+    let cold = check == Check::Cold;
+    let success = check != Check::Stop;
     let mut w = root.clone();
     for (k, &amount) in grants.iter().enumerate() {
         pressure::grant(&mut w, k as u64 + 1, amount);
@@ -102,7 +129,9 @@ fn trial(
         );
         if let Some(action) = &event.action {
             if let Some((previous, _)) = &pending {
-                assert_eq!(previous, action);
+                if !cold {
+                    assert_eq!(previous, action);
+                }
             }
             let target = site(&w, action);
             let epoch = event.step / w.state.config.epoch_length;
@@ -125,9 +154,37 @@ fn trial(
                 );
                 assert!(pending.replace((action.clone(), epoch)).is_none());
                 rejected.push(t);
+                if cold {
+                    assert!(w == replay);
+                    let org = &w.state.organisms[&ORGANISM_ID];
+                    assert!(!org.vm_continuation.as_ref().unwrap().finished);
+                    assert_eq!(
+                        org.pending_feedback.as_ref().unwrap(),
+                        &serde_json::to_vec(&r).unwrap()
+                    );
+                    let restart = pressure::cold_start(&w);
+                    let fresh = &restart.state.organisms[&ORGANISM_ID];
+                    assert!(
+                        fresh.vm_continuation.is_none()
+                            && fresh.pending_feedback.is_none()
+                            && fresh.last_return.is_none()
+                    );
+                    assert!(w.state.objects == restart.state.objects);
+                    println!("lost {t:?} at {} grants={grants:?}", event.step);
+                    w = restart;
+                    replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+                    continue;
+                }
             } else if let Some(t) = target {
                 assert_eq!(r.code, Code::Ok);
-                if let Some((previous, period)) = pending.take() {
+                let refetch = cold
+                    && t == Query
+                    && pending
+                        .as_ref()
+                        .is_some_and(|(a, _)| site(&w, a) == Some(Evidence));
+                if refetch {
+                    assert_eq!(epoch, pending.as_ref().unwrap().1 + 1);
+                } else if let Some((previous, period)) = pending.take() {
                     assert_eq!(&previous, action);
                     assert_eq!(epoch, period + 1);
                 }
@@ -208,10 +265,19 @@ fn trial(
         }
     }
     assert_eq!(jobs, [256, 257]);
-    assert_eq!(queries, [256, 257]);
+    let refetched = cold && denials.contains(&Evidence);
+    if refetched {
+        assert_eq!(queries, [256, 257, 257]);
+    } else {
+        assert_eq!(queries, [256, 257]);
+    }
     if success {
         assert_eq!(w.state.objects[VERSION_VALUE].bytes[0], 1);
-        assert_eq!(completed, [Query, Evidence, Publish]);
+        if refetched {
+            assert_eq!(completed, [Query, Query, Evidence, Publish]);
+        } else {
+            assert_eq!(completed, [Query, Evidence, Publish]);
+        }
         assert!(pending.is_none());
         assert_eq!(cuts, 2);
         assert_eq!(
@@ -454,4 +520,23 @@ fn epoch_rebuild() {
         &[Query, Evidence, Publish],
         true,
     );
+}
+
+#[test]
+fn epoch_lost_feedback() {
+    let pack = sequence(true, true, Recovery::RebuildWrite);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    std::thread::scope(|scope| {
+        for (target, grant) in [(Query, 20298), (Evidence, 20846), (Publish, 21268)] {
+            let (w, p, a) = (&root, &policy, &permit);
+            scope.spawn(move || {
+                exercise(w, p, a, &[grant], &[target], Check::Cold);
+            });
+        }
+    });
 }
