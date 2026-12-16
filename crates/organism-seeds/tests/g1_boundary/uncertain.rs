@@ -296,7 +296,14 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
     assert_eq!(org.last_return, Some(Value::U32(1)));
     if key == "in_flight" {
         let cut = evidence.unwrap();
+        if policy.bundle.programs[1].functions[0]
+            .blocks
+            .iter()
+            .any(|b| b.id == "dispatch")
         {
+            local_restart(&cut, &fork, policy, permit, false);
+            local_restart(&cut, &fork, policy, permit, true);
+        } else {
             restart_evidence(&cut, policy, permit);
         }
         let first = fork.audit[w.audit.len()..]
@@ -323,7 +330,16 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
 // Lose VM state on the exact service debit tick, before ACK delivery.
 #[test]
 fn task_in_flight() {
-    let pack = sequence(true, true, true);
+    flight(Recovery::Probe);
+}
+
+#[test]
+fn task_evidence() {
+    flight(Recovery::Tagged);
+}
+
+fn flight(recovery: Recovery) {
+    let pack = sequence(true, true, recovery);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -472,4 +488,159 @@ fn restart_evidence(w: &World, policy: &Policy<'_>, permit: &Permit) {
     for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
         assert_eq!(fork.state.objects[key], w.state.objects[key]);
     }
+}
+
+// A tagged record binds the current input, the result width and the entire
+// decoded response. Width 0 means ACK, width 4 means a verified FOLD32 reply.
+pub(super) fn tagged(blocks: &mut Vec<Block>) {
+    // Fuse two fixed-width checks to stay inside the 128-block budget.
+    blocks.retain(|b| b.id != "check_count");
+    let job = blocks.iter_mut().find(|b| b.id == "check_job").unwrap();
+    job.instructions.pop();
+    job.instructions.extend([
+        i(8, Op::ConstU32(2)),
+        i(9, Op::Slice(INPUT, 8, 8)),
+        i(10, Op::ConstU32(4)),
+        i(11, Op::PackU16Le(10)),
+        i(12, Op::Concat(4, 11)),
+        i(13, Op::Concat(7, 9)),
+        i(14, Op::EqBytes(12, 13)),
+    ]);
+    job.terminator = branch(
+        14,
+        "read_completion",
+        vec![9103, 9100],
+        "failure",
+        vec![9103, 9100],
+    );
+    for (id, width, frame) in [("record", 0, 9300), ("evidence", 4, 30)] {
+        let write = blocks.iter_mut().find(|b| b.id == id).unwrap();
+        write.instructions.truncate(4);
+        write.instructions.extend([
+            i(8, Op::ConstU32(width)),
+            i(9, Op::PackByte(8)),
+            i(10, Op::Concat(9, frame)),
+            i(5, Op::Concat(INPUT, 10)),
+            i(6, Op::Sha256(5)),
+            i(7, Op::Concat(6, 10)),
+        ]);
+    }
+    let resume = blocks.iter_mut().find(|b| b.id == "resume_ack").unwrap();
+    resume.terminator = branch(
+        10,
+        "dispatch",
+        vec![9103, 9100, 7, 11],
+        "failure",
+        vec![9103, 9100],
+    );
+    // Both frames end with a one-byte checksum. Only the result has a
+    // four-byte value immediately before it. ACKs are long enough to slice
+    // but the value is never used on that edge.
+    blocks.push(Block {
+        id: "dispatch".into(),
+        params: vec![n(9103), n(9100), b(30), b(31)],
+        instructions: vec![
+            i(1, Op::ConstU32(0)),
+            i(2, Op::ByteAt(30, 1)),
+            i(3, Op::ConstU32(4)),
+            i(4, Op::EqU32(2, 3)),
+            i(5, Op::ConstU32(1)),
+            i(6, Op::Len(30)),
+            i(7, Op::Sub(6, 5)),
+            i(8, Op::Slice(30, 5, 7)),
+            i(9, Op::Sub(7, 3)),
+            i(10, Op::Slice(30, 9, 3)),
+        ],
+        terminator: branch(
+            4,
+            "seal",
+            vec![9103, 9100, 31, 10],
+            "result_read",
+            vec![8, 31, 9103, 9100, 30],
+        ),
+    });
+    // Subsequent recovery only uses the preceding ID, status and ACK length.
+    // Exclude the tag and result width from the template's length.
+    let query = blocks.iter_mut().find(|b| b.id == "query_first").unwrap();
+    edit(query, 1, Op::ConstU32(34));
+    query.instructions.splice(
+        3..4,
+        [
+            i(10, Op::ConstU32(33)),
+            i(11, Op::ByteAt(30, 10)),
+            i(12, Op::Sub(3, 11)),
+            i(4, Op::Slice(30, 1, 12)),
+        ],
+    );
+}
+
+fn local_restart(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit, damage: bool) {
+    assert_eq!(w.state.objects[COMPLETION].version, 0);
+    assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+    let mut fork = pressure::cold_start(w);
+    let record = &w.state.objects[P1_ACK];
+    assert_eq!(record.version, 1);
+    assert_eq!(record.bytes[32], 4);
+    if damage {
+        let mut bytes = record.bytes.clone();
+        bytes[32] ^= 4;
+        assert_eq!(
+            fork.tick(Some(Action::Write {
+                actor: ORGANISM_ID,
+                key: P1_ACK.into(),
+                bytes,
+                expected_version: Some(record.version)
+            }))
+            .code,
+            Code::Ok
+        );
+    }
+    let start = fork.audit.len();
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..32 {
+        let r = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert_eq!(r.code, Code::Ok);
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let tail = &fork.audit[start..];
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    println!(
+        "local evidence damage={damage} ticks={} return={:?}",
+        tail.len(),
+        org.last_return
+    );
+    assert!(org.vm_continuation.as_ref().unwrap().finished);
+    assert_eq!(org.last_return, Some(Value::U32(u32::from(!damage))));
+    assert_eq!(fork.state.service_events, w.state.service_events);
+    let mut writes = Vec::new();
+    for e in tail {
+        match &e.action {
+            None | Some(Action::Read { .. }) => (),
+            Some(Action::Write { key, .. }) => writes.push(key.as_str()),
+            _ => panic!("unexpected action during local completion"),
+        }
+    }
+    if damage {
+        assert!(writes.is_empty());
+        return;
+    }
+    assert_eq!(writes, [COMPLETION, VERSION_VALUE]);
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(fork.state.objects[key], normal.state.objects[key]);
+    }
+    let mut second = pressure::cold_start(&fork);
+    run(&mut second, policy, permit, true, VERSION_VALUE);
+    assert_eq!(second.state.service_events, fork.state.service_events);
+    assert!(second.audit[fork.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
 }

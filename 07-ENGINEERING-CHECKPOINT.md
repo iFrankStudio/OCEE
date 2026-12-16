@@ -4446,3 +4446,7 @@ fe55a93 上 G1-STREAM 确认在途。RUST_MIN_STACK=16777216，cargo test --offl
 ### 2026-12-17 — E001 G1bj
 
 f88ee25 上 G1-STREAM 二次失态。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_in_flight -- --nocapture 一项通过，复现负结果。C / Prefix / 24 两支均 680 tick 失败，多一次有效查询，无重交，累计 48 B。下一轮区分确认与结果证据。G1 未过。
+
+### 2026-12-17 — E001 G1bk
+
+7561ed9 上 G1-STREAM 区分确认与结果证据。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_evidence -- --nocapture 及同目标 -- task_tagged_series task_in_flight task_paid_recovery permissions rejected_send_p1 --nocapture，六项和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 两支 8 tick 本地完成，损坏对照均 6 tick 停止。新格式从首代写入，未测兼容。下一轮继续中断补写和跨代恢复。G1 未过。

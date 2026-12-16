@@ -6,7 +6,14 @@ const INPUT: u32 = 9700;
 
 #[path = "uncertain.rs"]
 mod uncertain;
-fn sequence(repair: bool, resume: bool, resolve: bool) -> Bundle {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Recovery {
+    Off,
+    Probe,
+    Tagged,
+}
+fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
+    let resolve = recovery != Recovery::Off;
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
     let mut pack = carry_reply(true);
     guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
@@ -431,6 +438,9 @@ fn sequence(repair: bool, resume: bool, resolve: bool) -> Bundle {
     }
     if resolve {
         uncertain::extend(blocks);
+        if recovery == Recovery::Tagged {
+            uncertain::tagged(blocks);
+        }
     }
     let mut entry = blocks[0].clone();
     blocks[0].params.push(b(INPUT));
@@ -456,6 +466,7 @@ fn sequence(repair: bool, resume: bool, resolve: bool) -> Bundle {
                     | "repair_value"
                     | "resume_ack"
                     | "resolve"
+                    | "dispatch"
             )
         })
         .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
@@ -733,23 +744,27 @@ fn setup(policy: &Policy<'_>) -> (World, Permit) {
 
 #[test]
 fn task_turnover() {
-    series(false, false, false);
+    series(false, false, Recovery::Off);
 }
 #[test]
 fn task_publication() {
-    series(true, false, false);
+    series(true, false, Recovery::Off);
 }
 #[test]
 fn task_paid_recovery() {
-    series(true, true, false);
+    series(true, true, Recovery::Off);
 }
 #[test]
 fn task_uncertain() {
-    series(true, true, true);
+    series(true, true, Recovery::Probe);
 }
-fn series(repair: bool, resume: bool, resolve: bool) {
+#[test]
+fn task_tagged_series() {
+    series(true, true, Recovery::Tagged);
+}
+fn series(repair: bool, resume: bool, recovery: Recovery) {
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
-    let pack = sequence(repair, resume, resolve);
+    let pack = sequence(repair, resume, recovery);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
