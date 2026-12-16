@@ -252,7 +252,10 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
     let start = w
         .audit
         .iter()
-        .rposition(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==PENDING))
+        .rposition(|e| {
+            e.result.code == Code::Ok
+                && matches!(&e.action,Some(Action::Write{key,..}) if key==PENDING)
+        })
         .unwrap();
     let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
     for _ in 0..2048 {
@@ -322,12 +325,18 @@ fn task_in_flight() {
     pressure::deliver_job(&mut w, data);
     w = pressure::cold_start(&w);
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut checked = false;
     for _ in 0..1024 {
         let events = w.state.service_events.len();
         assert_eq!(
             policy.step(&mut w, &permit).unwrap(),
             policy.step(&mut replay, &permit).unwrap()
         );
+        if matches!(&w.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==PENDING) {
+            assert!(w == replay);
+            replaced(&w, &policy, &permit, false);
+            checked = true;
+        }
         if w.state.service_events[events..]
             .iter()
             .any(|s| s.b_gas_charged > 0)
@@ -336,9 +345,58 @@ fn task_in_flight() {
             assert_eq!(w.state.pending_deliveries.len(), 1);
             assert_eq!(w.state.objects[PENDING].version, 1);
             assert_eq!(w.state.objects[P1_ACK].version, 0);
+            assert!(checked);
+            replaced(&w, &policy, &permit, true);
             recover(&w, &policy, &permit, "in_flight");
             return;
         }
     }
     panic!("no B1 debit");
+}
+
+// A valid digest alone must not authorize reuse of an occupied generation.
+fn replaced(w: &World, policy: &Policy<'_>, permit: &Permit, paid: bool) {
+    let mut fork = pressure::reset_execution(w);
+    let original = w.state.objects[JOB].bytes.clone();
+    let replacement = input(&original[1..19], 1, 11);
+    assert_ne!(original, replacement);
+    pressure::deliver_job(&mut fork, replacement);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    let start = fork.audit.len();
+    for _ in 0..32 {
+        let r = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert!(matches!(r.code, Code::Ok | Code::Conflict));
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let tail = &fork.audit[start..];
+    assert_eq!(
+        fork.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(0))
+    );
+    assert!(tail
+        .iter()
+        .any(|e| matches!(&e.action,Some(Action::Read{key,..}) if key==PENDING)));
+    assert!(tail.iter().all(|e| match &e.action {
+        None | Some(Action::Read { .. }) => true,
+        Some(Action::Write { key, .. }) => key == PENDING && e.result.code == Code::Conflict,
+        _ => false,
+    }));
+    assert_eq!(fork.state.service_events, w.state.service_events);
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(fork.state.objects[key], w.state.objects[key]);
+    }
+    println!("replacement paid={paid} stopped after {} ticks", tail.len());
+    if paid {
+        pressure::deliver_job(&mut fork, original);
+        recover(&fork, policy, permit, "in_flight");
+    }
 }

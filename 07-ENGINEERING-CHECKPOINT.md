@@ -4438,3 +4438,7 @@ aacc986 上 G1-STREAM 先查后交。RUST_MIN_STACK=16777216，cargo test --offl
 ### 2026-12-17 — E001 G1bh
 
 fe55a93 上 G1-STREAM 确认在途。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- task_in_flight task_uncertain permissions rejected_send_p1 task_paid_recovery --nocapture 五项、cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 增加扣费当步失态轨迹，344 tick 发布不同答案，无重交。限固定延迟与独占信箱，下一轮核对同代输入替换。G1 未过。
+
+### 2026-12-17 — E001 G1bi
+
+24c13a4 上 G1-STREAM 同代替换。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_in_flight -- --nocapture 一项及 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，两支替换均 8 tick 停止，无发送。已付支交还原输入与在途对照均 344 tick 恢复，累计 48 B。仍依赖服务保留与外部重新交付原输入。下一步查结果证据落盘与完成记录之间再中断。G1 未过。
