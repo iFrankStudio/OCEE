@@ -1069,6 +1069,7 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
         Some(Value::U32(1))
     );
     verify_family(&fork, RESULT_KEY);
+    saved_baseline(&fork, policy, permit);
 }
 
 pub(super) fn cold_boundary(before: &World, after: &World, policy: &Policy<'_>, permit: &Permit) {
@@ -1148,5 +1149,71 @@ fn cold_stop(w: &World, policy: &Policy<'_>, permit: &Permit) {
         w.state.step,
         fork.state.step,
         gas(&fork) - gas(w)
+    );
+}
+
+fn reboot_saved(w: &World, policy: &Policy<'_>, permit: &Permit) -> World {
+    let mut fork = cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..64 {
+        let result = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(result, policy.step(&mut replay, permit).unwrap());
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    assert!(org.vm_continuation.as_ref().unwrap().finished);
+    let tail = &fork.audit[w.audit.len()..];
+    println!(
+        "saved pending={} ticks={} A={} ret={:?} actions={:?}",
+        w.state.objects.contains_key(PENDING),
+        tail.len(),
+        gas(&fork) - gas(w),
+        org.last_return,
+        tail.iter()
+            .filter_map(|e| e.action.as_ref().map(|a| (a, &e.result.code)))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        fork.state
+            .service_events
+            .iter()
+            .map(|e| e.b_gas_charged)
+            .sum::<u64>(),
+        24
+    );
+    fork
+}
+
+pub(super) fn saved_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let fork = reboot_saved(w, policy, permit);
+    let pending = w.state.objects.contains_key(PENDING);
+    let tail = &fork.audit[w.audit.len()..];
+    let sends: Vec<_> = tail
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Send { .. })))
+        .collect();
+    assert_eq!(sends.len(), usize::from(pending));
+    if pending {
+        assert!(request(&fork, sends[0], true).is_some());
+    }
+    assert_eq!(
+        fork.state.service_events.len(),
+        w.state.service_events.len() + sends.len()
+    );
+    assert_eq!(
+        fork.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(u32::from(pending)))
+    );
+    assert_eq!(
+        fork.state.objects[RESULT_KEY].bytes,
+        w.state.objects[RESULT_KEY].bytes
     );
 }

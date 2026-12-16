@@ -4393,3 +4393,7 @@ c914f48 上[续查的失配与额度耗尽](experiments/E001/G1-STREAM.md#g1at--
 ### 2026-12-16 — E001 G1aw
 
 1012c4b 上[持久写入边界与损坏对照](experiments/E001/G1-STREAM.md#g1aw--持久写入边界与损坏对照)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cold_rebuild -- --nocapture。本地一项一段六分叉各限 64 tick，均复演通过。提交前、候选或确认损坏均无出站。已提交未消费反馈、退出后、原值重写均 785 A 恢复。各自总 B 24。另跑同目标 -- permissions rejected_send_p1 window_end 三项与 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。单种子、服务保留状态，后续检验已保存结果后的再次冷启动。G1 未过。
+
+### 2026-12-16 — E001 G1ax
+
+0bd97b6 上[结果保存后二次冷启动基线](experiments/E001/G1-STREAM.md#g1ax--结果保存后二次冷启动基线)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary cold_ -- --nocapture。C / Prefix / 24，原两段及四个保存后冷启动分叉同步复演。直接完成后误报失败，恢复完成后重复查询并忽略写入冲突。无工作重交，总 B 仍为 24。下一轮加入与任务及确认绑定的完成记录。

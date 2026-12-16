@@ -610,6 +610,9 @@ fn trial_budget(
     if let Some(case) = pressure {
         assert!(!case.expects_fault());
         case.audit(&w);
+        if case == Pressure::Cold(40000) {
+            pressure::saved_baseline(&w, &policy, &permit);
+        }
         if matches!(case,Pressure::Cold(quota) if quota!=40000) {
             assert!(w.state.step < limit);
             pressure::cold_rebuild(&w, &policy, &permit);
