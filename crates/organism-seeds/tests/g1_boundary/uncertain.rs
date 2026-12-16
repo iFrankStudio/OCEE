@@ -258,6 +258,7 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
         })
         .unwrap();
     let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    let mut evidence = None;
     for _ in 0..2048 {
         let r = policy.step(&mut fork, permit).unwrap();
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
@@ -269,6 +270,12 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
             "{:?}",
             r.code
         );
+        if key == "in_flight"
+            && matches!(&fork.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==P1_ACK)
+        {
+            assert_eq!(r.code, Code::Ok);
+            assert!(evidence.replace(fork.clone()).is_none());
+        }
         if fork.state.organisms[&ORGANISM_ID]
             .vm_continuation
             .as_ref()
@@ -288,6 +295,10 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
     );
     assert_eq!(org.last_return, Some(Value::U32(1)));
     if key == "in_flight" {
+        let cut = evidence.unwrap();
+        {
+            restart_evidence(&cut, policy, permit);
+        }
         let first = fork.audit[w.audit.len()..]
             .iter()
             .find(|e| matches!(e.action, Some(Action::Send { .. } | Action::Receive { .. })))
@@ -398,5 +409,67 @@ fn replaced(w: &World, policy: &Policy<'_>, permit: &Permit, paid: bool) {
     if paid {
         pressure::deliver_job(&mut fork, original);
         recover(&fork, policy, permit, "in_flight");
+    }
+}
+
+fn restart_evidence(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    use ocee_protocol_sim::Operation;
+    assert_eq!(w.state.objects[P1_ACK].version, 1);
+    assert_eq!(w.state.objects[COMPLETION].version, 0);
+    assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+    let mut fork = pressure::cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..1024 {
+        let r = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert!(matches!(
+            r.code,
+            Code::Ok | Code::Empty | Code::Gas | Code::NotFound
+        ));
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    let tail = &fork.audit[w.audit.len()..];
+    let mut queries = 0;
+    let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
+    for event in tail {
+        if let Some(Action::Send { bytes, .. }) = &event.action {
+            if let Ok(frame) = proto.decode(bytes) {
+                assert!(!(frame.operation == Operation::RemoteEval && frame.body.len() == 18));
+                if frame.operation == Operation::Result && frame.body.is_empty() {
+                    assert_eq!(frame.request_id, 257);
+                    queries += 1;
+                }
+            }
+        }
+    }
+    println!(
+        "evidence ticks={} queries={queries} return={:?} events={} bytes={}",
+        tail.len(),
+        org.last_return,
+        fork.state.service_events.len() - w.state.service_events.len(),
+        w.state.objects[P1_ACK].bytes.len()
+    );
+    assert!(org.vm_continuation.as_ref().unwrap().finished);
+    assert_eq!(
+        fork.state
+            .service_events
+            .iter()
+            .map(|s| s.b_gas_charged)
+            .sum::<u64>(),
+        48
+    );
+    assert_eq!(org.last_return, Some(Value::U32(0)));
+    assert_eq!(queries, 1);
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(fork.state.objects[key], w.state.objects[key]);
     }
 }
