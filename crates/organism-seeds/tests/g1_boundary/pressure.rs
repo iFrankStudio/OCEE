@@ -605,7 +605,7 @@ impl Pressure {
     }
 }
 
-fn grant(w: &mut World, period: u64, gas_per_epoch: u64) {
+pub(super) fn grant(w: &mut World, period: u64, gas_per_epoch: u64) {
     w.schedule_event(ScheduledEvent {
         due_step: period * w.state.config.epoch_length,
         priority: 0,

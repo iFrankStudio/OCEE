@@ -4454,3 +4454,7 @@ f88ee25 上 G1-STREAM 二次失态。RUST_MIN_STACK=16777216，cargo test --offl
 ### 2026-12-17 — E001 G1bl
 
 68678fa 上 G1-STREAM 第三次失态及跨代恢复。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_evidence -- --nocapture 及同目标 -- task_in_flight permissions rejected_send_p1 --nocapture 四项和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 两支第三次恢复 7 tick 仅补发布。C2 等时两支 802、344 tick，任务 258 仅一次工作，三代累计 72 B。下一步对查询与证据写入施加资源压力，验证跨期恢复。G1 未过。
+
+### 2026-12-17 — E001 G1bm
+
+9eb109b，见 G1-STREAM 连续失态与单点拒绝。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary epoch_baseline -- --nocapture 一项通过。C / Prefix / 24 满额和三支差 1 A 对照。查询次期成功，证据与发布次期失败，均无工作重交或重复扣费。下一轮给两个写入加有界 Gas 重试。G1 未过。

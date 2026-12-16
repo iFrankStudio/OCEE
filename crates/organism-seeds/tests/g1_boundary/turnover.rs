@@ -6,6 +6,8 @@ const INPUT: u32 = 9700;
 
 #[path = "uncertain.rs"]
 mod uncertain;
+#[path = "epoch.rs"]
+mod epoch;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Recovery {
     Off,
