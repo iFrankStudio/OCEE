@@ -5,6 +5,7 @@ mod observed;
 #[path = "pressure.rs"]
 mod pressure;
 const COMPLETION: &str = "/self/results/p1-job0/completion";
+const VERSION_VALUE: &str = "/self/results/p1-job0/generation-value";
 const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
 const PENDING: &str = "/self/results/p1-job0/pending";
 const P1_ACK: &str = "/self/results/p1-remote-eval-ack";
@@ -250,6 +251,13 @@ impl Policy<'_> {
             return false;
         }
         match a {
+            Action::Read { key, .. } | Action::Write { key, .. } if key == VERSION_VALUE => {
+                self.completion_enabled(active)
+                    && self.bundle.programs[1].functions[0]
+                        .blocks
+                        .iter()
+                        .any(|b| b.id == "repair_value")
+            }
             Action::Read { key, .. } if key == RESULT_KEY => self.completion_enabled(active),
             Action::Read { key, .. } | Action::Write { key, .. } if key == COMPLETION => {
                 self.completion_enabled(active)

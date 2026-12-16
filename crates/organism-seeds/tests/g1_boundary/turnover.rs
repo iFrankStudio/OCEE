@@ -4,7 +4,8 @@ use super::*;
 
 const INPUT: u32 = 9700;
 
-fn sequence() -> Bundle {
+fn sequence(repair: bool) -> Bundle {
+    let value = if repair { VERSION_VALUE } else { RESULT_KEY };
     let mut pack = carry_reply(true);
     guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
     guard_io(&mut pack, "s377_end", "result_wait1", "query");
@@ -157,7 +158,7 @@ fn sequence() -> Bundle {
     add(
         "read_value",
         2,
-        vec![i(1, literal(RESULT_KEY))],
+        vec![i(1, literal(value))],
         read("binding", vec![9103, 9100, 30, 31]),
     );
     add(
@@ -256,14 +257,44 @@ fn sequence() -> Bundle {
         ok(31),
         check(4, "publish", vec![9103, 9100, 30]),
     );
-    add(
-        "publish",
-        1,
-        key(RESULT_KEY),
-        put("accepted", 30, base.clone()),
-    );
+    add("publish", 1, key(value), put("accepted", 30, base.clone()));
+    if repair {
+        add(
+            "repair_value",
+            2,
+            vec![i(1, Op::EqBytes(INPUT, 30))],
+            check(1, "publish", vec![9103, 9100, 31]),
+        );
+    }
     for block in blocks.iter_mut().skip(1) {
         match block.id.as_str() {
+            "compare_saved" if repair => {
+                block.instructions.splice(
+                    2..3,
+                    [
+                        i(5, Op::ConstU32(1)),
+                        i(6, Op::Slice(30, 5, 5)),
+                        i(7, Op::Concat(6, 31)),
+                        i(3, Op::Concat(2, 7)),
+                    ],
+                );
+                block.terminator = branch(
+                    4,
+                    "compare_input",
+                    vec![9103, 9100, 30],
+                    "repair_value",
+                    vec![9103, 9100, 30, 31],
+                );
+            }
+            "publish" if repair => {
+                block
+                    .instructions
+                    .extend([i(5, Op::PackByte(3)), i(6, Op::Concat(5, 30))]);
+                let Terminator::Yield { args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                args[1] = 6;
+            }
             "delimiter" => block.terminator = jump("size_job", base.clone()),
             "read_job" => {
                 block.terminator = jump("build_eval", vec![9103, 9100, 150, 151, 152, INPUT])
@@ -318,7 +349,7 @@ fn sequence() -> Bundle {
         .filter(|(_, b)| {
             !matches!(
                 b.id.as_str(),
-                "read_ack" | "read_completion" | "save_pending"
+                "read_ack" | "read_completion" | "save_pending" | "repair_value"
             )
         })
         .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
@@ -395,7 +426,7 @@ fn input(body: &[u8], generation: u8, operand: u32) -> Vec<u8> {
     data
 }
 
-fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
+fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool, value: &str) {
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     let mut cuts = Vec::new();
     let check_cuts = expected
@@ -406,9 +437,12 @@ fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
         if check_cuts {
             if let Some(Action::Write { key, .. }) = &w.audit.last().unwrap().action {
-                if matches!(key.as_str(), PENDING | P1_ACK | COMPLETION | RESULT_KEY) {
+                if matches!(
+                    key.as_str(),
+                    PENDING | P1_ACK | COMPLETION | RESULT_KEY | VERSION_VALUE
+                ) {
                     assert_eq!(r.code, Code::Ok);
-                    interrupted(w, policy, permit, key);
+                    interrupted(w, policy, permit, key, value);
                     cuts.push(key.clone());
                 }
             }
@@ -430,7 +464,7 @@ fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
     }
     assert!(replay == *w);
     if check_cuts {
-        assert_eq!(cuts, [PENDING, P1_ACK, COMPLETION, RESULT_KEY]);
+        assert_eq!(cuts, [PENDING, P1_ACK, COMPLETION, value]);
     }
     let org = &w.state.organisms[&ORGANISM_ID];
     println!(
@@ -443,7 +477,7 @@ fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
     assert_eq!(org.last_return, Some(Value::U32(u32::from(expected))));
 }
 
-fn audit_job(w: &World, start: usize, events: usize, generation: u8) {
+fn audit_job(w: &World, start: usize, events: usize, generation: u8, value: &str) {
     use ocee_protocol_sim::Operation;
     let body = &w.state.objects[JOB].bytes[1..19];
     let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
@@ -480,8 +514,13 @@ fn audit_job(w: &World, start: usize, events: usize, generation: u8) {
         .fold(0u32, |sum, (k, bytes)| {
             sum.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()).rotate_left(k as u32))
         });
-    assert_eq!(w.state.objects[RESULT_KEY].bytes, answer.to_le_bytes());
-    for name in [PENDING, P1_ACK, COMPLETION, RESULT_KEY] {
+    let mut expected = Vec::new();
+    if value == VERSION_VALUE {
+        expected.push(generation);
+    }
+    expected.extend(answer.to_le_bytes());
+    assert_eq!(w.state.objects[value].bytes, expected);
+    for name in [PENDING, P1_ACK, COMPLETION, value] {
         assert_eq!(w.state.objects[name].version, u64::from(generation));
     }
     let bills: Vec<_> = w
@@ -532,15 +571,23 @@ fn setup(policy: &Policy<'_>) -> (World, Permit) {
 
 #[test]
 fn task_turnover() {
-    let pack = sequence();
+    series(false);
+}
+#[test]
+fn task_publication() {
+    series(true);
+}
+fn series(repair: bool) {
+    let value = if repair { VERSION_VALUE } else { RESULT_KEY };
+    let pack = sequence(repair);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
         flags: settings(Group::C, 1),
     };
     let (mut w, permit) = setup(&policy);
-    run(&mut w, &policy, &permit, true);
-    audit_job(&w, 0, 0, 0);
+    run(&mut w, &policy, &permit, true, value);
+    audit_job(&w, 0, 0, 0, value);
     let original = w.state.objects[JOB].bytes.clone();
     let body = &original[1..19];
     assert_eq!(original, input(body, 0, 9));
@@ -555,7 +602,12 @@ fn task_turnover() {
         (2, 11, true, false, false),
         (2, 11, false, true, true),
     ] {
-        let mut data = input(body, generation, operand);
+        let mut work = body.to_vec();
+        if repair && generation == 1 {
+            let x = u32::from_le_bytes(body[2..6].try_into().unwrap());
+            work[2..6].copy_from_slice(&x.wrapping_sub(8).to_le_bytes());
+        }
+        let mut data = input(&work, generation, operand);
         if damage {
             data[15] ^= 1;
         }
@@ -565,9 +617,9 @@ fn task_turnover() {
         let events = w.state.service_events.len();
         let before = w.state.objects.clone();
         println!("deliver gen={generation} operand={operand} damage={damage}");
-        run(&mut w, &policy, &permit, ok);
+        run(&mut w, &policy, &permit, ok, value);
         if fresh {
-            audit_job(&w, start, events, generation);
+            audit_job(&w, start, events, generation, value);
         } else {
             assert_eq!(w.state.objects, before);
             assert_eq!(w.state.service_events.len(), events);
@@ -579,7 +631,7 @@ fn task_turnover() {
     }
 }
 
-fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
+fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str, value: &str) {
     let mut fork = pressure::cold_start(w);
     let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
     for _ in 0..64 {
@@ -611,11 +663,31 @@ fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
         tail.iter().map(|e| &e.result.code).collect::<Vec<_>>()
     );
     assert!(org.vm_continuation.as_ref().unwrap().finished);
+    let repaired = key == COMPLETION && value == VERSION_VALUE;
     assert_eq!(
         org.last_return,
-        Some(Value::U32(u32::from(key == RESULT_KEY)))
+        Some(Value::U32(u32::from(key == value || repaired)))
     );
-    assert_eq!(fork.state.objects, w.state.objects);
+    if repaired {
+        let mut expected = w.state.objects.clone();
+        let output = expected.get_mut(value).unwrap();
+        assert_eq!(output.bytes[0], 0);
+        assert_eq!(
+            &output.bytes[1..],
+            &w.state.objects[COMPLETION].bytes[52..56]
+        );
+        output.bytes[0] = 1;
+        output.version += 1;
+        assert_eq!(fork.state.objects, expected);
+        assert_eq!(
+            tail.iter()
+                .filter(|e| matches!(e.action, Some(Action::Write { .. })))
+                .count(),
+            1
+        );
+    } else {
+        assert_eq!(fork.state.objects, w.state.objects);
+    }
     assert_eq!(fork.state.service_events, w.state.service_events);
     assert_eq!(bills, if key == PENDING { 24 } else { 48 });
     assert!(tail
