@@ -1287,3 +1287,21 @@ fn window_end() {
         assert_eq!(step("miss", 2, cursor), None);
     }
 }
+
+#[test]
+fn consecutive_pressure() {
+    std::thread::scope(|scope| {
+        for count in 1..=3 {
+            scope.spawn(move || {
+                trial_budget(
+                    &retry_eval(),
+                    Group::C,
+                    Stage::Prefix,
+                    None,
+                    false,
+                    Some(Pressure::Burst(count)),
+                );
+            });
+        }
+    });
+}

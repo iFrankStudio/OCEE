@@ -11,6 +11,7 @@ pub(super) enum Pressure {
     Receive(Variant),
     Save(Variant),
     StorageFull,
+    Burst(usize),
     Natural(bool),
     Revisit { later: bool, amount: u64 },
     Choice { skip: bool, quota: Option<u64> },
@@ -79,6 +80,14 @@ impl Pressure {
 
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
+            Self::Burst(count) => {
+                grant(w, 1, 12326);
+                for period in 2..=count {
+                    grant(w, period as u64, 15);
+                }
+                grant(w, count as u64 + 1, 12000);
+                return;
+            }
             Self::Choice { quota: None, .. } | Self::Natural(_) => return,
             Self::Revisit { amount, .. }
             | Self::Choice {
@@ -218,7 +227,7 @@ impl Pressure {
             assert_eq!(left, 2);
             assert!(r.payload.is_empty() && w.state.pending_deliveries.is_empty());
             assert_eq!((r.gas_charged, r.bandwidth_charged), (0, 0));
-        } else if self == Self::Retry {
+        } else if matches!(self, Self::Retry | Self::Burst(_)) {
             duplicate(w, e);
         } else if self != Self::QueryRetry {
             assert_eq!(left, 0);
@@ -290,6 +299,17 @@ impl Pressure {
                 if !self.query() {
                     assert!(charged.is_empty());
                     return;
+                }
+            }
+            Self::Burst(count) => {
+                assert_eq!(sends.len(), count + 1);
+                for (index, (event, bytes, _)) in sends.iter().enumerate() {
+                    assert_eq!(*bytes, sends[0].1);
+                    assert_eq!(event.step / w.state.config.epoch_length, index as u64 + 1);
+                    assert_eq!(
+                        event.result.code,
+                        if index < count { Code::Gas } else { Code::Ok }
+                    );
                 }
             }
             Self::Exact | Self::QueryExact => assert_eq!(codes, [Code::Ok]),

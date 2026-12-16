@@ -4357,3 +4357,7 @@ a6805ff 上[相邻候选对照与条件成本](experiments/E001/G1-STREAM.md#g1a
 ### 2026-12-16 — E001 G1an
 
 a9bbc43 上[末端游标对照](experiments/E001/G1-STREAM.md#g1an--末端游标对照)。本地 cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary window_end 一项，七个合成切片，各限 1000。去掉守卫后预期失败，普通 127 未中进入 128。还原后通过。未新增世界轨迹。G1am 另跑同命令将过滤器替换为 -- revisit_pair permissions，两项通过，cargo check --offline --locked --workspace --all-targets 通过，有既存警告。仍需区分连续拒绝和单次拒绝，不推断多次重试可安全扣费。G1 未过。
+
+### 2026-12-16 — E001 G1ao
+
+6d427da 上[连续工作发送拒绝](experiments/E001/G1-STREAM.md#g1ao--连续工作发送拒绝)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_pressure -- --nocapture。C / Prefix / 24，首跑 17 A 低配额未造成连续拒绝。改用 12326、随后零至两期 15、恢复 12000 A，一项三段各限 16384 tick，同步复演通过。拒绝 1–3 次均恢复，B 仅一次 24。分叉额外发送仍付 A 及带宽。下一步验证已扣费后的连续查询拒绝与上限耗尽。
