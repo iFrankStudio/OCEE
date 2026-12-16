@@ -86,6 +86,7 @@ enum Check {
     Retry,
     Stop,
     Cold,
+    Low,
 }
 
 fn exercise(
@@ -96,7 +97,9 @@ fn exercise(
     denials: &[Site],
     check: Check,
 ) -> Vec<(Site, u64)> {
-    let cold = check == Check::Cold;
+    let low = check == Check::Low;
+    let cold = low || check == Check::Cold;
+    let mut stalled = [0usize; 2];
     let success = check != Check::Stop;
     let mut w = root.clone();
     for (k, &amount) in grants.iter().enumerate() {
@@ -128,6 +131,13 @@ fn exercise(
             "{:?}",
             r.code
         );
+        if low
+            && (2048..4096).contains(&event.step)
+            && r.code == Code::Gas
+            && event.action.is_none()
+        {
+            stalled[(event.step / 1024 - 2) as usize] += 1;
+        }
         if let Some(action) = &event.action {
             if let Some((previous, _)) = &pending {
                 if cold {
@@ -153,6 +163,9 @@ fn exercise(
                 println!("target={target:?} status={:?} step={} epoch={epoch} used={used} left={} vm={} action={}",r.code,event.step,node.gas_available,r.vm_gas_charged,r.gas_charged);
             }
             if r.code == Code::Gas {
+                if target.is_none() {
+                    println!("other refusal {:?} grants={grants:?}", action);
+                }
                 let t = target.expect("unexpected refusal");
                 assert_eq!((r.gas_charged, r.bandwidth_charged), (0, 0));
                 assert_eq!(epoch, rejected.len() as u64 + 1);
@@ -195,11 +208,12 @@ fn exercise(
                     && pending
                         .as_ref()
                         .is_some_and(|(a, _)| site(&w, a) == Some(Evidence));
+                let extra = if low && denials != [Publish] { 2 } else { 0 };
                 if refetch {
-                    assert_eq!(epoch, pending.as_ref().unwrap().1 + 1);
+                    assert_eq!(epoch, pending.as_ref().unwrap().1 + 1 + extra);
                 } else if let Some((previous, period)) = pending.take() {
                     assert_eq!(&previous, action);
-                    assert_eq!(epoch, period + 1);
+                    assert_eq!(epoch, period + 1 + extra);
                 }
                 costs.push((t, used));
                 completed.push(t);
@@ -229,6 +243,12 @@ fn exercise(
         w.state.step, org.last_return
     );
     assert!(org.vm_continuation.as_ref().unwrap().finished);
+    if low {
+        println!("low {denials:?} VM stalls={stalled:?}");
+        if denials != [Publish] {
+            assert!(stalled.iter().all(|n| *n > 0));
+        }
+    }
     assert_eq!(rejected, denials);
     assert_eq!(org.last_return, Some(Value::U32(u32::from(success))));
     let bills: Vec<_> = w
@@ -572,4 +592,23 @@ fn epoch_cold_chain() {
         &[Query, Evidence, Publish],
         Check::Cold,
     );
+}
+
+#[test]
+fn epoch_low_feedback() {
+    let pack = sequence(true, true, Recovery::RebuildWrite);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    std::thread::scope(|scope| {
+        for (target, grant) in [(Query, 20298), (Evidence, 20846), (Publish, 21268)] {
+            let (w, p, a) = (&root, &policy, &permit);
+            scope.spawn(move || {
+                exercise(w, p, a, &[grant, 563, 477], &[target], Check::Low);
+            });
+        }
+    });
 }

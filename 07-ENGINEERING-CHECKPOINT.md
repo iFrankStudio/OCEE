@@ -4478,3 +4478,7 @@ a030e64，见 G1-STREAM 降低无拒绝路径成本。RUST_MIN_STACK=16777216，
 ### 2026-12-17 — E001 G1br
 
 d7989df，见 G1-STREAM 连续丢失反馈。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- epoch_cold_chain epoch_rebuild epoch_lost_feedback permissions rejected_send_p1 --nocapture 五项及 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，单条六次失态轨迹 A [20298,20843,21262,100000]，三次被拒均次期恢复，累计 48 B，多一次免费 RESULT。另含单点和保留 VM 对照。下一轮回到低配额。G1 未过。
+
+### 2026-12-17 — E001 G1bs
+
+f25870a，见 G1-STREAM 两期低配额。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary epoch_low_feedback -- --nocapture 一项三支和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 后续 A [563,477,100000]。发布次期完成，查询与证据在第 4 期完成，累计均为 48 B。未保存证据时需免费重取。下一步考察恢复中途再次失态与低配额持续时的进度保存。G1 未过。
