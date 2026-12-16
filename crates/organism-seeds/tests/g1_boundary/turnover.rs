@@ -397,9 +397,22 @@ fn input(body: &[u8], generation: u8, operand: u32) -> Vec<u8> {
 
 fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut cuts = Vec::new();
+    let check_cuts = expected
+        && w.state.objects.get(JOB).is_some_and(|o| o.bytes[0] == 1)
+        && w.state.objects.get(PENDING).is_some_and(|o| o.version == 0);
     for _ in 0..4096 {
         let r = policy.step(w, permit).unwrap();
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        if check_cuts {
+            if let Some(Action::Write { key, .. }) = &w.audit.last().unwrap().action {
+                if matches!(key.as_str(), PENDING | P1_ACK | COMPLETION | RESULT_KEY) {
+                    assert_eq!(r.code, Code::Ok);
+                    interrupted(w, policy, permit, key);
+                    cuts.push(key.clone());
+                }
+            }
+        }
         assert!(
             matches!(r.code, Code::Ok | Code::NotFound | Code::Empty | Code::Gas),
             "tick {} {:?} {:?}",
@@ -416,6 +429,9 @@ fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
         }
     }
     assert!(replay == *w);
+    if check_cuts {
+        assert_eq!(cuts, [PENDING, P1_ACK, COMPLETION, RESULT_KEY]);
+    }
     let org = &w.state.organisms[&ORGANISM_ID];
     println!(
         "end={} A={} return={:?} events={}",
@@ -561,4 +577,48 @@ fn task_turnover() {
         }
         assert_eq!(w.state.objects.len(), slots);
     }
+}
+
+fn interrupted(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
+    let mut fork = pressure::cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    for _ in 0..64 {
+        let r = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert!(matches!(r.code, Code::Ok | Code::NotFound | Code::Conflict));
+        if fork.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .unwrap()
+            .finished
+        {
+            break;
+        }
+    }
+    assert!(fork == replay);
+    let tail = &fork.audit[w.audit.len()..];
+    let org = &fork.state.organisms[&ORGANISM_ID];
+    let bills: u64 = fork
+        .state
+        .service_events
+        .iter()
+        .map(|e| e.b_gas_charged)
+        .sum();
+    println!(
+        "cut={key} ticks={} return={:?} B={bills} codes={:?}",
+        tail.len(),
+        org.last_return,
+        tail.iter().map(|e| &e.result.code).collect::<Vec<_>>()
+    );
+    assert!(org.vm_continuation.as_ref().unwrap().finished);
+    assert_eq!(
+        org.last_return,
+        Some(Value::U32(u32::from(key == RESULT_KEY)))
+    );
+    assert_eq!(fork.state.objects, w.state.objects);
+    assert_eq!(fork.state.service_events, w.state.service_events);
+    assert_eq!(bills, if key == PENDING { 24 } else { 48 });
+    assert!(tail
+        .iter()
+        .all(|e| !matches!(e.action, Some(Action::Send { .. }))));
 }

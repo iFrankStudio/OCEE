@@ -4414,3 +4414,7 @@ dd45dbf 上[发布中断与过期记录](experiments/E001/G1-STREAM.md#g1az--发
 ### 2026-12-16 — E001 G1bb
 
 894c54c 上[有序任务更替](experiments/E001/G1-STREAM.md#g1bb--有序任务更替)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_turnover -- --nocapture。原图体积超限，缩短内部标签后，一项九次交付同步复演通过。C / Prefix / 24，每期 100000 A，每段最多 4096 tick。三代各自一次有效工作、一次查询、24 B，固定四槽覆盖。两次同代重放及四次拒绝均无出站。代次是实验提供的有序输入，冷启动由宿主触发。下一轮检验切换中断。
+
+### 2026-12-16 — E001 G1bc
+
+2204d5a 上[换题中断](experiments/E001/G1-STREAM.md#g1bc--换题中断)。本地 RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_turnover -- --nocapture。九次交付及 B1 四个中断分叉复演通过，无重交和重复账单。登记、确认、完成三处中断后均停止，只有已发布才能成功。下一轮核验完成记录提交后能否本地接续发布。G1 未过。
