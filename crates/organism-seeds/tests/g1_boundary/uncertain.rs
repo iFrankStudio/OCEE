@@ -244,7 +244,7 @@ pub(super) fn extend(blocks: &mut Vec<Block>) {
 }
 
 pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str) {
-    let mut fork = if key == "in_flight" {
+    let mut fork = if matches!(key, "in_flight" | "restored") {
         pressure::reset_execution(w)
     } else {
         pressure::cold_start(w)
@@ -270,7 +270,7 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
             "{:?}",
             r.code
         );
-        if key == "in_flight"
+        if matches!(key, "in_flight" | "restored")
             && matches!(&fork.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==P1_ACK)
         {
             assert_eq!(r.code, Code::Ok);
@@ -294,15 +294,19 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
         fork.state.service_events.len()
     );
     assert_eq!(org.last_return, Some(Value::U32(1)));
-    if key == "in_flight" {
+    if matches!(key, "in_flight" | "restored") {
         let cut = evidence.unwrap();
         if policy.bundle.programs[1].functions[0]
             .blocks
             .iter()
             .any(|b| b.id == "dispatch")
         {
-            local_restart(&cut, &fork, policy, permit, false);
-            local_restart(&cut, &fork, policy, permit, true);
+            let sealed = local_restart(&cut, &fork, policy, permit, false).unwrap();
+            let published = publish_again(&sealed, &fork, policy, permit);
+            if key == "in_flight" {
+                successor_cuts(published, policy, permit);
+            }
+            assert!(local_restart(&cut, &fork, policy, permit, true).is_none());
         } else {
             restart_evidence(&cut, policy, permit);
         }
@@ -317,7 +321,14 @@ pub(super) fn recover(w: &World, policy: &Policy<'_>, permit: &Permit, key: &str
             &w.state.objects[VERSION_VALUE].bytes[1..]
         );
     }
-    audit_frames(&fork, start, 0, 1, VERSION_VALUE, key == PENDING);
+    audit_frames(
+        &fork,
+        start,
+        0,
+        w.state.objects[JOB].bytes[0],
+        VERSION_VALUE,
+        key == PENDING,
+    );
     let mut second = pressure::cold_start(&fork);
     run(&mut second, policy, permit, true, VERSION_VALUE);
     assert!(second.state.objects == fork.state.objects);
@@ -424,7 +435,7 @@ fn replaced(w: &World, policy: &Policy<'_>, permit: &Permit, paid: bool) {
     println!("replacement paid={paid} stopped after {} ticks", tail.len());
     if paid {
         pressure::deliver_job(&mut fork, original);
-        recover(&fork, policy, permit, "in_flight");
+        recover(&fork, policy, permit, "restored");
     }
 }
 
@@ -574,7 +585,13 @@ pub(super) fn tagged(blocks: &mut Vec<Block>) {
     );
 }
 
-fn local_restart(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit, damage: bool) {
+fn local_restart(
+    w: &World,
+    normal: &World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    damage: bool,
+) -> Option<World> {
     assert_eq!(w.state.objects[COMPLETION].version, 0);
     assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
     let mut fork = pressure::cold_start(w);
@@ -597,10 +614,15 @@ fn local_restart(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit
     }
     let start = fork.audit.len();
     let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    let mut sealed = None;
     for _ in 0..32 {
         let r = policy.step(&mut fork, permit).unwrap();
         assert_eq!(r, policy.step(&mut replay, permit).unwrap());
         assert_eq!(r.code, Code::Ok);
+        if matches!(&fork.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==COMPLETION)
+        {
+            sealed = Some(fork.clone());
+        }
         if fork.state.organisms[&ORGANISM_ID]
             .vm_continuation
             .as_ref()
@@ -631,7 +653,7 @@ fn local_restart(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit
     }
     if damage {
         assert!(writes.is_empty());
-        return;
+        return None;
     }
     assert_eq!(writes, [COMPLETION, VERSION_VALUE]);
     for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
@@ -643,4 +665,68 @@ fn local_restart(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit
     assert!(second.audit[fork.audit.len()..]
         .iter()
         .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+    sealed
+}
+
+fn publish_again(w: &World, normal: &World, policy: &Policy<'_>, permit: &Permit) -> World {
+    assert_eq!(w.state.objects[COMPLETION].version, 1);
+    assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+    let mut fork = pressure::cold_start(w);
+    run(&mut fork, policy, permit, true, VERSION_VALUE);
+    let tail = &fork.audit[w.audit.len()..];
+    println!("third restart ticks={}", tail.len());
+    assert!(tail.len() <= 32);
+    assert_eq!(w.state.service_events, fork.state.service_events);
+    let mut writes = Vec::new();
+    for e in tail {
+        match &e.action {
+            None | Some(Action::Read { .. }) => (),
+            Some(Action::Write { key, .. }) => writes.push(key.as_str()),
+            _ => panic!("unexpected action during publication"),
+        }
+    }
+    assert_eq!(writes, [VERSION_VALUE]);
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(fork.state.objects[key], normal.state.objects[key]);
+    }
+    fork
+}
+
+fn successor_cuts(mut w: World, policy: &Policy<'_>, permit: &Permit) {
+    let data = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
+    pressure::deliver_job(&mut w, data);
+    w = pressure::cold_start(&w);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let mut registered = None;
+    for _ in 0..1024 {
+        let r = policy.step(&mut w, permit).unwrap();
+        if let Some(Action::Write { key, .. }) = &w.audit.last().unwrap().action {
+            assert_eq!(r.code, Code::Ok);
+            if key == PENDING {
+                assert!(registered.replace(w.clone()).is_none());
+            } else if key == P1_ACK {
+                let received = replay.clone();
+                assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+                assert!(w == replay);
+                assert!(matches!(
+                    received.audit.last().unwrap().action,
+                    Some(Action::Receive { .. })
+                ));
+                let mut idle = registered.unwrap();
+                while idle.state.step < received.state.step {
+                    idle.tick(None);
+                }
+                assert!(idle.state.objects == received.state.objects);
+                assert_eq!(idle.state.objects[P1_ACK].bytes[32], 4);
+                assert_eq!(idle.state.objects[PENDING].version, 2);
+                assert_eq!(idle.state.objects[JOB].bytes[0], 2);
+                println!("C2 paired cuts step={}", received.state.step);
+                recover(&idle, policy, permit, PENDING);
+                recover(&received, policy, permit, "received");
+                return;
+            }
+        }
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+    }
+    panic!("no C2 receipt");
 }
