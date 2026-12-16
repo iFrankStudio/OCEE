@@ -348,6 +348,7 @@ impl Pressure {
                     Some(Value::U32(0))
                 );
                 assert!(!w.state.objects.contains_key(RESULT_KEY));
+                delayed_resend(w, job, sends[0].0, id);
             } else if !matches!(self, Self::QueryOld | Self::QueryDisabled) {
                 let (poll, frame, _) = sends.last().unwrap();
                 assert_eq!(
@@ -786,6 +787,64 @@ fn audit_revisit(w: &World, later: bool, amount: u64) {
             read.step + 1,
             read.result.gas_charged,
             repeats[0].step + 1
+        );
+    }
+}
+
+// Restore the same exhausted Prefix snapshot for both host-only alternatives.
+fn delayed_resend(w: &World, job: &AuditRecord, poll: &AuditRecord, id: u32) {
+    let snapshot = w.snapshot_json();
+    for (original, operation, bandwidth) in [
+        (job, Operation::RemoteEval, 30),
+        (poll, Operation::Result, 12),
+    ] {
+        let mut fork = World::from_snapshot(&snapshot).unwrap();
+        let before = fork.state.nodes[&NodeId::B].gas_available;
+        let start = fork.state.service_events.len();
+        let receipt = fork.tick(original.action.clone());
+        assert_eq!(receipt.code, Code::Ok);
+        assert_eq!(
+            (receipt.gas_charged, receipt.bandwidth_charged),
+            (3, bandwidth)
+        );
+        for _ in 0..fork.state.config.message_delay {
+            fork.tick(None);
+        }
+        let [event] = &fork.state.service_events[start..] else {
+            panic!("expected one service event")
+        };
+        assert_eq!(
+            event.request_message_id.to_le_bytes().as_slice(),
+            receipt.payload
+        );
+        assert!(event.diagnostic.is_none());
+        assert_eq!(event.b_gas_charged, 0);
+        assert_eq!(fork.state.nodes[&NodeId::B].gas_available, before);
+        let response = fork
+            .state
+            .pending_deliveries
+            .iter()
+            .find(|m| m.id == event.response_message_id)
+            .unwrap();
+        let frame = fork
+            .state
+            .protocol_service
+            .as_ref()
+            .unwrap()
+            .protocol
+            .decode(&response.bytes)
+            .unwrap();
+        assert_eq!(frame.kind, ocee_protocol_sim::FrameKind::Response);
+        assert_eq!(frame.operation, operation);
+        assert_eq!(frame.request_id, id);
+        let mut expected = vec![0xa6, 17, 0x7d, 0];
+        if operation == Operation::Result {
+            expected.extend(1504606835u32.to_le_bytes());
+        }
+        assert_eq!(frame.body, expected);
+        println!(
+            "delayed {operation:?} tick={} event={event:?} bytes={bandwidth}",
+            w.state.step + 1
         );
     }
 }
