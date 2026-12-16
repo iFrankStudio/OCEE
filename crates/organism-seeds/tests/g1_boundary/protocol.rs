@@ -545,6 +545,10 @@ fn trial_budget(
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < limit {
         let result = policy.step(&mut w, &permit).unwrap();
+        if matches!(&w.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==COMPLETION)
+        {
+            pressure::publication_boundary(&w, &policy, &permit);
+        }
         if matches!(pressure, Some(Pressure::Cold(_)))
             && matches!(&w.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==PENDING)
         {
@@ -625,7 +629,7 @@ fn trial_budget(
         assert!(!case.expects_fault());
         case.audit(&w);
         if case == Pressure::Cold(40000) {
-            pressure::saved_baseline(&w, &policy, &permit);
+            pressure::check_saved(&w, &policy, &permit);
         }
         if matches!(case,Pressure::Cold(quota) if quota!=40000) {
             assert!(w.state.step < limit);

@@ -4401,3 +4401,8 @@ c914f48 上[续查的失配与额度耗尽](experiments/E001/G1-STREAM.md#g1at--
 ### 2026-12-16 — E001 G1ay
 
 d617014 上[按完成记录识别已保存结果](experiments/E001/G1-STREAM.md#g1ay--按完成记录识别已保存结果)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary saved_ -- --nocapture。C / Prefix / 24，40000 或 21007 A，直接及三拒恢复两项通过。四个成功状态各重启两次，7 tick，91 或 93 A，均只读、返回 1，未追加查询、工作和扣费。增加 36 字节完成记录。下一轮检验两次写入间的失态及错配。
+
+### 2026-12-16 — E001 G1az
+
+dd45dbf 上[发布中断与过期记录](experiments/E001/G1-STREAM.md#g1az--发布中断与过期记录)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary saved_ -- --nocapture，C / Prefix / 24 两段通过。四次丢失 VM 均在 8 tick 内本地补写一次；四次写入冲突和 16 个错配分叉均不误报成功。各自总 B 为 24。另跑同测试目标 -- permissions rejected_send_p1 window_end 三项通过，cargo check --offline --locked --workspace --all-targets 通过，有既存警告。仅实验图，尚未验证写入完成记录前失态及换任务后的正常重开，G1 未过。
+最终代码以 cold_ 过滤器复跑旧图两项，直接保存后返回 0、恢复后重复查询各自按预期复现。

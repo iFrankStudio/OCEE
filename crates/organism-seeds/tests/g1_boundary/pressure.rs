@@ -1025,6 +1025,10 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
             "{:?}",
             fork.audit.last().unwrap().action
         );
+        if matches!(&fork.audit.last().unwrap().action,Some(Action::Write{key,..}) if key==COMPLETION)
+        {
+            publication_boundary(&fork, policy, permit);
+        }
         if fork.state.organisms[&ORGANISM_ID]
             .vm_continuation
             .as_ref()
@@ -1077,7 +1081,7 @@ pub(super) fn cold_rebuild(w: &World, policy: &Policy<'_>, permit: &Permit) {
         Some(Value::U32(1))
     );
     verify_family(&fork, RESULT_KEY);
-    saved_baseline(&fork, policy, permit);
+    check_saved(&fork, policy, permit);
 }
 
 pub(super) fn cold_boundary(before: &World, after: &World, policy: &Policy<'_>, permit: &Permit) {
@@ -1200,21 +1204,12 @@ fn reboot_saved(w: &World, policy: &Policy<'_>, permit: &Permit) -> World {
     fork
 }
 
-pub(super) fn saved_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
+pub(super) fn check_saved(w: &World, policy: &Policy<'_>, permit: &Permit) {
     if policy.completion_enabled(&w.state.objects[ACTIVE].bytes) {
+        check_stale(w, policy, permit);
         let mut previous = w.clone();
         for _ in 0..2 {
-            let next = reboot_saved(&previous, policy, permit);
-            assert_eq!(
-                next.state.organisms[&ORGANISM_ID].last_return,
-                Some(Value::U32(1))
-            );
-            assert_eq!(next.state.objects, previous.state.objects);
-            assert_eq!(next.state.service_events, previous.state.service_events);
-            assert!(next.audit[previous.audit.len()..]
-                .iter()
-                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
-            previous = next;
+            previous = read_only_boot(&previous, policy, permit, true);
         }
         return;
     }
@@ -1241,4 +1236,79 @@ pub(super) fn saved_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
         fork.state.objects[RESULT_KEY].bytes,
         w.state.objects[RESULT_KEY].bytes
     );
+}
+
+// Fork at the commit of the 36-byte record, before the 4-byte result is visible.
+pub(super) fn publication_boundary(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    assert!(!w.state.objects.contains_key(RESULT_KEY));
+    assert_eq!(w.state.objects[COMPLETION].bytes.len(), 36);
+    let repaired = reboot_saved(w, policy, permit);
+    let writes: Vec<_> = repaired.audit[w.audit.len()..]
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Write { .. })))
+        .collect();
+    assert_eq!(writes.len(), 1);
+    assert!(matches!(&writes[0].action,Some(Action::Write{key,..}) if key==RESULT_KEY));
+    assert_eq!(writes[0].result.code, Code::Ok);
+    assert_eq!(
+        repaired.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(1))
+    );
+    assert_eq!(repaired.state.service_events, w.state.service_events);
+    assert!(!repaired.audit[w.audit.len()..]
+        .iter()
+        .any(|e| matches!(e.action, Some(Action::Send { .. }))));
+    verify_family(&repaired, RESULT_KEY);
+    read_only_boot(&repaired, policy, permit, true);
+
+    // A competing writer wins creation before the original VM publishes.
+    let mut race = w.clone();
+    let mut wrong = repaired.state.objects[RESULT_KEY].bytes.clone();
+    wrong[0] ^= 1;
+    write(&mut race, RESULT_KEY, wrong.clone());
+    let mut replay = World::from_snapshot(&race.snapshot_json()).unwrap();
+    for expected in [Code::Conflict, Code::Ok] {
+        let r = policy.step(&mut race, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert_eq!(r.code, expected);
+    }
+    assert!(race == replay);
+    assert_eq!(
+        race.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(0))
+    );
+    assert_eq!(race.state.objects[RESULT_KEY].bytes, wrong);
+    assert_eq!(race.state.service_events, w.state.service_events);
+    read_only_boot(&race, policy, permit, false);
+}
+
+fn read_only_boot(w: &World, policy: &Policy<'_>, permit: &Permit, success: bool) -> World {
+    let next = reboot_saved(w, policy, permit);
+    assert_eq!(
+        next.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(u32::from(success)))
+    );
+    assert_eq!(next.state.objects, w.state.objects);
+    assert_eq!(next.state.service_events, w.state.service_events);
+    assert!(next.audit[w.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+    next
+}
+
+fn check_stale(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    for (key, index) in [(JOB, 2), (P1_ACK, 1), (COMPLETION, 0), (RESULT_KEY, 0)] {
+        let mut branch = w.clone();
+        let obj = &w.state.objects[key];
+        let mut bytes = obj.bytes.clone();
+        bytes[index] ^= 1;
+        let r = branch.tick(Some(Action::Write {
+            actor: ORGANISM_ID,
+            key: key.into(),
+            expected_version: Some(obj.version),
+            bytes,
+        }));
+        assert_eq!(r.code, Code::Ok);
+        read_only_boot(&branch, policy, permit, false);
+    }
 }
