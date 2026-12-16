@@ -888,3 +888,64 @@ fn delayed_resend(w: &World, job: &AuditRecord, poll: &AuditRecord, id: u32) {
         );
     }
 }
+
+fn cold_start(w: &World) -> World {
+    let mut fork = World::from_snapshot(&w.snapshot_json()).unwrap();
+    let org = fork.state.organisms.get_mut(&ORGANISM_ID).unwrap();
+    assert!(org.active_program_hash.is_some() && org.local_wait.is_none());
+    org.vm_continuation = None;
+    org.pending_feedback = None;
+    org.last_return = None;
+    assert!(fork.state.pending_deliveries.is_empty());
+    assert!(fork.state.mailboxes.values().all(|m| m.is_empty()));
+    fork
+}
+
+pub(super) fn cold_baseline(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let mut fork = cold_start(w);
+    let mut replay = World::from_snapshot(&fork.snapshot_json()).unwrap();
+    let job = w
+        .audit
+        .iter()
+        .find(|e| request(w, e, false).is_some())
+        .unwrap();
+    let mut submitted = None;
+    for _ in 0..4096 {
+        let result = policy.step(&mut fork, permit).unwrap();
+        assert_eq!(result, policy.step(&mut replay, permit).unwrap());
+        let e = fork.audit.last().unwrap();
+        assert!(request(&fork, e, true).is_none());
+        if request(&fork, e, false).is_some() {
+            assert_eq!(e.action, job.action);
+            assert_eq!(result.code, Code::Ok);
+            submitted = Some(result.payload);
+        }
+        if let Some(id) = &submitted {
+            if let Some(event) = fork
+                .state
+                .service_events
+                .iter()
+                .find(|event| event.request_message_id.to_le_bytes().as_slice() == id)
+            {
+                println!(
+                    "cold baseline start={} end={} A={} event={event:?}",
+                    w.state.step,
+                    fork.state.step,
+                    gas(&fork) - gas(w)
+                );
+                assert!(event.diagnostic.is_none() && event.b_gas_charged == 0);
+                assert_eq!(
+                    fork.state
+                        .service_events
+                        .iter()
+                        .map(|e| e.b_gas_charged)
+                        .sum::<u64>(),
+                    24
+                );
+                assert!(fork == replay);
+                return;
+            }
+        }
+    }
+    panic!("no repeated submission within cold budget");
+}

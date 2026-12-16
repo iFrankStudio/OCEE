@@ -4381,3 +4381,7 @@ a3d426f 上[退出前凭确认续查](experiments/E001/G1-STREAM.md#g1as--退出
 ### 2026-12-16 — E001 G1at
 
 c914f48 上[续查的失配与额度耗尽](experiments/E001/G1-STREAM.md#g1at--续查的失配与额度耗尽)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary receipt_recovery -- --nocapture，本地一项三段同步复演及两分叉通过。原值续查成功，单比特失配不发送。第四次给 29 A，备用查询也被拒，6145 tick 退出至 7170 无动作，均唯一 24 B。另用同测试目标 -- permissions rejected_send_p1 consecutive_queries 三项通过，cargo check --offline --locked --workspace --all-targets 通过，有既存警告。限单种子、保留续体。未验证丢失续体后从持久记录重建查询。G1 未过。
+
+### 2026-12-16 — E001 G1au
+
+6b00400 上[原图冷启动](experiments/E001/G1-STREAM.md#g1au--原图冷启动)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture，一项三段和一条冷启动分叉同步复演通过。三拒上限 2 时清空 VM、反馈与返回值，原程序重交工作，至服务事件用 14888 A，服务去重后总 B 为 24。下一轮验证仅凭对象重建查询。

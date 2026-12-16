@@ -596,6 +596,9 @@ fn trial_budget(
         assert!(!case.expects_fault());
         case.audit(&w);
         if matches!(case, Pressure::QueryBurst { .. }) && case.missing_result() {
+            if matches!(case, Pressure::QueryBurst { resume: false, .. }) {
+                pressure::cold_baseline(&w, &policy, &permit);
+            }
             let stop = w.state.step;
             let cost = gas(&w);
             let events = w.state.service_events.len();
