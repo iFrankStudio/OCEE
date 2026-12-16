@@ -101,6 +101,9 @@ fn trial(
             r.code
         );
         if let Some(action) = &event.action {
+            if let Some((previous, _)) = &pending {
+                assert_eq!(previous, action);
+            }
             let target = site(&w, action);
             let epoch = event.step / w.state.config.epoch_length;
             let node = &w.state.nodes[&NodeId::A];
@@ -167,22 +170,47 @@ fn trial(
         .collect();
     assert_eq!(bills, [24, 24]);
     let protocol = &w.state.protocol_service.as_ref().unwrap().protocol;
-    let mut jobs = 0;
+    let mut jobs = Vec::new();
+    let mut queries = Vec::new();
     for e in &w.audit {
         if let Some(Action::Send { bytes, .. }) = &e.action {
             if let Ok(f) = protocol.decode(bytes) {
-                if f.operation == Operation::RemoteEval && f.body.len() == 18 && f.request_id != 256
-                {
+                let job = f.operation == Operation::RemoteEval && f.body.len() == 18;
+                let query = f.operation == Operation::Result && f.body.is_empty();
+                if !job && !query {
+                    continue;
+                }
+                if query && e.result.code == Code::Gas {
                     assert_eq!(f.request_id, 257);
-                    assert_eq!(f.body, &w.state.objects[JOB].bytes[1..19]);
-                    assert_eq!(e.result.code, Code::Ok);
-                    jobs += 1;
+                    assert!(e.result.payload.is_empty());
+                    continue;
+                }
+                assert_eq!(e.result.code, Code::Ok);
+                let id = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                let service = w
+                    .state
+                    .service_events
+                    .iter()
+                    .find(|s| s.request_message_id == id)
+                    .unwrap();
+                assert!(service.diagnostic.is_none());
+                if job {
+                    jobs.push(f.request_id);
+                    assert_eq!(service.b_gas_charged, 24);
+                    if f.request_id == 257 {
+                        assert_eq!(f.body, &w.state.objects[JOB].bytes[1..19]);
+                    }
+                } else {
+                    queries.push(f.request_id);
+                    assert_eq!(service.b_gas_charged, 0);
                 }
             }
         }
     }
-    assert_eq!(jobs, 1);
+    assert_eq!(jobs, [256, 257]);
+    assert_eq!(queries, [256, 257]);
     if success {
+        assert_eq!(w.state.objects[VERSION_VALUE].bytes[0], 1);
         assert_eq!(completed, [Query, Evidence, Publish]);
         assert!(pending.is_none());
         assert_eq!(cuts, 2);
@@ -305,4 +333,24 @@ fn epoch_retry() {
     for (t, cost) in costs {
         trial(&root, &policy, &permit, &[cost - 1], &[t], true);
     }
+}
+
+#[test]
+fn epoch_chain() {
+    let pack = sequence(true, true, Recovery::Retry);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid(&policy);
+    // Fixed in advance from independent one-refusal controls.
+    trial(
+        &root,
+        &policy,
+        &permit,
+        &[24261, 563, 440],
+        &[Query, Evidence, Publish],
+        true,
+    );
 }

@@ -4462,3 +4462,7 @@ f88ee25 上 G1-STREAM 二次失态。RUST_MIN_STACK=16777216，cargo test --offl
 ### 2026-12-17 — E001 G1bn
 
 0f9f542，见 G1-STREAM 写入重试。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary epoch_retry -- --nocapture 和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 四支同步复演，三处各次期原样成功，累计 48 B。满额至发布多耗 3979 A。下一轮串联拒绝。G1 未过。
+
+### 2026-12-17 — E001 G1bo
+
+4d18b8f，见 G1-STREAM 串联拒绝。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- epoch_chain epoch_baseline epoch_retry permissions rejected_send_p1 --nocapture 五项和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，八支对照加一支串联。预置 A [24261,563,440,100000]，三次拒绝在 2048、3072、4096 恢复，累计 48 B。下一轮压低正常执行开销。G1 未过。
