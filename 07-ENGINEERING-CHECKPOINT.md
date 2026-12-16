@@ -4373,3 +4373,7 @@ a9bbc43 上[末端游标对照](experiments/E001/G1-STREAM.md#g1an--末端游标
 ### 2026-12-16 — E001 G1ar
 
 f01b218 上[终止后继续调度](experiments/E001/G1-STREAM.md#g1ar--终止后继续调度)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary consecutive_queries -- --nocapture。本地一项三段快照复演通过，沿用 G1ap 参数。耗尽组追加 1025 tick 无动作，已扣 24 B，确认仍在，无结果。检验退出前读取确认并限一次续查。
+
+### 2026-12-16 — E001 G1as
+
+a3d426f 上[退出前凭确认续查](experiments/E001/G1-STREAM.md#g1as--退出前凭确认续查)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary receipt_recovery -- --nocapture。C / Prefix / 24，两次配额未命中后以 20498、15、15、12000 A 完成一项两段各限 16384 tick 的同步复演。三拒后 2 次常规加 1 次核对续查与直接重试 3 次均成功，B 各一次 24，核对多耗 14 A。依赖未终止续体和预置策略。下一轮检验确认失配与备用耗尽。

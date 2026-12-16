@@ -12,10 +12,20 @@ pub(super) enum Pressure {
     Save(Variant),
     StorageFull,
     Burst(usize),
-    QueryBurst { count: usize, cap: usize },
+    QueryBurst {
+        count: usize,
+        cap: usize,
+        resume: bool,
+    },
     Natural(bool),
-    Revisit { later: bool, amount: u64 },
-    Choice { skip: bool, quota: Option<u64> },
+    Revisit {
+        later: bool,
+        amount: u64,
+    },
+    Choice {
+        skip: bool,
+        quota: Option<u64>,
+    },
     LeanCascade,
     LeanFull,
     Cascade,
@@ -83,7 +93,12 @@ impl Pressure {
     pub(super) fn schedule(self, w: &mut World) {
         let (period, amount) = match self {
             Self::Burst(count) | Self::QueryBurst { count, .. } => {
-                let (start, quota) = if self.query() { (2, 20301) } else { (1, 12326) };
+                let (start, quota) = match self {
+                    Self::QueryBurst { resume: true, .. } => (2, 20498),
+                    Self::QueryBurst { .. } => (2, 20301),
+                    Self::Burst(_) => (1, 12326),
+                    _ => unreachable!(),
+                };
                 grant(w, start, quota);
                 let recovery = start + count as u64;
                 for period in start + 1..recovery {
@@ -342,6 +357,28 @@ impl Pressure {
                 .contains_key("/self/results/p1-remote-eval-ack"));
             assert!(charged[0].step < sends[0].0.step);
             assert!(sends.iter().all(|s| s.2 == id));
+            if let Self::QueryBurst {
+                cap, resume: true, ..
+            } = self
+            {
+                let reads: Vec<_> = w
+                    .audit
+                    .iter()
+                    .filter(|e| matches!(&e.action,Some(Action::Read{key,..}) if key==P1_ACK))
+                    .collect();
+                assert_eq!(reads.len(), usize::from(sends.len() > cap + 1));
+                if let Some(read) = reads.first() {
+                    assert_eq!(read.result.code, Code::Ok);
+                    assert_eq!(read.result.payload, w.state.objects[P1_ACK].bytes);
+                    assert!(sends[cap].0.step < read.step && read.step < sends[cap + 1].0.step);
+                    println!(
+                        "resume tick={} read={} fee={}",
+                        sends[cap + 1].0.step + 1,
+                        read.step + 1,
+                        read.result.gas_charged
+                    );
+                }
+            }
             if self.missing_result() && matches!(self, Self::QueryBurst { .. }) {
                 assert_eq!(
                     w.state.organisms[&ORGANISM_ID].last_return,
@@ -473,8 +510,8 @@ fn audit_receive(w: &World, after: u64, id: u64, v: Variant) {
 const RESULT_KEY: &str = "/self/results/p1-job0/value_le";
 impl Pressure {
     pub(super) fn missing_result(self) -> bool {
-        if let Self::QueryBurst { count, cap } = self {
-            return count > cap;
+        if let Self::QueryBurst { count, cap, resume } = self {
+            return count > cap + usize::from(resume);
         }
         matches!(
             self,

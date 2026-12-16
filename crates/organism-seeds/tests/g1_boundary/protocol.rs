@@ -4,6 +4,7 @@ use super::*;
 mod observed;
 #[path = "pressure.rs"]
 mod pressure;
+const P1_ACK: &str = "/self/results/p1-remote-eval-ack";
 use ocee_organism_seeds::{
     s18_p1_vm::s18_p1_discover_and_invoke, s26_dispatch::s26_shared_bundle_router,
 };
@@ -238,6 +239,15 @@ impl Policy<'_> {
             return false;
         }
         match a {
+            Action::Read { key, .. } if key == P1_ACK => {
+                !initial
+                    && !p2
+                    && self.group.mode() == 2
+                    && self.bundle.programs[1].functions[0]
+                        .blocks
+                        .iter()
+                        .any(|b| b.id == "read_ack")
+            }
             Action::Read { key, .. } if key == DEFERRED => {
                 !initial && !p2 && self.group.mode() == 2
             }

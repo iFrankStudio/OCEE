@@ -357,6 +357,10 @@ fn acceptance_only() {
 // G1w: carry the decoded ACK through result search, keeping the stored
 // wire receipt intact. A successful result extends the ACK by one u32.
 fn learned_reply() -> Bundle {
+    carry_reply(false)
+}
+
+fn carry_reply(wire: bool) -> Bundle {
     let mut pack = acceptance();
     for block in &mut pack.programs[1].functions[0].blocks {
         let id = block.id.as_str();
@@ -382,9 +386,15 @@ fn learned_reply() -> Bundle {
         {
             continue;
         }
+        if wire && id != "record" {
+            block.params.insert(0, b(9600));
+        }
         block.params.insert(0, b(9300));
         let carry = |target: &str, args: &mut Vec<u32>| {
             if !matches!(target, "failure" | "success") {
+                if wire {
+                    args.insert(0, if id == "record" { 290 } else { 9600 });
+                }
                 args.insert(0, 9300)
             }
         };
@@ -1328,7 +1338,96 @@ fn consecutive_queries() {
                     Stage::Prefix,
                     None,
                     false,
-                    Some(Pressure::QueryBurst { count, cap }),
+                    Some(Pressure::QueryBurst {
+                        count,
+                        cap,
+                        resume: false,
+                    }),
+                );
+            });
+        }
+    });
+}
+
+// Keep the original wire ACK in the continuation. A single reserve send
+// requires an exact match with the organism's own persisted receipt.
+fn resume_query(cap: u32) -> Bundle {
+    let mut pack = carry_reply(true);
+    guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
+    guard_io(&mut pack, "s377_end", "result_wait1", "query");
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let guard = blocks.iter_mut().find(|x| x.id == "query_limit").unwrap();
+    let params = guard.params.clone();
+    let args: Vec<_> = params.iter().map(|p| p.id).collect();
+    let Terminator::RepeatBounded {
+        limit,
+        done,
+        done_args,
+        ..
+    } = &mut guard.terminator
+    else {
+        unreachable!()
+    };
+    *limit = cap;
+    *done = "reserve".into();
+    *done_args = args.clone();
+    let fail = vec![9103, 9100];
+    blocks.push(Block {
+        id: "reserve".into(),
+        params: params.clone(),
+        instructions: vec![],
+        terminator: Terminator::RepeatBounded {
+            limit: 1,
+            body: "read_ack".into(),
+            body_args: args.clone(),
+            done: "failure".into(),
+            done_args: fail.clone(),
+        },
+    });
+    blocks.push(Block {
+        id: "read_ack".into(),
+        params: params.clone(),
+        instructions: vec![i(1, literal(P1_ACK))],
+        terminator: Terminator::Yield {
+            call: WorldCall::ReadBinary,
+            args: vec![1],
+            next: "match_ack".into(),
+            next_args: args.clone(),
+        },
+    });
+    let mut checked = params;
+    checked.push(b(9601));
+    blocks.push(Block {
+        id: "match_ack".into(),
+        params: checked,
+        instructions: vec![
+            i(1, Op::ConstU32(0)),
+            i(2, Op::PackByte(1)),
+            i(3, Op::Concat(2, 9600)),
+            i(4, Op::EqBytes(3, 9601)),
+        ],
+        terminator: branch(4, "query_retry", args, "failure", fail),
+    });
+    link(&mut pack);
+    pack
+}
+
+#[test]
+fn receipt_recovery() {
+    std::thread::scope(|scope| {
+        for cap in [2, 3] {
+            scope.spawn(move || {
+                trial_budget(
+                    &resume_query(cap as u32),
+                    Group::C,
+                    Stage::Prefix,
+                    None,
+                    false,
+                    Some(Pressure::QueryBurst {
+                        count: 3,
+                        cap,
+                        resume: true,
+                    }),
                 );
             });
         }
