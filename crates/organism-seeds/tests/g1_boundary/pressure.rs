@@ -931,7 +931,7 @@ fn delayed_resend(w: &World, job: &AuditRecord, poll: &AuditRecord, id: u32) {
     }
 }
 
-fn cold_start(w: &World) -> World {
+pub(super) fn cold_start(w: &World) -> World {
     let mut fork = World::from_snapshot(&w.snapshot_json()).unwrap();
     let org = fork.state.organisms.get_mut(&ORGANISM_ID).unwrap();
     assert!(org.active_program_hash.is_some() && org.local_wait.is_none());
@@ -1316,7 +1316,7 @@ fn check_stale(w: &World, policy: &Policy<'_>, permit: &Permit) {
     }
 }
 
-fn deliver_job(w: &mut World, bytes: Vec<u8>) {
+pub(super) fn deliver_job(w: &mut World, bytes: Vec<u8>) {
     let version = w.state.objects[JOB].version;
     let receipt = w.tick(Some(Action::Write {
         actor: ORGANISM_ID,

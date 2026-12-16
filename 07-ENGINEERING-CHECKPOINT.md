@@ -4410,3 +4410,7 @@ dd45dbf 上[发布中断与过期记录](experiments/E001/G1-STREAM.md#g1az--发
 ### 2026-12-16 — E001 G1ba
 
 506325f 上[同键换题基线](experiments/E001/G1-STREAM.md#g1ba--同键换题基线)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary saved_direct -- --nocapture。C / Prefix / 24，A、B、A 冷启动分别返回 1、0、1，没有新发送，总 B 为 24。下一轮引入顺序编号及完整性检查，区分旧任务与新任务。
+
+### 2026-12-16 — E001 G1bb
+
+894c54c 上[有序任务更替](experiments/E001/G1-STREAM.md#g1bb--有序任务更替)。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary task_turnover -- --nocapture。原图体积超限，缩短内部标签后，一项九次交付同步复演通过。C / Prefix / 24，每期 100000 A，每段最多 4096 tick。三代各自一次有效工作、一次查询、24 B，固定四槽覆盖。两次同代重放及四次拒绝均无出站。代次是实验提供的有序输入，冷启动由宿主触发。下一轮检验切换中断。

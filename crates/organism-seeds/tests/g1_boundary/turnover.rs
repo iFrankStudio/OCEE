@@ -1,0 +1,564 @@
+//! One ordered stream of prepared P1 work. The host delivers the input,
+//! never an opcode, request ID, continuation, or completion decision.
+use super::*;
+
+const INPUT: u32 = 9700;
+
+fn sequence() -> Bundle {
+    let mut pack = carry_reply(true);
+    guard_io(&mut pack, "s188_end", "ack_wait1", "eval");
+    guard_io(&mut pack, "s377_end", "result_wait1", "query");
+    let assemble = pack.programs[0].functions[0]
+        .blocks
+        .iter_mut()
+        .find(|x| x.id == "assemble")
+        .unwrap();
+    assemble.instructions.extend([
+        i(13, Op::ConstU32(0)),
+        i(14, Op::PackByte(13)),
+        i(15, Op::Concat(14, 10)),
+        i(16, Op::Sha256(15)),
+        i(17, Op::Concat(15, 16)),
+    ]);
+    let Terminator::Yield { args, .. } = &mut assemble.terminator else {
+        unreachable!()
+    };
+    args[1] = 17;
+    let blocks = &mut pack.programs[1].functions[0].blocks;
+    let base = vec![9103, 9100];
+    let mut add = |id: &str, count: u32, instructions, terminator| {
+        let mut params = vec![n(9103), n(9100)];
+        params.extend((30..30 + count).map(b));
+        blocks.push(Block {
+            id: id.into(),
+            params,
+            instructions,
+            terminator,
+        });
+    };
+    let check = |cond, target: &str, args| branch(cond, target, args, "failure", base.clone());
+    let read = |next: &str, next_args| Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![1],
+        next: next.into(),
+        next_args,
+    };
+    let put = |next: &str, bytes, next_args| Terminator::Yield {
+        call: WorldCall::Write,
+        args: vec![1, bytes, 4],
+        next: next.into(),
+        next_args,
+    };
+    let ok = |reg| {
+        vec![
+            i(1, literal("code")),
+            i(2, Op::JsonFieldString(reg, 1)),
+            i(3, literal("Ok")),
+            i(4, Op::EqBytes(2, 3)),
+        ]
+    };
+    // Generation zero uses the create-only sentinel MAX. Subsequent
+    // generations compare against the previous committed version.
+    let key = |path: &str| {
+        vec![
+            i(1, literal(path)),
+            i(2, Op::ConstU32(1)),
+            i(3, Op::ByteAt(INPUT, 2)),
+            i(4, Op::Sub(3, 2)),
+        ]
+    };
+    add(
+        "size_job",
+        0,
+        vec![
+            i(1, Op::Len(INPUT)),
+            i(2, Op::ConstU32(52)),
+            i(3, Op::EqU32(1, 2)),
+        ],
+        check(3, "check_job", base.clone()),
+    );
+    add(
+        "check_job",
+        0,
+        vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ConstU32(19)),
+            i(3, Op::Slice(INPUT, 1, 2)),
+            i(4, Op::Sha256(3)),
+            i(5, Op::ConstU32(20)),
+            i(6, Op::ConstU32(32)),
+            i(7, Op::Slice(INPUT, 5, 6)),
+            i(8, Op::EqBytes(4, 7)),
+        ],
+        check(8, "check_count", base.clone()),
+    );
+    add(
+        "check_count",
+        0,
+        vec![
+            i(1, Op::ConstU32(2)),
+            i(2, Op::Slice(INPUT, 1, 1)),
+            i(3, Op::ConstU32(4)),
+            i(4, Op::PackU16Le(3)),
+            i(5, Op::EqBytes(2, 4)),
+        ],
+        check(5, "read_completion", base.clone()),
+    );
+    add(
+        "read_completion",
+        0,
+        vec![i(1, literal(COMPLETION))],
+        read("choose", base.clone()),
+    );
+    add(
+        "choose",
+        1,
+        vec![
+            i(1, Op::ConstU32(2)),
+            i(2, Op::PackByte(1)),
+            i(3, Op::EqBytes(30, 2)),
+        ],
+        branch(
+            3,
+            "first",
+            base.clone(),
+            "record_size",
+            vec![9103, 9100, 30],
+        ),
+    );
+    add(
+        "first",
+        0,
+        vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ByteAt(INPUT, 1)),
+            i(3, Op::ConstU32(0)),
+            i(4, Op::EqU32(2, 3)),
+        ],
+        check(4, "save_pending", base.clone()),
+    );
+    // Binary completion: tag, previous input (52), value (4), binding (32).
+    add(
+        "record_size",
+        1,
+        vec![
+            i(1, Op::Len(30)),
+            i(2, Op::ConstU32(89)),
+            i(3, Op::EqU32(1, 2)),
+        ],
+        check(3, "read_ack", vec![9103, 9100, 30]),
+    );
+    add(
+        "read_ack",
+        1,
+        vec![i(1, literal(P1_ACK))],
+        read("read_value", vec![9103, 9100, 30]),
+    );
+    add(
+        "read_value",
+        2,
+        vec![i(1, literal(RESULT_KEY))],
+        read("binding", vec![9103, 9100, 30, 31]),
+    );
+    add(
+        "binding",
+        3,
+        vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ConstU32(52)),
+            i(3, Op::Slice(30, 1, 2)),
+            i(4, Op::ConstU32(53)),
+            i(5, Op::ConstU32(4)),
+            i(6, Op::Slice(30, 4, 5)),
+            i(7, Op::ConstU32(57)),
+            i(8, Op::ConstU32(32)),
+            i(9, Op::Slice(30, 7, 8)),
+            i(10, Op::Concat(3, 31)),
+            i(11, Op::Concat(10, 6)),
+            i(12, Op::Sha256(11)),
+            i(13, Op::EqBytes(9, 12)),
+        ],
+        check(13, "compare_saved", vec![9103, 9100, 3, 6, 32]),
+    );
+    add(
+        "compare_saved",
+        3,
+        vec![
+            i(1, Op::ConstU32(0)),
+            i(2, Op::PackByte(1)),
+            i(3, Op::Concat(2, 31)),
+            i(4, Op::EqBytes(3, 32)),
+        ],
+        check(4, "compare_input", vec![9103, 9100, 30]),
+    );
+    add(
+        "compare_input",
+        1,
+        vec![i(1, Op::EqBytes(INPUT, 30))],
+        branch(
+            1,
+            "complete",
+            base.clone(),
+            "successor",
+            vec![9103, 9100, 30],
+        ),
+    );
+    add(
+        "successor",
+        1,
+        vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ByteAt(30, 1)),
+            i(3, Op::Add(2, 1)),
+            i(4, Op::ByteAt(INPUT, 1)),
+            i(5, Op::EqU32(3, 4)),
+        ],
+        check(5, "save_pending", base.clone()),
+    );
+    add(
+        "save_pending",
+        0,
+        key(PENDING),
+        put("claimed", INPUT, base.clone()),
+    );
+    add("claimed", 1, ok(30), check(4, "fresh", base.clone()));
+    add(
+        "fresh",
+        0,
+        vec![i(1, literal("/public/C/hello"))],
+        Terminator::Yield {
+            call: WorldCall::Read,
+            args: vec![1],
+            next: "sample".into(),
+            next_args: base.clone(),
+        },
+    );
+    add("accepted", 1, ok(30), check(4, "complete", base.clone()));
+    add(
+        "complete",
+        0,
+        vec![i(1, Op::ConstU32(1))],
+        Terminator::Return { value: 1 },
+    );
+    let mut seal = key(COMPLETION);
+    seal.extend([
+        i(5, Op::ConstU32(0)),
+        i(6, Op::PackByte(5)),
+        i(7, Op::Concat4(INPUT, 6, 30, 31)),
+        i(8, Op::Sha256(7)),
+        i(9, Op::Concat(INPUT, 31)),
+        i(10, Op::Concat(9, 8)),
+    ]);
+    add("seal", 2, seal, put("sealed", 10, vec![9103, 9100, 31]));
+    add(
+        "sealed",
+        2,
+        ok(31),
+        check(4, "publish", vec![9103, 9100, 30]),
+    );
+    add(
+        "publish",
+        1,
+        key(RESULT_KEY),
+        put("accepted", 30, base.clone()),
+    );
+    for block in blocks.iter_mut().skip(1) {
+        match block.id.as_str() {
+            "delimiter" => block.terminator = jump("size_job", base.clone()),
+            "read_job" => {
+                block.terminator = jump("build_eval", vec![9103, 9100, 150, 151, 152, INPUT])
+            }
+            "build_eval" => {
+                block.instructions.retain(|x| !matches!(x.id, 164 | 165));
+                block.instructions.splice(
+                    0..0,
+                    [
+                        i(9710, Op::ConstU32(2)),
+                        i(9711, Op::ConstU32(18)),
+                        i(165, Op::Slice(INPUT, 9710, 9711)),
+                        i(9712, Op::ConstU32(1)),
+                        i(9713, Op::ByteAt(INPUT, 9712)),
+                        i(9714, Op::ConstU32(256)),
+                        i(9715, Op::Add(9713, 9714)),
+                        i(9716, Op::PackU16Le(9715)),
+                        i(9717, Op::ConstU32(0)),
+                        i(9718, Op::PackU16Le(9717)),
+                    ],
+                );
+                edit(block, 178, Op::Concat(9716, 9718));
+            }
+            "record" => {
+                block.instructions = key(P1_ACK);
+                let Terminator::Yield { args, .. } = &mut block.terminator else {
+                    unreachable!()
+                };
+                *args = vec![1, 290, 4];
+            }
+            "result_probe" => edit(block, 368, Op::Slice(9300, 364, 364)),
+            "result_id" => edit(block, 516, Op::Slice(9300, 514, 514)),
+            "result_save" => block.terminator = jump("seal", vec![9103, 9100, 9600, 523]),
+            _ => (),
+        }
+    }
+    let mut entry = blocks[0].clone();
+    blocks[0].params.push(b(INPUT));
+    blocks[0].id = "shape".into();
+    entry.instructions = vec![i(1, literal(JOB))];
+    entry.terminator = Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![1],
+        next: "shape".into(),
+        next_args: vec![0],
+    };
+    // Shorten internal labels in the serialized graph, retaining the
+    // operation names checked by the experiment permission policy.
+    let names: std::collections::BTreeMap<_, _> = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            !matches!(
+                b.id.as_str(),
+                "read_ack" | "read_completion" | "save_pending"
+            )
+        })
+        .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
+        .collect();
+    let rename = |id: &mut String| {
+        if let Some(new) = names.get(id) {
+            *id = new.clone();
+        }
+    };
+    if let Terminator::Yield { next, .. } = &mut entry.terminator {
+        rename(next);
+    }
+    for (idx, block) in blocks.iter_mut().enumerate() {
+        rename(&mut block.id);
+        match &mut block.terminator {
+            Terminator::Jump { target, .. } | Terminator::Yield { next: target, .. } => {
+                rename(target)
+            }
+            Terminator::Branch {
+                if_true: a,
+                if_false: b,
+                ..
+            }
+            | Terminator::RepeatBounded {
+                body: a, done: b, ..
+            }
+            | Terminator::RepeatScoped {
+                body: a, done: b, ..
+            } => {
+                rename(a);
+                rename(b);
+            }
+            Terminator::Return { .. } => (),
+        }
+        if idx != 0 {
+            block.params.insert(0, b(INPUT));
+        }
+        let pass = |a: &mut Vec<u32>| a.insert(0, INPUT);
+        match &mut block.terminator {
+            Terminator::Jump { args, .. } => pass(args),
+            Terminator::Yield { next_args, .. } => pass(next_args),
+            Terminator::Branch {
+                true_args: a,
+                false_args: b,
+                ..
+            }
+            | Terminator::RepeatBounded {
+                body_args: a,
+                done_args: b,
+                ..
+            }
+            | Terminator::RepeatScoped {
+                body_args: a,
+                done_args: b,
+                ..
+            } => {
+                pass(a);
+                pass(b);
+            }
+            Terminator::Return { .. } => (),
+        }
+    }
+    blocks.insert(0, entry);
+    println!("sequence size={}", pack.programs[1].canonical_bytes().len());
+    link(&mut pack);
+    pack
+}
+
+fn input(body: &[u8], generation: u8, operand: u32) -> Vec<u8> {
+    let mut data = vec![generation];
+    data.extend_from_slice(body);
+    data[15..19].copy_from_slice(&operand.to_le_bytes());
+    data.extend(Sha256::digest(&data));
+    data
+}
+
+fn run(w: &mut World, policy: &Policy<'_>, permit: &Permit, expected: bool) {
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    for _ in 0..4096 {
+        let r = policy.step(w, permit).unwrap();
+        assert_eq!(r, policy.step(&mut replay, permit).unwrap());
+        assert!(
+            matches!(r.code, Code::Ok | Code::NotFound | Code::Empty | Code::Gas),
+            "tick {} {:?} {:?}",
+            w.state.step,
+            r.code,
+            w.audit.last().unwrap().action
+        );
+        if w.state.organisms[&ORGANISM_ID]
+            .vm_continuation
+            .as_ref()
+            .is_some_and(|c| c.finished)
+        {
+            break;
+        }
+    }
+    assert!(replay == *w);
+    let org = &w.state.organisms[&ORGANISM_ID];
+    println!(
+        "end={} A={} return={:?} events={}",
+        w.state.step,
+        gas(w),
+        org.last_return,
+        w.state.service_events.len()
+    );
+    assert_eq!(org.last_return, Some(Value::U32(u32::from(expected))));
+}
+
+fn audit_job(w: &World, start: usize, events: usize, generation: u8) {
+    use ocee_protocol_sim::Operation;
+    let body = &w.state.objects[JOB].bytes[1..19];
+    let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
+    let mut frames = Vec::new();
+    for e in &w.audit[start..] {
+        if let Some(Action::Send { bytes, .. }) = &e.action {
+            assert_eq!(e.result.code, Code::Ok);
+            if let Ok(frame) = proto.decode(bytes) {
+                if (frame.operation == Operation::RemoteEval && frame.body.len() == 18)
+                    || (frame.operation == Operation::Result && frame.body.is_empty())
+                {
+                    assert_eq!(frame.request_id, 256 + u32::from(generation));
+                    let id = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                    let service = w.state.service_events[events..]
+                        .iter()
+                        .find(|s| s.request_message_id == id)
+                        .unwrap();
+                    assert!(service.diagnostic.is_none());
+                    if frame.operation == Operation::RemoteEval {
+                        assert_eq!(frame.body, body);
+                        assert_eq!(service.b_gas_charged, 24);
+                    } else {
+                        assert_eq!(service.b_gas_charged, 0);
+                    }
+                    frames.push(frame.operation);
+                }
+            }
+        }
+    }
+    assert_eq!(frames, [Operation::RemoteEval, Operation::Result]);
+    let answer = body[2..]
+        .chunks_exact(4)
+        .enumerate()
+        .fold(0u32, |sum, (k, bytes)| {
+            sum.wrapping_add(u32::from_le_bytes(bytes.try_into().unwrap()).rotate_left(k as u32))
+        });
+    assert_eq!(w.state.objects[RESULT_KEY].bytes, answer.to_le_bytes());
+    for name in [PENDING, P1_ACK, COMPLETION, RESULT_KEY] {
+        assert_eq!(w.state.objects[name].version, u64::from(generation));
+    }
+    let bills: Vec<_> = w
+        .state
+        .service_events
+        .iter()
+        .filter(|e| e.b_gas_charged != 0)
+        .map(|e| e.b_gas_charged)
+        .collect();
+    assert_eq!(bills, vec![24; generation as usize + 1]);
+    println!(
+        "generation={generation} answer={answer} bills={bills:?} storage={}",
+        w.state.organisms[&ORGANISM_ID].storage_used
+    );
+}
+
+fn setup(policy: &Policy<'_>) -> (World, Permit) {
+    let mut w = World::with_protocol(
+        Config {
+            seed: 24,
+            a_gas_per_epoch: 100000,
+            ..Config::default()
+        },
+        Family::P1,
+        24,
+    );
+    let service = w.state.protocol_service.as_mut().unwrap();
+    service.protocol = service
+        .protocol
+        .clone()
+        .with_p1_delimiter(17)
+        .unwrap()
+        .with_p1_reply_prefix(&[0xa6, 17, 0x7d])
+        .unwrap()
+        .with_swapped_p1_header()
+        .unwrap();
+    for (hash, program) in policy.bundle.hashes.iter().zip(&policy.bundle.programs) {
+        write(&mut w, &version(hash), program.canonical_bytes());
+    }
+    write(&mut w, ACTIVE, policy.bundle.hashes[0].as_bytes().to_vec());
+    let mut task: TransformTask = serde_json::from_slice(&w.state.objects[TASK].bytes).unwrap();
+    task.held_out_input = vec![5, 9, 3, 1];
+    w.state.objects.get_mut(TASK).unwrap().bytes = serde_json::to_vec(&task).unwrap();
+    write(&mut w, MODE, policy.flags.clone());
+    let permit = Permit::issue(&w, policy.group);
+    (w, permit)
+}
+
+#[test]
+fn task_turnover() {
+    let pack = sequence();
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = setup(&policy);
+    run(&mut w, &policy, &permit, true);
+    audit_job(&w, 0, 0, 0);
+    let original = w.state.objects[JOB].bytes.clone();
+    let body = &original[1..19];
+    assert_eq!(original, input(body, 0, 9));
+    let slots = w.state.objects.len();
+    for (generation, operand, damage, fresh, ok) in [
+        (0, 9, false, false, true),
+        (1, 10, false, true, true),
+        (1, 10, false, false, true),
+        (0, 9, false, false, false),
+        (1, 11, false, false, false),
+        (3, 12, false, false, false),
+        (2, 11, true, false, false),
+        (2, 11, false, true, true),
+    ] {
+        let mut data = input(body, generation, operand);
+        if damage {
+            data[15] ^= 1;
+        }
+        pressure::deliver_job(&mut w, data);
+        w = pressure::cold_start(&w);
+        let start = w.audit.len();
+        let events = w.state.service_events.len();
+        let before = w.state.objects.clone();
+        println!("deliver gen={generation} operand={operand} damage={damage}");
+        run(&mut w, &policy, &permit, ok);
+        if fresh {
+            audit_job(&w, start, events, generation);
+        } else {
+            assert_eq!(w.state.objects, before);
+            assert_eq!(w.state.service_events.len(), events);
+            assert!(w.audit[start..]
+                .iter()
+                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+        }
+        assert_eq!(w.state.objects.len(), slots);
+    }
+}
