@@ -4506,3 +4506,7 @@ cffb62c，见 G1-STREAM 相邻目标。RUST_MIN_STACK=16777216，cargo test --of
 ### 2026-12-17 — E001 G1by
 
 d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_positions cursor_positions --nocapture 两项十条轨迹通过。C / Prefix，64 tick、3500 A，低于 1000 A 暂停。五支均第四期完成，重复有效查询由两支降至零，每支累计 48 B。下一轮改变配额检验暂停位置。G1 未过。
+
+### 2026-12-17 — E001 G1bz
+
+6451988，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_quota_response balance_positions cursor_positions --nocapture 三项十二条轨迹通过，cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。种子 170、64 tick、3000/3500/4000 A 首期推进 4/5/6 位，均无重复探索，累计各 48 B。下一步检验写入失败后重启的安全性。G1 未过。

@@ -361,7 +361,7 @@ fn repeated_epoch_spacing() {
 }
 
 // Protocol seed and expected target are fixture and audit inputs only.
-fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -> usize {
+fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -> (usize, usize) {
     let policy = Policy {
         bundle: pack,
         group: Group::C,
@@ -470,7 +470,13 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
         .iter()
         .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
     assert_eq!(second.state.service_events, w.state.service_events);
-    queries.len() - 1
+    if adaptive {
+        assert_eq!(
+            ranges.iter().map(|r| r.1).sum::<usize>(),
+            usize::from(target) - 15
+        );
+    }
+    (queries.len() - 1, ranges[0].1)
 }
 
 fn positions(pack: &Bundle, budget: u64, adaptive: bool) -> Vec<usize> {
@@ -479,7 +485,7 @@ fn positions(pack: &Bundle, budget: u64, adaptive: bool) -> Vec<usize> {
             .into_iter()
             .enumerate()
             .map(|(k, seed)| {
-                scope.spawn(move || position(pack, seed, 31 + k as u8, budget, adaptive))
+                scope.spawn(move || position(pack, seed, 31 + k as u8, budget, adaptive).0)
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -636,4 +642,13 @@ fn balance_positions() {
     let pack = sequence(true, true, Recovery::Budget);
     let counts = positions(&pack, 3500, true);
     assert_eq!(counts, [1; 5]);
+}
+
+#[test]
+fn balance_quota_response() {
+    let pack = sequence(true, true, Recovery::Budget);
+    let low = position(&pack, 170, 35, 3000, true);
+    let high = position(&pack, 170, 35, 4000, true);
+    assert_eq!((low.0, high.0), (1, 1));
+    assert!(low.1 < 5 && high.1 > 5);
 }
