@@ -15,7 +15,7 @@ enum Recovery {
     Tagged,
     Retry,
     RebuildWrite,
-    Cursor,
+    Cursor(u32),
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -445,7 +445,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         uncertain::extend(blocks);
         if matches!(
             recovery,
-            Recovery::Tagged | Recovery::Retry | Recovery::RebuildWrite | Recovery::Cursor
+            Recovery::Tagged | Recovery::Retry | Recovery::RebuildWrite | Recovery::Cursor(_)
         ) {
             uncertain::tagged(blocks);
         }
@@ -454,10 +454,10 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         epoch::fold_reserved(blocks, true);
         guard_io(&mut pack, "evidence", "confirmed", "proof");
         guard_io(&mut pack, "publish", "accepted", "publication");
-    } else if matches!(recovery, Recovery::RebuildWrite | Recovery::Cursor) {
-        epoch::fold_reserved(blocks, recovery == Recovery::Cursor);
-        if recovery == Recovery::Cursor {
-            epoch::progress::install(blocks);
+    } else if matches!(recovery, Recovery::RebuildWrite | Recovery::Cursor(_)) {
+        epoch::fold_reserved(blocks, matches!(recovery, Recovery::Cursor(_)));
+        if let Recovery::Cursor(stride) = recovery {
+            epoch::progress::install(blocks, stride);
         }
         epoch::rebuild_write(blocks, "evidence");
         epoch::rebuild_write(blocks, "publish");

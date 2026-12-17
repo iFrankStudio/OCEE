@@ -3,17 +3,28 @@ use super::*;
 const PERIOD: u64 = 256;
 const START: u64 = 3 * PERIOD;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    Stalled,
+    Once,
+    Refetch,
+}
+
 fn repeat(
     root: &World,
     policy: &Policy<'_>,
     permit: &Permit,
     budget: u64,
     reset: bool,
-    success: bool,
+    expected: Expect,
 ) {
+    let success = expected != Expect::Stalled;
     let mut w = root.clone();
     assert!(w.state.step < START);
-    pressure::grant(&mut w, 3, budget);
+    let period = w.state.config.epoch_length;
+    assert_eq!(START % period, 0);
+    let rounds = if period == 64 { 16usize } else { 4 };
+    pressure::grant(&mut w, START / period, budget);
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < START {
         w.tick(None);
@@ -21,14 +32,14 @@ fn repeat(
     }
     assert!(w == replay);
     let mut prefixes = Vec::new();
-    for k in 0..4 {
+    for k in 0..rounds {
         if reset && k > 0 {
             w = pressure::reset_execution(&w);
             replay = World::from_snapshot(&w.snapshot_json()).unwrap();
         }
         let saved = w.state.objects.get(DEFERRED).map(|o| o.bytes[0]);
         let start = w.audit.len();
-        for _ in 0..PERIOD {
+        for _ in 0..period {
             let r = policy.step(&mut w, permit).unwrap();
             assert_eq!(r, policy.step(&mut replay, permit).unwrap());
             assert!(
@@ -71,24 +82,42 @@ fn repeat(
             assert_eq!(first, saved.unwrap_or(16));
             let obj = &w.state.objects[DEFERRED];
             let next = obj.bytes[0];
-            let (lo, hi, resume) = [(16u8, 45u8, 40u8), (40, 69, 64), (64, 70, 64)][k];
             let observed: Vec<_> = sends.iter().map(|f| opcode(f, None).unwrap()).collect();
-            assert_eq!(observed, (lo..=hi).collect::<Vec<_>>());
-            assert_eq!(next, resume);
+            let stride = if period == 64 {
+                let last = *observed.last().unwrap();
+                assert_eq!(observed, (first..=last).collect::<Vec<_>>());
+                assert!(next <= last + 1);
+                if org.last_return.is_some() {
+                    assert_eq!(last, 70);
+                }
+                4
+            } else {
+                let (lo, hi, resume) = [(16u8, 45u8, 40u8), (40, 69, 64), (64, 70, 64)][k];
+                assert_eq!(observed, (lo..=hi).collect::<Vec<_>>());
+                assert_eq!(next, resume);
+                if org.last_return.is_some() {
+                    assert_eq!(k, 2);
+                }
+                8
+            };
             if org.last_return.is_none() {
                 assert!(next > first);
-            } else {
-                assert_eq!(k, 2);
             }
             let mut data = vec![0];
             data.extend_from_slice(&w.state.objects[JOB].bytes);
             data.push(next);
             assert_eq!(obj.bytes[1..], Sha256::digest(data)[..]);
-            assert_eq!(u64::from(next), 24 + 8 * obj.version);
+            assert_eq!(u64::from(next), 16 + stride * (obj.version + 1));
             println!(
                 "cursor first={first} next={next} last={:?}",
                 opcode(sends.last().unwrap(), None)
             );
+        }
+        if expected == Expect::Refetch && k == 12 {
+            assert_eq!(ledger(&w), [256, 257]);
+            assert_eq!(w.state.objects[P1_ACK].version, 0);
+            assert_eq!(w.state.objects[COMPLETION].version, 0);
+            assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
         }
         prefixes.push(sends);
         if org.vm_continuation.as_ref().unwrap().finished {
@@ -97,7 +126,12 @@ fn repeat(
     }
     let queries = ledger(&w);
     if success {
-        assert_eq!(queries, [256, 257]);
+        if expected == Expect::Refetch {
+            assert_eq!(prefixes.len(), 14);
+            assert_eq!(queries, [256, 257, 257]);
+        } else {
+            assert_eq!(queries, [256, 257]);
+        }
         assert_eq!(
             w.state.organisms[&ORGANISM_ID].last_return,
             Some(Value::U32(1))
@@ -117,14 +151,14 @@ fn repeat(
         assert_eq!(second.state.service_events, w.state.service_events);
     } else {
         assert_eq!(queries, [256]);
-        assert_eq!(w.state.step, START + 4 * PERIOD);
+        assert_eq!(w.state.step, START + rounds as u64 * period);
         assert!(w.state.organisms[&ORGANISM_ID].last_return.is_none());
         for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
             assert_eq!(w.state.objects[key], root.state.objects[key]);
         }
         assert!(!w.state.objects.contains_key(DEFERRED));
         assert!(prefixes.windows(2).all(|pair| pair[0] == pair[1]));
-        if budget == 14000 {
+        if budget != 563 {
             assert!(!prefixes[0].is_empty());
         }
     }
@@ -142,14 +176,24 @@ fn repeated_epoch_baseline() {
     std::thread::scope(|scope| {
         for (budget, reset) in [(563, true), (14000, true), (14000, false)] {
             let (w, p, a) = (&root, &policy, &permit);
-            scope.spawn(move || repeat(w, p, a, budget, reset, !reset));
+            scope.spawn(move || {
+                repeat(
+                    w,
+                    p,
+                    a,
+                    budget,
+                    reset,
+                    if reset { Expect::Stalled } else { Expect::Once },
+                )
+            });
         }
     });
 }
 
 // The cursor is a hint, never a receipt. Only empty evidence marks an
 // unresolved claim. The input is automatically threaded by sequence().
-pub(in super::super) fn install(blocks: &mut Vec<Block>) {
+pub(in super::super) fn install(blocks: &mut Vec<Block>, stride: u32) {
+    assert!(matches!(stride, 4 | 8));
     let scan = blocks.iter_mut().find(|b| b.id == "result_scan").unwrap();
     let params = scan.params.clone();
     // The spare byte vector accepts a write receipt, or a dummy on a direct
@@ -205,7 +249,7 @@ pub(in super::super) fn install(blocks: &mut Vec<Block>) {
     let mut skip = args.clone();
     skip.push(9600);
     inc.instructions.extend([
-        i(1, Op::ConstU32(8)),
+        i(1, Op::ConstU32(stride)),
         i(2, Op::Mod(534, 1)),
         i(3, Op::Len(9600)),
         i(4, Op::Add(2, 3)),
@@ -215,8 +259,8 @@ pub(in super::super) fn install(blocks: &mut Vec<Block>) {
     inc.terminator = branch(6, "store_cursor", args.clone(), "result_scan", skip);
     let carry: Vec<_> = params.iter().map(|p| p.id).collect();
     let next = carry[index];
-    // First checkpoint 24 uses create-only MAX. Each following group of
-    // eight compares against the preceding checkpoint's object version.
+    // The first checkpoint uses create-only MAX. Each following group of
+    // candidates compares against the preceding checkpoint's object version.
     blocks.push(Block {
         id: "store_cursor".into(),
         params,
@@ -226,9 +270,9 @@ pub(in super::super) fn install(blocks: &mut Vec<Block>) {
             i(3, Op::Concat(INPUT, 2)),
             i(4, Op::Sha256(3)),
             i(5, Op::Concat(2, 4)),
-            i(6, Op::ConstU32(8)),
+            i(6, Op::ConstU32(stride)),
             i(7, Op::Div(next, 6)),
-            i(8, Op::ConstU32(4)),
+            i(8, Op::ConstU32(16 / stride + 2)),
             i(9, Op::Sub(7, 8)),
         ],
         terminator: Terminator::Yield {
@@ -242,7 +286,7 @@ pub(in super::super) fn install(blocks: &mut Vec<Block>) {
 
 #[test]
 fn repeated_epoch_cursor() {
-    let pack = sequence(true, true, Recovery::Cursor);
+    let pack = sequence(true, true, Recovery::Cursor(8));
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -252,7 +296,49 @@ fn repeated_epoch_cursor() {
     std::thread::scope(|scope| {
         for (budget, reset) in [(563, true), (14000, true), (14000, false)] {
             let (w, p, a) = (&root, &policy, &permit);
-            scope.spawn(move || repeat(w, p, a, budget, reset, budget == 14000));
+            scope.spawn(move || {
+                repeat(
+                    w,
+                    p,
+                    a,
+                    budget,
+                    reset,
+                    if budget == 14000 {
+                        Expect::Once
+                    } else {
+                        Expect::Stalled
+                    },
+                )
+            });
+        }
+    });
+}
+
+#[test]
+fn repeated_epoch_spacing() {
+    std::thread::scope(|scope| {
+        for stride in [4, 8] {
+            scope.spawn(move || {
+                let pack = sequence(true, true, Recovery::Cursor(stride));
+                let policy = Policy {
+                    bundle: &pack,
+                    group: Group::C,
+                    flags: settings(Group::C, 1),
+                };
+                let (root, permit) = paid_period(&policy, 64);
+                repeat(
+                    &root,
+                    &policy,
+                    &permit,
+                    3500,
+                    true,
+                    if stride == 4 {
+                        Expect::Refetch
+                    } else {
+                        Expect::Stalled
+                    },
+                );
+            });
         }
     });
 }
