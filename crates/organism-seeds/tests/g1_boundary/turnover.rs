@@ -21,6 +21,7 @@ enum Recovery {
     Metered(u32),
     ColdReserve,
     StableCursor,
+    SharedCursor,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -459,6 +460,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::Metered(_)
                 | Recovery::ColdReserve
                 | Recovery::StableCursor
+                | Recovery::SharedCursor
         ) {
             uncertain::tagged(blocks);
         }
@@ -476,6 +478,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
             | Recovery::Metered(_)
             | Recovery::ColdReserve
             | Recovery::StableCursor
+            | Recovery::SharedCursor
     ) {
         epoch::fold_reserved(
             blocks,
@@ -487,6 +490,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                     | Recovery::Metered(_)
                     | Recovery::ColdReserve
                     | Recovery::StableCursor
+                    | Recovery::SharedCursor
             ),
         );
         if let Recovery::Cursor(stride) = recovery {
@@ -498,14 +502,21 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::Metered(_)
                 | Recovery::ColdReserve
                 | Recovery::StableCursor
+                | Recovery::SharedCursor
         ) {
             epoch::progress::budget_graph(blocks, recovery != Recovery::Budget);
             if let Recovery::Metered(base) = recovery {
                 epoch::progress::metered(blocks, base);
-            } else if matches!(recovery, Recovery::ColdReserve | Recovery::StableCursor) {
+            } else if matches!(
+                recovery,
+                Recovery::ColdReserve | Recovery::StableCursor | Recovery::SharedCursor
+            ) {
                 epoch::progress::cold_reserve(blocks);
-                if recovery == Recovery::StableCursor {
+                if matches!(recovery, Recovery::StableCursor | Recovery::SharedCursor) {
                     epoch::progress::stable_cursor(blocks);
+                    if recovery == Recovery::SharedCursor {
+                        epoch::progress::shared_cursor(blocks);
+                    }
                 }
             }
         }

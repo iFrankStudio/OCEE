@@ -1487,3 +1487,147 @@ fn stable_cursor_warm() {
 fn stable_cursor_long() {
     stable_trial(257, false);
 }
+
+// For a different input, discard the old estimate and position. Only pass
+// the sequence to the version-checked write. Missing reads are zero padded.
+pub(in super::super) fn shared_cursor(blocks: &mut [Block]) {
+    let load = blocks.iter_mut().find(|x| x.id == "load_cursor").unwrap();
+    let index = load.instructions.iter().position(|x| x.id == 15).unwrap();
+    load.instructions.splice(
+        index..index,
+        [i(21, Op::ByteAt(6, 7)), i(22, Op::ReplaceByte(20, 1, 21))],
+    );
+    edit(load, 15, Op::Concat(350, 22));
+}
+
+fn successor_trial(strategy: Recovery) {
+    let pack = sequence(true, true, strategy);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, 18002);
+    pressure::grant(&mut w, START / 64, 3500);
+    let idle_until = |w: &mut World, end: u64| {
+        let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+        while w.state.step < end {
+            assert_eq!(w.tick(None), replay.tick(None));
+        }
+        assert!(*w == replay);
+    };
+    idle_until(&mut w, START);
+    for _ in 0..6 {
+        w = pressure::reset_execution(&w);
+        search_epoch(&mut w, &policy, &permit);
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            break;
+        }
+    }
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(1))
+    );
+    assert_eq!(ledger(&w), [256, 257]);
+    check_publication(&w, &policy, &permit);
+    let prior = w.state.objects[DEFERRED].clone();
+    assert!(prior.bytes[0] > 16);
+    let epoch = w.state.step.div_ceil(64);
+    pressure::grant(&mut w, epoch, FULL);
+    idle_until(&mut w, epoch * 64);
+    let data = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
+    pressure::deliver_job(&mut w, data);
+    w = pressure::cold_start(&w);
+    let start = w.audit.len();
+    let events = w.state.service_events.len();
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    for _ in 0..512 {
+        assert_eq!(
+            policy.step(&mut w, &permit).unwrap(),
+            policy.step(&mut replay, &permit).unwrap()
+        );
+        if w.state.service_events[events..]
+            .iter()
+            .any(|e| e.b_gas_charged > 0)
+        {
+            break;
+        }
+    }
+    assert!(w == replay);
+    assert_eq!(w.state.objects[PENDING].version, 2);
+    assert_eq!(w.state.objects[P1_ACK].version, 1);
+    assert_eq!(
+        w.state.service_events[events..]
+            .iter()
+            .filter(|e| e.b_gas_charged > 0)
+            .count(),
+        1
+    );
+    let epoch = w.state.step.div_ceil(64);
+    pressure::grant(&mut w, epoch, 3500);
+    idle_until(&mut w, epoch * 64);
+    let legacy = strategy == Recovery::StableCursor;
+    let mut first = 16;
+    for round in 1..=if legacy { 2 } else { 6 } {
+        w = pressure::reset_execution(&w);
+        let from = w.audit.len();
+        let (_, sends) = search_epoch(&mut w, &policy, &permit);
+        let writes: Vec<_> = w.audit[from..]
+            .iter()
+            .filter(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==DEFERRED))
+            .collect();
+        println!(
+            "successor legacy={legacy} round={round} sends={sends:?} writes={:?}",
+            writes.iter().map(|e| e.result.code).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            sends.iter().map(|s| s.0).collect::<Vec<_>>(),
+            (first..first + sends.len() as u8).collect::<Vec<_>>()
+        );
+        if legacy {
+            assert!(!sends.is_empty());
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].result.code, Code::Conflict);
+            assert!(matches!(
+                writes[0].action,
+                Some(Action::Write {
+                    expected_version: None,
+                    ..
+                })
+            ));
+            assert_eq!(w.state.objects[DEFERRED], prior);
+            assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
+            assert_eq!(
+                w.state.service_events[events..]
+                    .iter()
+                    .filter(|e| e.b_gas_charged > 0)
+                    .count(),
+                1
+            );
+            continue;
+        }
+        first += sends.len() as u8;
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            assert_eq!(first, 32);
+            audit_job(&w, start, events, 2, VERSION_VALUE);
+            let mut cold = pressure::cold_start(&w);
+            run(&mut cold, &policy, &permit, true, VERSION_VALUE);
+            assert!(cold.audit[w.audit.len()..]
+                .iter()
+                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+            assert_eq!(w.state.service_events, cold.state.service_events);
+            return;
+        }
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].result.code, Code::Ok);
+        assert_eq!(w.state.objects[DEFERRED].version, prior.version + round);
+        assert_eq!(w.state.objects[DEFERRED].bytes[0], first);
+    }
+    assert!(legacy);
+}
+
+#[test]
+fn successor_cursor() {
+    successor_trial(Recovery::StableCursor);
+    successor_trial(Recovery::SharedCursor);
+}

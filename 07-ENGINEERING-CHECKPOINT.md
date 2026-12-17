@@ -4535,3 +4535,7 @@ cb0d1c0，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cf / G1cg
 
 fd74790，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cursor_rollover stable_cursor_ --nocapture（分两次过滤，共三项三轨迹），cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、64 tick，1321 A 257 期后 1440 A。旧图第 256 次打包报错，恢复仍反复探测 16。跳过无变化写入后低配额仅写三次，恢复第 17 期完成。有样本六期对照亦通过。下一轮检验后继任务接管已有游标。G1 未过。
+
+### 2026-12-17 — E001 G1ch
+
+9868c7a，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- successor_cursor --nocapture 一项两支通过。C / Prefix、18002、64 tick，B2 失态后 3500 A。旧图两期写冲突，复用版本提示后四期完成，三代累计 72 B。下一步检验跨任务累计保存超过单字节上限。G1 未过。
