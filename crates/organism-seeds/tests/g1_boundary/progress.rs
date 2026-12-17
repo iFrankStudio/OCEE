@@ -1943,3 +1943,81 @@ fn early_trial(pack: &Bundle, seed: u64, target: u8, strategy: Recovery) {
     assert!(stalled);
     assert_eq!(ledger(&w), [256]);
 }
+
+#[test]
+fn sample_phase() {
+    let pack = sequence(true, true, Recovery::BinarySample);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut root, permit) = paid_protocol(&policy, 64, 118618);
+    let mut replay = World::from_snapshot(&root.snapshot_json()).unwrap();
+    for phase in [15, 16] {
+        while root.state.step < phase * 256 {
+            assert_eq!(root.tick(None), replay.tick(None));
+        }
+        assert!(root == replay);
+        let mut w = root.clone();
+        pressure::grant(&mut w, phase * 4, 1440);
+        let mut candidate = 16;
+        let mut pauses = 0;
+        for round in 0..12 {
+            w = pressure::reset_execution(&w);
+            let before = w.state.objects.get(DEFERRED).cloned();
+            let (balance, sends) = search_epoch(&mut w, &policy, &permit);
+            let hello: ocee_world_kernel::HelloSample =
+                serde_json::from_slice(&w.state.objects["/public/C/hello"].bytes).unwrap();
+            let req = w
+                .state
+                .protocol_service
+                .as_ref()
+                .unwrap()
+                .protocol
+                .decode(&hello.request)
+                .unwrap();
+            assert_eq!(req.operation, Operation::Hello);
+            assert_eq!(u64::from(req.request_id), phase + round / 4);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+            println!(
+                "phase {phase} round={round} id={} len={} balance={balance:?} sends={sends:?}",
+                req.request_id,
+                hello.request.len()
+            );
+            if req.request_id == 17 {
+                assert_eq!(hello.request.len(), 13);
+                assert!(sends.is_empty());
+                assert_eq!(candidate, 17);
+                assert_eq!(w.state.objects.get(DEFERRED), before.as_ref());
+                assert!(balance.unwrap() < 924);
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(2))
+                );
+                pauses += 1;
+            } else if round < 3 || candidate == 19 {
+                assert!(sends.is_empty());
+            } else {
+                assert_eq!(hello.request.len(), 12);
+                assert_eq!(sends.len(), 1);
+                assert_eq!(sends[0].0, candidate);
+                if candidate == 18 {
+                    assert_eq!(w.state.objects[P1_ACK].version, 1);
+                }
+                candidate += 1;
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                break;
+            }
+        }
+        assert_eq!(candidate, 19);
+        assert_eq!(pauses, if phase == 16 { 4 } else { 0 });
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        assert_eq!(ledger(&w), [256, 257]);
+        check_publication(&w, &policy, &permit);
+    }
+}

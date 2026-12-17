@@ -4551,3 +4551,7 @@ fd74790，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cl / G1cm
 
 ce71a4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- early_reserve --nocapture 一项六主轨迹、十阈值分支及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、64 tick、1440 A。三组新种子中 118618 旧图停滞，二进制回执后三组均单查询完成。下一轮检验公开样本编号也需转义时能否恢复。G1 未过。
+
+### 2026-12-17 — E001 G1cn
+
+1899199，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- sample_phase --nocapture 一项两支通过。118618、1440 A、64 tick，样本 17 使余额 930 降至 908，暂停四期后从 17 继续，两支第 7 / 11 期完成，无重复查询或工作。下一步减少解转义的重复计算。G1 未过。
