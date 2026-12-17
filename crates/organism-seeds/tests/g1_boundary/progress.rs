@@ -1810,3 +1810,136 @@ fn low_trial(strategy: Recovery) {
     assert_eq!(next, 16);
     assert_eq!(ledger(&w), [256]);
 }
+
+pub(in super::super) fn binary_sample(blocks: &mut [Block]) {
+    let read = blocks.iter_mut().find(|x| x.id == "result_read").unwrap();
+    let Terminator::Yield { call, .. } = &mut read.terminator else {
+        unreachable!()
+    };
+    assert_eq!(*call, WorldCall::Read);
+    *call = WorldCall::ReadBinary;
+    // A binary receipt has one status byte. Only success carries a body.
+    let sample = blocks.iter_mut().find(|x| x.id == "result_sample").unwrap();
+    let at = sample
+        .instructions
+        .iter()
+        .position(|x| x.id == 331)
+        .unwrap();
+    assert_eq!(sample.instructions[at + 1].id, 332);
+    sample.instructions.splice(
+        at..at + 2,
+        [
+            i(331, Op::ConstU32(1)),
+            i(810, Op::Len(330)),
+            i(811, Op::Sub(810, 331)),
+            i(332, Op::Slice(330, 331, 811)),
+        ],
+    );
+}
+
+#[test]
+fn early_reserve() {
+    for strategy in [Recovery::BinarySample, Recovery::LeanCursor] {
+        let pack = sequence(true, true, strategy);
+        for (seed, target) in [(114017, 16), (113381, 17), (118618, 18)] {
+            early_trial(&pack, seed, target, strategy);
+        }
+    }
+}
+
+fn early_trial(pack: &Bundle, seed: u64, target: u8, strategy: Recovery) {
+    let policy = Policy {
+        bundle: pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, seed);
+    pressure::grant(&mut w, START / 64, 1440);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        replay.tick(None);
+    }
+    assert!(w == replay);
+    let finish = |mut w: World| {
+        if w.state.organisms[&ORGANISM_ID].last_return != Some(Value::U32(1)) {
+            w = pressure::cold_start(&w);
+            let (_, sends) = search_epoch(&mut w, &policy, &permit);
+            assert!(sends.is_empty());
+        }
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        assert_eq!(ledger(&w), [256, 257]);
+        check_publication(&w, &policy, &permit);
+    };
+    let legacy = strategy == Recovery::LeanCursor;
+    let stalled = legacy && target == 18;
+    let mut candidate = 16;
+    for round in 0..if stalled { 6 } else { 8 } {
+        w = pressure::reset_execution(&w);
+        let prefix = w.clone();
+        let threshold = prefix
+            .state
+            .objects
+            .get(DEFERRED)
+            .map_or(960, |o| 660 + 4 * u64::from(o.bytes[3]));
+        let (balance, sends) = search_epoch(&mut w, &policy, &permit);
+        println!(
+            "early seed={seed} round={round} balance={balance:?} sends={sends:?} ack={}",
+            w.state.objects[P1_ACK].version
+        );
+        assert_eq!(sends.len(), usize::from(balance.unwrap() >= threshold));
+        if legacy && (round < 3 || stalled) {
+            assert!(sends.is_empty());
+        }
+        if sends.is_empty() {
+            assert_eq!(w.state.objects[DEFERRED].bytes[0], candidate);
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(2))
+            );
+            continue;
+        }
+        assert_eq!(sends[0].0, candidate);
+        if candidate != target {
+            candidate += 1;
+            continue;
+        }
+        assert_eq!(w.state.objects[P1_ACK].version, 1);
+        for amount in [threshold - 1, threshold] {
+            let mut fork = prefix.clone();
+            let period = START / 64 + round;
+            pressure::grant(&mut fork, period, 1440 - balance.unwrap() + amount);
+            pressure::grant(&mut fork, period + 1, 1440);
+            let (seen, probes) = search_epoch(&mut fork, &policy, &permit);
+            println!(
+                "early seed={seed} threshold={threshold} seen={seen:?} probes={probes:?} ack={}",
+                fork.state.objects[P1_ACK].version
+            );
+            assert_eq!(seen, Some(amount));
+            if amount < threshold {
+                assert!(probes.is_empty());
+                assert_eq!(fork.state.objects[DEFERRED].bytes[0], target);
+                assert_eq!(
+                    fork.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(2))
+                );
+                assert_eq!(fork.state.objects[P1_ACK].version, 0);
+                fork = pressure::cold_start(&fork);
+                let (_, retried) = search_epoch(&mut fork, &policy, &permit);
+                assert_eq!(retried, sends);
+            } else {
+                assert_eq!(probes, sends);
+            }
+            assert_eq!(fork.state.objects[P1_ACK].version, 1);
+            finish(fork);
+        }
+        assert!(!stalled);
+        finish(w);
+        return;
+    }
+    assert!(stalled);
+    assert_eq!(ledger(&w), [256]);
+}

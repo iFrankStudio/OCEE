@@ -24,6 +24,7 @@ enum Recovery {
     SharedCursor,
     WideCursor,
     LeanCursor,
+    BinarySample,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -476,6 +477,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::SharedCursor
                 | Recovery::WideCursor
                 | Recovery::LeanCursor
+                | Recovery::BinarySample
         ) {
             epoch::progress::cold_reserve(blocks);
         }
@@ -485,19 +487,29 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::SharedCursor
                 | Recovery::WideCursor
                 | Recovery::LeanCursor
+                | Recovery::BinarySample
         ) {
             epoch::progress::stable_cursor(blocks);
         }
         if matches!(
             recovery,
-            Recovery::SharedCursor | Recovery::WideCursor | Recovery::LeanCursor
+            Recovery::SharedCursor
+                | Recovery::WideCursor
+                | Recovery::LeanCursor
+                | Recovery::BinarySample
         ) {
             epoch::progress::shared_cursor(blocks);
         }
-        if matches!(recovery, Recovery::WideCursor | Recovery::LeanCursor) {
+        if matches!(
+            recovery,
+            Recovery::WideCursor | Recovery::LeanCursor | Recovery::BinarySample
+        ) {
             epoch::progress::wide_cursor(blocks);
-            if recovery == Recovery::LeanCursor {
+            if matches!(recovery, Recovery::LeanCursor | Recovery::BinarySample) {
                 epoch::progress::lean_cursor(blocks);
+                if recovery == Recovery::BinarySample {
+                    epoch::progress::binary_sample(blocks);
+                }
             }
         }
         epoch::rebuild_write(blocks, "evidence");
@@ -534,7 +546,10 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         .map(|(idx, b)| {
             (
                 b.id.clone(),
-                if matches!(recovery, Recovery::WideCursor | Recovery::LeanCursor) {
+                if matches!(
+                    recovery,
+                    Recovery::WideCursor | Recovery::LeanCursor | Recovery::BinarySample
+                ) {
                     // One ASCII letter or digit for the first 62 blocks.
                     let alphabet =
                         b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
