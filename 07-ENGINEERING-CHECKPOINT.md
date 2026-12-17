@@ -4555,3 +4555,7 @@ ce71a4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cn
 
 1899199，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- sample_phase --nocapture 一项两支通过。118618、1440 A、64 tick，样本 17 使余额 930 降至 908，暂停四期后从 17 继续，两支第 7 / 11 期完成，无重复查询或工作。下一步减少解转义的重复计算。G1 未过。
+
+### 2026-12-17 — E001 G1co
+
+9248942，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- reuse_sample sample_phase --nocapture 本地三项通过，五条原生轨迹及局部 VM 输入校验。118618、1440 A、64 tick，复用字节后样本 17 期间有进度时余额由 908 提高至 937 A，三支第 4、4、6 期完成，均未重查重交。下一轮检查更广的协议位置。G1 未过。

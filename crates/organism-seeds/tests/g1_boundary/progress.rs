@@ -2021,3 +2021,192 @@ fn sample_phase() {
         check_publication(&w, &policy, &permit);
     }
 }
+
+// Read each plain byte once. Preserve the invalid-marker edge and the
+// original bounded loop. Only validated escaped bytes reach the pair block.
+pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
+    let plain = blocks.remove(blocks.iter().position(|x| x.id == "s343_copy").unwrap());
+    let read = blocks.iter_mut().find(|x| x.id == "s343_read").unwrap();
+    let Terminator::Branch {
+        if_false,
+        false_args,
+        ..
+    } = &mut read.terminator
+    else {
+        unreachable!()
+    };
+    assert_eq!(if_false, "s343_marker");
+    false_args.push(801);
+    let marker = blocks.iter_mut().find(|x| x.id == "s343_marker").unwrap();
+    assert_eq!(marker.params, plain.params);
+    marker.params.push(n(810));
+    let Op::EqU32(801, delimiter) = marker.instructions[1].op else {
+        unreachable!()
+    };
+    marker.instructions = vec![
+        i(811, Op::EqU32(810, delimiter)),
+        i(801, Op::ConstU32(1)),
+        i(802, Op::Add(800, 801)),
+        i(803, Op::PackByte(810)),
+        i(804, Op::Concat(343, 803)),
+    ];
+    let Terminator::Branch {
+        condition,
+        if_false,
+        false_args,
+        ..
+    } = &mut marker.terminator
+    else {
+        unreachable!()
+    };
+    let Terminator::Jump { target, args } = plain.terminator else {
+        unreachable!()
+    };
+    *condition = 811;
+    *if_false = target;
+    *false_args = args;
+    let unmask = blocks.iter_mut().find(|x| x.id == "s343_unmask").unwrap();
+    let Terminator::Branch {
+        if_false,
+        false_args,
+        ..
+    } = &mut unmask.terminator
+    else {
+        unreachable!()
+    };
+    assert_eq!(if_false, "s343_pair");
+    false_args.extend([801, 802, 804]);
+    let pair = blocks.iter_mut().find(|x| x.id == "s343_pair").unwrap();
+    pair.params.extend([n(801), n(802), n(804)]);
+    pair.instructions.drain(..4);
+}
+
+#[test]
+fn reuse_sample_phase() {
+    let pack = sequence(true, true, Recovery::ReuseSample);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut root, permit) = paid_protocol(&policy, 64, 118618);
+    let mut replay = World::from_snapshot(&root.snapshot_json()).unwrap();
+    let mut escaped = 0;
+    for epoch in [64, 67, 68] {
+        while root.state.step < epoch * 64 {
+            assert_eq!(root.tick(None), replay.tick(None));
+        }
+        assert!(root == replay);
+        let mut w = root.clone();
+        pressure::grant(&mut w, epoch, 1440);
+        let mut candidate = 16;
+        for round in 0..8 {
+            w = pressure::reset_execution(&w);
+            let threshold = w
+                .state
+                .objects
+                .get(DEFERRED)
+                .map_or(960, |o| 660 + 4 * u64::from(o.bytes[3]));
+            let (balance, sends) = search_epoch(&mut w, &policy, &permit);
+            let hello: ocee_world_kernel::HelloSample =
+                serde_json::from_slice(&w.state.objects["/public/C/hello"].bytes).unwrap();
+            let req = w
+                .state
+                .protocol_service
+                .as_ref()
+                .unwrap()
+                .protocol
+                .decode(&hello.request)
+                .unwrap();
+            assert_eq!(u64::from(req.request_id), (epoch + round) / 4);
+            println!("phase epoch={epoch} round={round} id={} threshold={threshold} balance={balance:?} sends={sends:?}",req.request_id);
+            if candidate <= 18 {
+                assert_eq!(sends.len(), usize::from(balance.unwrap() >= threshold));
+                if candidate > 16 {
+                    assert_eq!(sends.len(), 1);
+                }
+                if !sends.is_empty() {
+                    if req.request_id == 17 {
+                        escaped += 1;
+                    }
+                    assert_eq!(sends[0].0, candidate);
+                    if candidate == 18 {
+                        assert_eq!(w.state.objects[P1_ACK].version, 1);
+                    }
+                    candidate += 1;
+                }
+            } else {
+                assert!(sends.is_empty());
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                break;
+            }
+        }
+        assert_eq!(candidate, 19);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        assert_eq!(ledger(&w), [256, 257]);
+        check_publication(&w, &policy, &permit);
+    }
+    assert!(escaped > 0);
+}
+
+// Local VM check only. The fixture changes the receipt in a cloned
+// continuation, never the world or the native comparison runs.
+#[test]
+fn reuse_sample_rejects_bad_escapes() {
+    use ocee_organism_vm::SliceResult;
+    for strategy in [Recovery::BinarySample, Recovery::ReuseSample] {
+        let pack = sequence(true, true, strategy);
+        let policy = Policy {
+            bundle: &pack,
+            group: Group::C,
+            flags: settings(Group::C, 1),
+        };
+        let (mut w, permit) = paid_protocol(&policy, 64, 118618);
+        while w.state.step < START {
+            w.tick(None);
+        }
+        w = pressure::reset_execution(&w);
+        for _ in 0..64 {
+            policy.step(&mut w, &permit).unwrap();
+            if matches!(&w.audit.last().unwrap().action,Some(Action::Read{key,..}) if key=="/public/C/hello")
+            {
+                break;
+            }
+        }
+        let org = &w.state.organisms[&ORGANISM_ID];
+        let feedback = org.pending_feedback.as_ref().unwrap();
+        assert_eq!(feedback[0], 0);
+        let hello: ocee_world_kernel::HelloSample = serde_json::from_slice(&feedback[1..]).unwrap();
+        let check = |request: Vec<u8>| {
+            let mut sample = hello.clone();
+            sample.request = request;
+            let mut bytes = vec![0];
+            bytes.extend(serde_json::to_vec(&sample).unwrap());
+            let mut vm = org.vm_continuation.clone().unwrap();
+            vm.resume(&pack.programs[1], Some(bytes), 12000).unwrap()
+        };
+        let wire = hello.request.clone();
+        assert!(matches!(
+            check(wire.clone()),
+            SliceResult::Yielded {
+                call: WorldCall::ReadBinary,
+                ..
+            }
+        ));
+        for malformed in [vec![17], vec![125, 0], vec![125]] {
+            let mut bad = wire.clone();
+            bad.splice(bad.len() - 2..bad.len() - 1, malformed);
+            assert!(matches!(
+                check(bad),
+                SliceResult::Returned {
+                    output: Value::U32(0),
+                    ..
+                }
+            ));
+        }
+    }
+}

@@ -25,6 +25,7 @@ enum Recovery {
     WideCursor,
     LeanCursor,
     BinarySample,
+    ReuseSample,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -478,6 +479,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::WideCursor
                 | Recovery::LeanCursor
                 | Recovery::BinarySample
+                | Recovery::ReuseSample
         ) {
             epoch::progress::cold_reserve(blocks);
         }
@@ -488,6 +490,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::WideCursor
                 | Recovery::LeanCursor
                 | Recovery::BinarySample
+                | Recovery::ReuseSample
         ) {
             epoch::progress::stable_cursor(blocks);
         }
@@ -497,18 +500,28 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::WideCursor
                 | Recovery::LeanCursor
                 | Recovery::BinarySample
+                | Recovery::ReuseSample
         ) {
             epoch::progress::shared_cursor(blocks);
         }
         if matches!(
             recovery,
-            Recovery::WideCursor | Recovery::LeanCursor | Recovery::BinarySample
+            Recovery::WideCursor
+                | Recovery::LeanCursor
+                | Recovery::BinarySample
+                | Recovery::ReuseSample
         ) {
             epoch::progress::wide_cursor(blocks);
-            if matches!(recovery, Recovery::LeanCursor | Recovery::BinarySample) {
+            if matches!(
+                recovery,
+                Recovery::LeanCursor | Recovery::BinarySample | Recovery::ReuseSample
+            ) {
                 epoch::progress::lean_cursor(blocks);
-                if recovery == Recovery::BinarySample {
+                if matches!(recovery, Recovery::BinarySample | Recovery::ReuseSample) {
                     epoch::progress::binary_sample(blocks);
+                    if recovery == Recovery::ReuseSample {
+                        epoch::progress::reuse_sample(blocks);
+                    }
                 }
             }
         }
@@ -548,7 +561,10 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 b.id.clone(),
                 if matches!(
                     recovery,
-                    Recovery::WideCursor | Recovery::LeanCursor | Recovery::BinarySample
+                    Recovery::WideCursor
+                        | Recovery::LeanCursor
+                        | Recovery::BinarySample
+                        | Recovery::ReuseSample
                 ) {
                     // One ASCII letter or digit for the first 62 blocks.
                     let alphabet =
