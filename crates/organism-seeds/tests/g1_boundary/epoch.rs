@@ -43,6 +43,10 @@ fn paid_period(policy: &Policy<'_>, period: u64) -> (World, Permit) {
     paid_protocol(policy, period, 24)
 }
 fn paid_protocol(policy: &Policy<'_>, period: u64, seed: u64) -> (World, Permit) {
+    paid_before(policy, period, seed, 1024)
+}
+
+fn paid_before(policy: &Policy<'_>, period: u64, seed: u64, deadline: u64) -> (World, Permit) {
     let (mut w, permit) = setup_protocol(policy, period, seed);
     run(&mut w, policy, &permit, true, VERSION_VALUE);
     audit_job(&w, 0, 0, 0, VERSION_VALUE);
@@ -62,7 +66,7 @@ fn paid_protocol(policy: &Policy<'_>, period: u64, seed: u64) -> (World, Permit)
             assert_eq!(w.state.pending_deliveries.len(), 1);
             assert_eq!(w.state.objects[PENDING].version, 1);
             assert_eq!(w.state.objects[P1_ACK].version, 0);
-            assert!(w.state.step < 1024);
+            assert!(w.state.step < deadline);
             return (pressure::reset_execution(&w), permit);
         }
     }
