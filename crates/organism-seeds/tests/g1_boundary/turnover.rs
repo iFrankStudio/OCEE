@@ -22,6 +22,7 @@ enum Recovery {
     ColdReserve,
     StableCursor,
     SharedCursor,
+    WideCursor,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -449,19 +450,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     }
     if resolve {
         uncertain::extend(blocks);
-        if matches!(
-            recovery,
-            Recovery::Tagged
-                | Recovery::Retry
-                | Recovery::RebuildWrite
-                | Recovery::Cursor(_)
-                | Recovery::Budget
-                | Recovery::Reserve
-                | Recovery::Metered(_)
-                | Recovery::ColdReserve
-                | Recovery::StableCursor
-                | Recovery::SharedCursor
-        ) {
+        if !matches!(recovery, Recovery::Probe) {
             uncertain::tagged(blocks);
         }
     }
@@ -469,56 +458,36 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         epoch::fold_reserved(blocks, true);
         guard_io(&mut pack, "evidence", "confirmed", "proof");
         guard_io(&mut pack, "publish", "accepted", "publication");
-    } else if matches!(
-        recovery,
-        Recovery::RebuildWrite
-            | Recovery::Cursor(_)
-            | Recovery::Budget
-            | Recovery::Reserve
-            | Recovery::Metered(_)
-            | Recovery::ColdReserve
-            | Recovery::StableCursor
-            | Recovery::SharedCursor
-    ) {
-        epoch::fold_reserved(
-            blocks,
-            matches!(
-                recovery,
-                Recovery::Cursor(_)
-                    | Recovery::Budget
-                    | Recovery::Reserve
-                    | Recovery::Metered(_)
-                    | Recovery::ColdReserve
-                    | Recovery::StableCursor
-                    | Recovery::SharedCursor
-            ),
-        );
-        if let Recovery::Cursor(stride) = recovery {
-            epoch::progress::install(blocks, stride);
-        } else if matches!(
+    } else if !matches!(recovery, Recovery::Off | Recovery::Probe | Recovery::Tagged) {
+        epoch::fold_reserved(blocks, recovery != Recovery::RebuildWrite);
+        match recovery {
+            Recovery::RebuildWrite => (),
+            Recovery::Cursor(stride) => epoch::progress::install(blocks, stride),
+            _ => epoch::progress::budget_graph(blocks, recovery != Recovery::Budget),
+        }
+        if let Recovery::Metered(base) = recovery {
+            epoch::progress::metered(blocks, base);
+        }
+        if matches!(
             recovery,
-            Recovery::Budget
-                | Recovery::Reserve
-                | Recovery::Metered(_)
-                | Recovery::ColdReserve
+            Recovery::ColdReserve
                 | Recovery::StableCursor
                 | Recovery::SharedCursor
+                | Recovery::WideCursor
         ) {
-            epoch::progress::budget_graph(blocks, recovery != Recovery::Budget);
-            if let Recovery::Metered(base) = recovery {
-                epoch::progress::metered(blocks, base);
-            } else if matches!(
-                recovery,
-                Recovery::ColdReserve | Recovery::StableCursor | Recovery::SharedCursor
-            ) {
-                epoch::progress::cold_reserve(blocks);
-                if matches!(recovery, Recovery::StableCursor | Recovery::SharedCursor) {
-                    epoch::progress::stable_cursor(blocks);
-                    if recovery == Recovery::SharedCursor {
-                        epoch::progress::shared_cursor(blocks);
-                    }
-                }
-            }
+            epoch::progress::cold_reserve(blocks);
+        }
+        if matches!(
+            recovery,
+            Recovery::StableCursor | Recovery::SharedCursor | Recovery::WideCursor
+        ) {
+            epoch::progress::stable_cursor(blocks);
+        }
+        if matches!(recovery, Recovery::SharedCursor | Recovery::WideCursor) {
+            epoch::progress::shared_cursor(blocks);
+        }
+        if recovery == Recovery::WideCursor {
+            epoch::progress::wide_cursor(blocks);
         }
         epoch::rebuild_write(blocks, "evidence");
         epoch::rebuild_write(blocks, "publish");
@@ -551,7 +520,23 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                     | "dispatch"
             )
         })
-        .map(|(idx, b)| (b.id.clone(), format!("b{idx}")))
+        .map(|(idx, b)| {
+            (
+                b.id.clone(),
+                if recovery == Recovery::WideCursor {
+                    // One ASCII letter or digit for the first 62 blocks.
+                    let alphabet =
+                        b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+                    if idx < alphabet.len() {
+                        char::from(alphabet[idx]).to_string()
+                    } else {
+                        format!("{idx:x}")
+                    }
+                } else {
+                    format!("b{idx}")
+                },
+            )
+        })
         .collect();
     let rename = |id: &mut String| {
         if let Some(new) = names.get(id) {

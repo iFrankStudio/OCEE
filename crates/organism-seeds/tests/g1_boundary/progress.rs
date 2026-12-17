@@ -1500,7 +1500,7 @@ pub(in super::super) fn shared_cursor(blocks: &mut [Block]) {
     edit(load, 15, Op::Concat(350, 22));
 }
 
-fn successor_trial(strategy: Recovery) {
+fn successor_trial(strategy: Recovery, saturated: bool) {
     let pack = sequence(true, true, strategy);
     let policy = Policy {
         bundle: &pack,
@@ -1530,11 +1530,37 @@ fn successor_trial(strategy: Recovery) {
     );
     assert_eq!(ledger(&w), [256, 257]);
     check_publication(&w, &policy, &permit);
-    let prior = w.state.objects[DEFERRED].clone();
-    assert!(prior.bytes[0] > 16);
+
     let epoch = w.state.step.div_ceil(64);
     pressure::grant(&mut w, epoch, FULL);
     idle_until(&mut w, epoch * 64);
+    if saturated {
+        let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+        let obj = &w.state.objects[DEFERRED];
+        let candidate = obj.bytes[0];
+        for v in obj.version..254 {
+            let mut bytes = vec![candidate, (v + 2) as u8, 66];
+            let digest = Sha256::new()
+                .chain_update(&w.state.objects[JOB].bytes)
+                .chain_update(&bytes)
+                .finalize();
+            bytes.extend(digest);
+            let write = Action::Write {
+                actor: ORGANISM_ID,
+                key: DEFERRED.into(),
+                bytes,
+                expected_version: Some(v),
+            };
+            let r = w.tick(Some(write.clone()));
+            assert_eq!(r, copy.tick(Some(write)));
+            assert_eq!(r.code, Code::Ok);
+            assert!(r.gas_charged > 0);
+        }
+        assert!(w == copy);
+        assert_eq!(w.state.objects[DEFERRED].version, 254);
+    }
+    let prior = w.state.objects[DEFERRED].clone();
+    assert!(prior.bytes[0] > 16);
     let data = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
     pressure::deliver_job(&mut w, data);
     w = pressure::cold_start(&w);
@@ -1566,7 +1592,8 @@ fn successor_trial(strategy: Recovery) {
     let epoch = w.state.step.div_ceil(64);
     pressure::grant(&mut w, epoch, 3500);
     idle_until(&mut w, epoch * 64);
-    let legacy = strategy == Recovery::StableCursor;
+    let legacy =
+        strategy == Recovery::StableCursor || (saturated && strategy == Recovery::SharedCursor);
     let mut first = 16;
     for round in 1..=if legacy { 2 } else { 6 } {
         w = pressure::reset_execution(&w);
@@ -1586,15 +1613,22 @@ fn successor_trial(strategy: Recovery) {
         );
         if legacy {
             assert!(!sends.is_empty());
-            assert_eq!(writes.len(), 1);
-            assert_eq!(writes[0].result.code, Code::Conflict);
-            assert!(matches!(
-                writes[0].action,
-                Some(Action::Write {
-                    expected_version: None,
-                    ..
-                })
-            ));
+            if saturated {
+                assert!(writes.is_empty());
+                assert!(w.audit[from..]
+                    .iter()
+                    .any(|e| e.result.code == Code::InvalidCode));
+            } else {
+                assert_eq!(writes.len(), 1);
+                assert_eq!(writes[0].result.code, Code::Conflict);
+                assert!(matches!(
+                    writes[0].action,
+                    Some(Action::Write {
+                        expected_version: None,
+                        ..
+                    })
+                ));
+            }
             assert_eq!(w.state.objects[DEFERRED], prior);
             assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
             assert_eq!(
@@ -1621,6 +1655,14 @@ fn successor_trial(strategy: Recovery) {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].result.code, Code::Ok);
         assert_eq!(w.state.objects[DEFERRED].version, prior.version + round);
+        if strategy == Recovery::WideCursor {
+            let record = &w.state.objects[DEFERRED];
+            assert_eq!(record.bytes.len(), 36);
+            assert_eq!(
+                u64::from(u16::from_le_bytes(record.bytes[1..3].try_into().unwrap())),
+                record.version + 1
+            );
+        }
         assert_eq!(w.state.objects[DEFERRED].bytes[0], first);
     }
     assert!(legacy);
@@ -1628,6 +1670,59 @@ fn successor_trial(strategy: Recovery) {
 
 #[test]
 fn successor_cursor() {
-    successor_trial(Recovery::StableCursor);
-    successor_trial(Recovery::SharedCursor);
+    successor_trial(Recovery::StableCursor, false);
+    successor_trial(Recovery::SharedCursor, false);
+}
+
+// Wide record [candidate, seq_lo, seq_hi, estimate, digest]. On a different
+// job a legacy record can supply only seq_lo, never its old estimate as hi.
+pub(in super::super) fn wide_cursor(blocks: &mut [Block]) {
+    let load = blocks.iter_mut().find(|x| x.id == "load_cursor").unwrap();
+    edit(load, 18, Op::ConstU32(4));
+    edit(load, 19, Op::Concat(5, 5));
+    edit(
+        load,
+        20,
+        Op::ConstBytes {
+            hex: "1000004b".into(),
+        },
+    );
+    let at = load.instructions.iter().position(|x| x.id == 15).unwrap();
+    load.instructions.splice(
+        at..at,
+        [
+            i(23, Op::Len(890)),
+            i(24, Op::ConstU32(37)),
+            i(25, Op::Div(23, 24)),
+            i(26, Op::Add(25, 25)),
+            i(27, Op::Add(26, 26)),
+            i(28, Op::Concat(4, 6)),
+            i(29, Op::ByteAt(28, 27)),
+            i(30, Op::ReplaceByte(22, 7, 29)),
+        ],
+    );
+    edit(load, 15, Op::Concat(350, 30));
+    let store = blocks.iter_mut().find(|x| x.id == "store_cursor").unwrap();
+    edit(store, 14, Op::ConstU32(3));
+    let at = store.instructions.iter().position(|x| x.id == 7).unwrap();
+    let mut decode = vec![
+        i(32, Op::Add(6, 3)),
+        i(33, Op::ByteAt(350, 32)),
+        i(34, Op::ByteAt(350, 6)),
+    ];
+    let mut high = 33;
+    for reg in 35..43 {
+        decode.push(i(reg, Op::Add(high, high)));
+        high = reg;
+    }
+    decode.push(i(7, Op::Add(34, high)));
+    store.instructions.splice(at..=at, decode);
+    edit(store, 10, Op::PackU16Le(8));
+}
+
+#[test]
+fn successor_cursor_wide() {
+    successor_trial(Recovery::SharedCursor, true);
+    successor_trial(Recovery::WideCursor, true);
+    successor_trial(Recovery::WideCursor, false);
 }
