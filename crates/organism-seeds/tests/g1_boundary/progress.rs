@@ -1012,6 +1012,42 @@ pub(in super::super) fn metered(blocks: &mut [Block], base: u32) {
     *condition = 22;
 }
 
+fn search_epoch(
+    w: &mut World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+) -> (Option<u64>, Vec<(u8, u64)>) {
+    let start = w.audit.len();
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    for _ in 0..64 {
+        let result = policy.step(w, permit).unwrap();
+        assert_eq!(result, policy.step(&mut copy, permit).unwrap());
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            break;
+        }
+    }
+    assert!(*w == copy);
+    let tail = &w.audit[start..];
+    let balance = tail
+        .iter()
+        .find(|e| matches!(e.action, Some(Action::Observe { .. })))
+        .map(|e| {
+            let view: serde_json::Value = serde_json::from_slice(&e.result.payload).unwrap();
+            view[1].as_u64().unwrap()
+        });
+    let sends = tail
+        .iter()
+        .filter_map(|e| match &e.action {
+            Some(Action::Send { bytes, .. }) => {
+                assert_eq!(e.result.code, Code::Ok);
+                Some((opcode(bytes, None).unwrap(), e.result.vm_gas_charged))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (balance, sends)
+}
+
 fn sustained(strategy: Recovery, initial: u64, grant: u64, progress: bool) {
     let pack = sequence(true, true, strategy);
     let policy = Policy {
@@ -1030,37 +1066,7 @@ fn sustained(strategy: Recovery, initial: u64, grant: u64, progress: bool) {
         replay.tick(None);
     }
     assert!(w == replay);
-    let run_epoch = |w: &mut World| {
-        let start = w.audit.len();
-        let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
-        for _ in 0..64 {
-            let result = policy.step(w, &permit).unwrap();
-            assert_eq!(result, policy.step(&mut copy, &permit).unwrap());
-            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
-                break;
-            }
-        }
-        assert!(*w == copy);
-        let tail = &w.audit[start..];
-        let balance = tail
-            .iter()
-            .find(|e| matches!(e.action, Some(Action::Observe { .. })))
-            .map(|e| {
-                let view: serde_json::Value = serde_json::from_slice(&e.result.payload).unwrap();
-                view[1].as_u64().unwrap()
-            });
-        let sends = tail
-            .iter()
-            .filter_map(|e| match &e.action {
-                Some(Action::Send { bytes, .. }) => {
-                    assert_eq!(e.result.code, Code::Ok);
-                    Some((opcode(bytes, None).unwrap(), e.result.vm_gas_charged))
-                }
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        (balance, sends)
-    };
+    let run_epoch = |w: &mut World| search_epoch(w, &policy, &permit);
     for epoch in 0..if progress { 20 } else { 6 } {
         w = pressure::reset_execution(&w);
         let first = w.state.objects.get(DEFERRED).map_or(16, |o| o.bytes[0]);
@@ -1170,4 +1176,116 @@ fn metered_reserve_after_first_sample() {
 fn metered_reserve_stalls() {
     sustained(Recovery::Reserve, 1490, 1490, false);
     sustained(Recovery::Metered(620), 1321, 1321, false);
+}
+
+// The next candidate remains 16 only until the first successful probe.
+// Only this unsampled prior decays. Preserve measured costs thereafter.
+pub(in super::super) fn cold_reserve(blocks: &mut [Block]) {
+    metered(blocks, 660);
+    let store = blocks.iter_mut().find(|b| b.id == "store_cursor").unwrap();
+    let at = store.instructions.iter().position(|x| x.id == 16).unwrap();
+    store.instructions.splice(
+        at..=at,
+        [
+            i(17, Op::ByteAt(350, 15)),
+            i(18, Op::ConstU32(16)),
+            i(19, Op::Div(18, 352)),
+            // On the prior path 75 -> 72 -> 69 -> 66, in units of 4 A.
+            i(20, Op::ConstU32(69)),
+            i(21, Op::Div(17, 20)),
+            i(22, Op::And(19, 21)),
+            i(23, Op::Add(22, 22)),
+            i(24, Op::Add(22, 23)),
+            i(25, Op::Sub(17, 24)),
+            i(16, Op::PackByte(25)),
+        ],
+    );
+}
+
+fn cold_trial(pack: &Bundle, seed: u64, target: u8, grant: u64) {
+    let policy = Policy {
+        bundle: pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, seed);
+    pressure::grant(&mut w, START / 64, grant);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        replay.tick(None);
+    }
+    assert!(w == replay);
+    let stalled = grant == 1321;
+    let mut next = 16;
+    for epoch in 0..if stalled { 6 } else { 24 } {
+        w = pressure::reset_execution(&w);
+        let (balance, sends) = search_epoch(&mut w, &policy, &permit);
+        let org = &w.state.organisms[&ORGANISM_ID];
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, grant);
+        if stalled || epoch < 3 {
+            assert!(sends.is_empty());
+            assert_eq!(org.last_return, Some(Value::U32(2)));
+            let cursor = &w.state.objects[DEFERRED];
+            assert_eq!(cursor.version, epoch);
+            assert_eq!(cursor.bytes[0], 16);
+            assert_eq!(cursor.bytes[2], [72, 69, 66][epoch.min(2) as usize]);
+            assert!(balance.unwrap() < 960 - 12 * epoch.min(3));
+            assert_eq!(ledger(&w), [256]);
+        } else if next <= target {
+            assert_eq!(
+                sends.len(),
+                1,
+                "seed={seed} epoch={epoch} balance={balance:?}"
+            );
+            assert_eq!(sends[0].0, next);
+            if next == target {
+                assert_eq!(w.state.objects[P1_ACK].version, 1);
+            } else {
+                let cursor = &w.state.objects[DEFERRED];
+                assert_eq!(cursor.bytes[0], next + 1);
+                assert_eq!(u64::from(cursor.bytes[2]), sends[0].1 / 4);
+                assert_eq!(org.last_return, Some(Value::U32(2)));
+            }
+            next += 1;
+        } else {
+            assert!(sends.is_empty());
+        }
+        if org.last_return == Some(Value::U32(1)) {
+            assert_eq!(next, target + 1);
+            assert_eq!(ledger(&w), [256, 257]);
+            check_publication(&w, &policy, &permit);
+            println!(
+                "cold-reserve seed={seed} grant={grant} epochs={} step={}",
+                epoch + 1,
+                w.state.step
+            );
+            return;
+        }
+    }
+    assert!(stalled);
+}
+
+#[test]
+fn cold_reserve_matrix() {
+    let pack = sequence(true, true, Recovery::ColdReserve);
+    for (seed, target) in [
+        (18002, 31),
+        (21205, 32),
+        (30077, 33),
+        (64518, 34),
+        (170, 35),
+    ] {
+        cold_trial(&pack, seed, target, 1440);
+    }
+}
+
+#[test]
+fn cold_reserve_floor() {
+    cold_trial(
+        &sequence(true, true, Recovery::ColdReserve),
+        18002,
+        31,
+        1321,
+    );
 }

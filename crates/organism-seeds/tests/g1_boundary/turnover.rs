@@ -19,6 +19,7 @@ enum Recovery {
     Budget,
     Reserve,
     Metered(u32),
+    ColdReserve,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -455,6 +456,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::Budget
                 | Recovery::Reserve
                 | Recovery::Metered(_)
+                | Recovery::ColdReserve
         ) {
             uncertain::tagged(blocks);
         }
@@ -470,23 +472,30 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
             | Recovery::Budget
             | Recovery::Reserve
             | Recovery::Metered(_)
+            | Recovery::ColdReserve
     ) {
         epoch::fold_reserved(
             blocks,
             matches!(
                 recovery,
-                Recovery::Cursor(_) | Recovery::Budget | Recovery::Reserve | Recovery::Metered(_)
+                Recovery::Cursor(_)
+                    | Recovery::Budget
+                    | Recovery::Reserve
+                    | Recovery::Metered(_)
+                    | Recovery::ColdReserve
             ),
         );
         if let Recovery::Cursor(stride) = recovery {
             epoch::progress::install(blocks, stride);
         } else if matches!(
             recovery,
-            Recovery::Budget | Recovery::Reserve | Recovery::Metered(_)
+            Recovery::Budget | Recovery::Reserve | Recovery::Metered(_) | Recovery::ColdReserve
         ) {
             epoch::progress::budget_graph(blocks, recovery != Recovery::Budget);
             if let Recovery::Metered(base) = recovery {
                 epoch::progress::metered(blocks, base);
+            } else if recovery == Recovery::ColdReserve {
+                epoch::progress::cold_reserve(blocks);
             }
         }
         epoch::rebuild_write(blocks, "evidence");

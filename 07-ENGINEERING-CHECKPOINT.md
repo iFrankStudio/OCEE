@@ -4527,3 +4527,7 @@ d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cd
 
 5cdac83，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- metered_reserve --nocapture 本地三项通过（六主轨迹、八分支），cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、64 tick、期界失态。固定阈值在 1490 A 连停六期。v2 按发送回执调整至 924 或 928 A，恒定 1490 或首期 1490 后 1440 均第 17 期完成，无重复查询或工作。v1 临界重查反例保留。v2 恒定 1440 冷启动仍连停六期。下一步检验无历史样本时有下限的预留调整及跨种子安全性。G1 未过。
+
+### 2026-12-17 — E001 G1ce
+
+cb0d1c0，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cold_reserve --nocapture 两项六条轨迹通过，替换过滤器为 metered_reserve 后旧版三项通过。cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、64 tick、每期失态，1440 A 五组前三期将无样本预留由 960 下调至 924 A，第四期开始探测，第 20–24 期完成，均无重查或重交，各 48 B。1321 A 六期停滞且先验未再下降。下一步检查长期暂停时单字节序号回绕后的恢复。G1 未过。
