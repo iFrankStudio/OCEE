@@ -543,3 +543,163 @@ fn integrated_cursor_pause() {
     pause_trial(Recovery::ReuseSample, 6, true);
     pause_trial(Recovery::ReuseSample, 257, false);
 }
+
+// Begin throttling before B1 can register or submit, unlike paid_protocol.
+#[test]
+fn prepayment_pressure() {
+    prepayment(Recovery::ReuseSample, &[(3500, 25), (1440, 25), (1440, 22)]);
+}
+
+// Authenticate the cursor against the current task, regardless of whether
+// an ACK arrived since it was saved. Never treat it as a result.
+pub(in super::super) fn ack_cursor(blocks: &mut [Block]) {
+    let load = blocks.iter_mut().find(|x| x.id == "load_cursor").unwrap();
+    let at = load.instructions.iter().position(|x| x.id == 12).unwrap();
+    load.instructions.insert(at, i(31, literal("")));
+    edit(load, 12, Op::Concat4(4, 8, 11, 31));
+}
+
+#[test]
+fn ack_cursor_recovery() {
+    prepayment(Recovery::AckCursor, &[(1440, 28), (3500, 28)]);
+}
+
+fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
+    let pack = sequence(true, true, strategy);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut root, permit) = setup_protocol(&policy, 64, 18002);
+    run(&mut root, &policy, &permit, true, VERSION_VALUE);
+    audit_job(&root, 0, 0, 0, VERSION_VALUE);
+    let data = input(&root.state.objects[JOB].bytes[1..19], 1, 10);
+    pressure::deliver_job(&mut root, data);
+    let mut copy = World::from_snapshot(&root.snapshot_json()).unwrap();
+    while root.state.step < START {
+        root.tick(None);
+        copy.tick(None);
+    }
+    assert!(root == copy);
+    for &(grant, reset_until) in cases {
+        let mut w = root.clone();
+        pressure::grant(&mut w, START / 64, grant);
+        pressure::grant(&mut w, START / 64 + 22, FULL);
+        let mut jobs = 0;
+        let mut replies = Vec::new();
+        for round in 1..=28 {
+            if round <= reset_until {
+                w = pressure::reset_execution(&w);
+            }
+            let start = w.audit.len();
+            let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+            for _ in 0..64 {
+                assert_eq!(
+                    policy.step(&mut w, &permit).unwrap(),
+                    policy.step(&mut replay, &permit).unwrap()
+                );
+                if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                    break;
+                }
+            }
+            assert!(w == replay);
+            let mut sent = Vec::new();
+            let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
+            for e in &w.audit[start..] {
+                let Some(Action::Send { bytes, .. }) = &e.action else {
+                    continue;
+                };
+                if e.result.code == Code::Gas {
+                    continue;
+                }
+                assert_eq!(e.result.code, Code::Ok);
+                sent.push(opcode(bytes, None).unwrap());
+                let Ok(f) = proto.decode(bytes) else { continue };
+                let job = f.operation == Operation::RemoteEval && f.body.len() == 18;
+                let query = f.operation == Operation::Result && f.body.is_empty();
+                if !job && !query {
+                    continue;
+                }
+                assert_eq!(f.request_id, 257);
+                let id = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                let service = w
+                    .state
+                    .service_events
+                    .iter()
+                    .find(|s| s.request_message_id == id)
+                    .unwrap();
+                if job {
+                    assert_eq!(f.body, &w.state.objects[JOB].bytes[1..19]);
+                    assert_eq!(service.b_gas_charged, 24);
+                    jobs += 1;
+                } else {
+                    assert_eq!(service.b_gas_charged, 0);
+                    replies.push(service.diagnostic);
+                }
+            }
+            let denied = if grant == 1440 { 6 } else { 18 };
+            assert_eq!(
+                w.state.nodes[&NodeId::A].gas_per_epoch,
+                if round <= 22 { grant } else { FULL }
+            );
+            if round == 22 {
+                assert_eq!(jobs, 0);
+                assert_eq!(
+                    replies,
+                    vec![Some(ocee_protocol_sim::ParseError::Unauthorized); denied]
+                );
+                assert_eq!(w.state.objects[DEFERRED].bytes[0], 31);
+                assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+            }
+            if round >= 22 {
+                println!("prepaid grant={grant} round={round} reset={reset_until} sent={sent:?} jobs={jobs} queries={} ack={}",replies.len(),w.state.objects[P1_ACK].version);
+            }
+            if reset_until == 25 {
+                if round == 23 {
+                    assert_eq!(w.state.pending_deliveries.len(), 1);
+                }
+                if matches!(round, 24 | 25) {
+                    assert_eq!(sent, (16..24).collect::<Vec<_>>());
+                    assert_eq!(
+                        w.state.mailboxes.values().map(|m| m.len()).sum::<usize>(),
+                        1
+                    );
+                }
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                break;
+            }
+        }
+        assert_eq!(jobs, 1);
+        assert_eq!(
+            w.state
+                .service_events
+                .iter()
+                .filter(|s| s.b_gas_charged > 0)
+                .map(|s| s.b_gas_charged)
+                .collect::<Vec<_>>(),
+            [24, 24]
+        );
+        assert_eq!(replies.pop(), Some(None));
+        let denied = if grant == 1440 { 6 } else { 18 };
+        assert_eq!(
+            replies,
+            vec![
+                Some(ocee_protocol_sim::ParseError::Unauthorized);
+                denied + usize::from(reset_until > 22)
+            ]
+        );
+        if reset_until == 25 {
+            assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+            assert_eq!(w.state.step, START + 28 * 64);
+        } else {
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(1))
+            );
+            assert!(w.state.step <= START + if reset_until == 22 { 25 } else { 24 } * 64);
+            check_publication(&w, &policy, &permit);
+        }
+    }
+}

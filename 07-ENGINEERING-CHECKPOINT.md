@@ -4571,3 +4571,7 @@ ce71a4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cr
 
 a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- integrated_cursor --nocapture 本地两项四支通过。G1co 图复核 G1cg 长短暂停及 G1ci 两种交接，恢复无重复。下一轮在 B1 工作提交前施加低配额。G1 未过。
+
+### 2026-12-17 — E001 G1cs / G1ct
+
+7b8f78b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- ack_cursor_recovery prepayment_pressure --nocapture 分两次过滤，两项五支及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。工作前低配额 22 期均停滞，补给后新图当期完成，旧图持续失态至第 25 期仍重探。G1 未过。
