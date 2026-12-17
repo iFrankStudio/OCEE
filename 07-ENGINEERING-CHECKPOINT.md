@@ -4559,3 +4559,7 @@ ce71a4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1co
 
 9248942，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- reuse_sample sample_phase --nocapture 本地三项通过，五条原生轨迹及局部 VM 输入校验。118618、1440 A、64 tick，复用字节后样本 17 期间有进度时余额由 908 提高至 937 A，三支第 4、4、6 期完成，均未重查重交。下一轮检查更广的协议位置。G1 未过。
+
+### 2026-12-17 — E001 G1cp
+
+6d9b41a，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- distant_results --nocapture 一项四支通过。C / Prefix、64 tick、3500 A，RESULT 63、95、125、127 均单次有效查询、每代一次工作、累计各 48 B，至多 23 期。下一步检验不固定 RemoteEval 与其他字段相对顺序的种子。G1 未过。

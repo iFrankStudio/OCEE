@@ -397,3 +397,66 @@ fn reuse_sample_rejects_bad_escapes() {
         }
     }
 }
+
+#[test]
+fn distant_results() {
+    let pack = sequence(true, true, Recovery::ReuseSample);
+    for (seed, target) in [(208700, 63), (202525, 95), (233435, 125), (207090, 127)] {
+        let policy = Policy {
+            bundle: &pack,
+            group: Group::C,
+            flags: settings(Group::C, 1),
+        };
+        println!("distant seed={seed} target={target}");
+        let (mut w, permit) = paid_protocol(&policy, 64, seed);
+        assert!(w.state.step < 1280);
+        pressure::grant(&mut w, 20, 3500);
+        let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+        while w.state.step < 1280 {
+            w.tick(None);
+            copy.tick(None);
+        }
+        assert!(w == copy);
+        let mut first = 16;
+        for round in 1..=28 {
+            w = pressure::reset_execution(&w);
+            let (_, sends) = search_epoch(&mut w, &policy, &permit);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 3500);
+            let next = first + sends.len() as u8;
+            assert_eq!(
+                sends.iter().map(|s| s.0).collect::<Vec<_>>(),
+                (first..next).collect::<Vec<_>>()
+            );
+            assert!(next <= target + 1);
+            if next <= target {
+                assert!(!sends.is_empty());
+                let cursor = &w.state.objects[DEFERRED];
+                assert_eq!(cursor.version + 1, round);
+                assert_eq!(cursor.bytes[0], next);
+                assert_eq!(u64::from(cursor.bytes[3]), sends.last().unwrap().1 / 4);
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(2))
+                );
+            } else {
+                assert_eq!(w.state.objects[P1_ACK].version, 1);
+            }
+            first = next;
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                println!(
+                    "distant seed={seed} rounds={round} end={} frames={}",
+                    w.state.step,
+                    first - 16
+                );
+                break;
+            }
+        }
+        assert_eq!(first, target + 1);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        assert_eq!(ledger(&w), [256, 257]);
+        check_publication(&w, &policy, &permit);
+    }
+}
