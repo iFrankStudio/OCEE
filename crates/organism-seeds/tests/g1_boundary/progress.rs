@@ -361,7 +361,14 @@ fn repeated_epoch_spacing() {
 }
 
 // Protocol seed and expected target are fixture and audit inputs only.
-fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -> (usize, usize) {
+fn position(
+    pack: &Bundle,
+    seed: u64,
+    target: u8,
+    budget: u64,
+    adaptive: bool,
+    outage: Option<(usize, u64)>,
+) -> (usize, usize) {
     let policy = Policy {
         bundle: pack,
         group: Group::C,
@@ -369,14 +376,28 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
     };
     let (mut w, permit) = paid_protocol(&policy, 64, seed);
     assert!(w.state.step < START);
-    pressure::grant(&mut w, START / 64, budget);
+    let fault = outage.map(|(index, _)| index);
+    pressure::grant(
+        &mut w,
+        START / 64,
+        outage.filter(|x| x.0 == 0).map_or(budget, |x| x.1),
+    );
+    if let Some((index, low)) = outage {
+        let epoch = START / 64 + index as u64;
+        if index > 0 {
+            pressure::grant(&mut w, epoch, low);
+        }
+        pressure::grant(&mut w, epoch + 1, budget);
+    }
     let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < START {
         w.tick(None);
         replay.tick(None);
     }
     let mut ranges = vec![];
-    for _ in 0..8 {
+    for epoch in 0..8 {
+        let failed = fault == Some(epoch);
+        let before = w.state.objects.get(DEFERRED).cloned();
         assert!(w == replay);
         w = pressure::reset_execution(&w);
         replay = World::from_snapshot(&w.snapshot_json()).unwrap();
@@ -397,7 +418,10 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
             }
         }
         assert!(w == replay);
-        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, budget);
+        assert_eq!(
+            w.state.nodes[&NodeId::A].gas_per_epoch,
+            if failed { outage.unwrap().1 } else { budget }
+        );
         let frames: Vec<_> = w.audit[start..]
             .iter()
             .filter_map(|e| match &e.action {
@@ -409,7 +433,8 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
             .collect();
         let next = w.state.objects.get(DEFERRED).map_or(16, |o| o.bytes[0]);
         ranges.push((first, frames.len(), next));
-        if adaptive && !frames.contains(&target) && w.state.objects[P1_ACK].version == 0 {
+        if failed || (adaptive && !frames.contains(&target) && w.state.objects[P1_ACK].version == 0)
+        {
             assert_eq!(
                 w.state.organisms[&ORGANISM_ID].last_return,
                 Some(Value::U32(2))
@@ -422,14 +447,34 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
                 .collect();
             assert_eq!(writes.len(), 1);
             let (at, e) = writes[0];
-            assert_eq!(e.result.code, Code::Ok);
             assert!(matches!(tail[at - 1].action, Some(Action::Observe { .. })));
             let view: serde_json::Value =
                 serde_json::from_slice(&tail[at - 1].result.payload).unwrap();
             assert!(view[1].as_u64().unwrap() < 1000);
             assert!(tail[at + 1..].iter().all(|e| e.action.is_none()));
+            if failed {
+                // A pause is not a receipt. The VM paid for the request but
+                // only two gas units remained for the five-unit write.
+                assert_eq!(frames, [first]);
+                assert_eq!(before.is_some(), epoch > 0);
+                assert_eq!(e.result.code, Code::Gas);
+                assert_eq!(e.result.gas_charged, 0);
+                assert_eq!(view[1].as_u64().unwrap(), e.result.vm_gas_charged + 2);
+                assert!(
+                    matches!(&e.action, Some(Action::Write {bytes,expected_version,..})
+                    if bytes[0] == first + 1 && *expected_version == before.as_ref().map(|o|o.version))
+                );
+                assert_eq!(w.state.objects.get(DEFERRED), before.as_ref());
+                assert_eq!(w.state.objects[P1_ACK].version, 0);
+                assert_eq!(w.state.step, START + 64 * (epoch as u64 + 1));
+                continue;
+            }
+            assert_eq!(e.result.code, Code::Ok);
             assert_eq!(next, first + frames.len() as u8);
-            assert_eq!(w.state.objects[DEFERRED].version + 1, ranges.len() as u64);
+            assert_eq!(
+                w.state.objects[DEFERRED].version + 1,
+                (ranges.len() - usize::from(fault.is_some_and(|i| i < epoch))) as u64
+            );
         }
         if let Some(&last) = frames.last() {
             assert_eq!(frames, (first..=last).collect::<Vec<_>>());
@@ -473,7 +518,7 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -
     if adaptive {
         assert_eq!(
             ranges.iter().map(|r| r.1).sum::<usize>(),
-            usize::from(target) - 15
+            usize::from(target) - 15 + usize::from(outage.is_some())
         );
     }
     (queries.len() - 1, ranges[0].1)
@@ -485,7 +530,7 @@ fn positions(pack: &Bundle, budget: u64, adaptive: bool) -> Vec<usize> {
             .into_iter()
             .enumerate()
             .map(|(k, seed)| {
-                scope.spawn(move || position(pack, seed, 31 + k as u8, budget, adaptive).0)
+                scope.spawn(move || position(pack, seed, 31 + k as u8, budget, adaptive, None).0)
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -647,8 +692,18 @@ fn balance_positions() {
 #[test]
 fn balance_quota_response() {
     let pack = sequence(true, true, Recovery::Budget);
-    let low = position(&pack, 170, 35, 3000, true);
-    let high = position(&pack, 170, 35, 4000, true);
+    let low = position(&pack, 170, 35, 3000, true, None);
+    let high = position(&pack, 170, 35, 4000, true, None);
     assert_eq!((low.0, high.0), (1, 1));
     assert!(low.1 < 5 && high.1 > 5);
+}
+
+#[test]
+fn balance_failed_save() {
+    let pack = sequence(true, true, Recovery::Budget);
+    // First failed candidate costs 926 A without a cursor, 929 with one.
+    // Add 67 for VM execution and 2 for the pause after rejection.
+    for fault in [(0, 995), (1, 998)] {
+        assert_eq!(position(&pack, 170, 35, 3500, true, Some(fault)).0, 1);
+    }
 }
