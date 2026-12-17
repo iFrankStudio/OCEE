@@ -726,6 +726,9 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                     Some(Value::U32(1))
                 );
                 check_publication(&w, &policy, &permit);
+                if strategy == Recovery::Confirmed {
+                    handoff(w, &policy, &permit, grant);
+                }
             }
             continue;
         }
@@ -816,4 +819,66 @@ fn confirmed_pressure() {
 #[test]
 fn confirmed_fallback() {
     successor_trial(Recovery::Confirmed, false);
+}
+
+fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64) {
+    let width = w.state.objects[P1_ACK].bytes[32];
+    assert_eq!(width, if grant == 1440 { 4 } else { 0 });
+    let epoch = w.state.step.div_ceil(64);
+    pressure::grant(&mut w, epoch, 3500);
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < epoch * 64 {
+        assert_eq!(w.tick(None), copy.tick(None));
+    }
+    let data = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
+    pressure::deliver_job(&mut w, data.clone());
+    pressure::deliver_job(&mut copy, data);
+    while w.state.step < (epoch + 1) * 64 {
+        assert_eq!(w.tick(None), copy.tick(None));
+    }
+    assert!(w == copy);
+    let events = w.state.service_events.len();
+    let start = w.audit.len();
+    for round in 1..=10 {
+        w = pressure::reset_execution(&w);
+        let (_, sends) = search_epoch(&mut w, policy, permit);
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 3500);
+        let paid = w.state.service_events[events..]
+            .iter()
+            .filter(|e| e.b_gas_charged > 0)
+            .count();
+        println!("handoff width={width} round={round} sent={sends:?} paid={paid}");
+        let codes: Vec<_> = sends.iter().map(|p| p.0).collect();
+        if width == 4 {
+            assert_eq!(paid, 0);
+            assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
+            if round >= 5 {
+                assert_eq!(codes, [31, 16, 17]);
+                assert_eq!(
+                    w.state.service_events[events..]
+                        .iter()
+                        .filter(
+                            |s| s.diagnostic == Some(ocee_protocol_sim::ParseError::Unauthorized)
+                        )
+                        .count(),
+                    (round - 4) as usize
+                );
+            }
+        } else {
+            assert_eq!(paid, 1);
+        }
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            assert_eq!(width, 0);
+            assert_eq!(round, 4);
+            audit_job(&w, start, events, 2, VERSION_VALUE);
+            let mut cold = pressure::cold_start(&w);
+            run(&mut cold, policy, permit, true, VERSION_VALUE);
+            assert!(cold.audit[w.audit.len()..]
+                .iter()
+                .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+            assert_eq!(w.state.service_events, cold.state.service_events);
+            return;
+        }
+    }
+    assert_eq!(width, 4);
 }
