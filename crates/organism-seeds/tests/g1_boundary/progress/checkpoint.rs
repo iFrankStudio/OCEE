@@ -298,6 +298,20 @@ fn successor_trial(strategy: Recovery, saturated: bool) {
         }
     }
     assert!(w == replay);
+    if strategy == Recovery::Confirmed {
+        assert_eq!(w.state.objects[P1_ACK].bytes[32], 4);
+        let frames: Vec<_> = w.audit[start..]
+            .iter()
+            .filter_map(|e| match &e.action {
+                Some(Action::Send { bytes, .. }) => {
+                    assert_eq!(e.result.code, Code::Ok);
+                    Some(opcode(bytes, None).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(frames, [16, 17, 18, 19, 20]);
+    }
     assert_eq!(w.state.objects[PENDING].version, 2);
     assert_eq!(w.state.objects[P1_ACK].version, 1);
     assert_eq!(
@@ -375,7 +389,10 @@ fn successor_trial(strategy: Recovery, saturated: bool) {
         assert_eq!(w.state.objects[DEFERRED].version, prior.version + round);
         if matches!(
             strategy,
-            Recovery::WideCursor | Recovery::LeanCursor | Recovery::ReuseSample
+            Recovery::WideCursor
+                | Recovery::LeanCursor
+                | Recovery::ReuseSample
+                | Recovery::Confirmed
         ) {
             let record = &w.state.objects[DEFERRED];
             assert_eq!(record.bytes.len(), 36);
@@ -582,13 +599,17 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
         copy.tick(None);
     }
     assert!(root == copy);
+    let sustained = matches!(strategy, Recovery::PriorWork | Recovery::Confirmed);
     for &(grant, reset_until) in cases {
+        let mut probes = Vec::new();
         let mut w = root.clone();
         pressure::grant(&mut w, START / 64, grant);
-        pressure::grant(&mut w, START / 64 + 22, FULL);
+        if !sustained {
+            pressure::grant(&mut w, START / 64 + 22, FULL);
+        }
         let mut jobs = 0;
         let mut replies = Vec::new();
-        for round in 1..=28 {
+        for round in 1..=if sustained { 22 } else { 28 } {
             if round <= reset_until {
                 w = pressure::reset_execution(&w);
             }
@@ -643,7 +664,7 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                 w.state.nodes[&NodeId::A].gas_per_epoch,
                 if round <= 22 { grant } else { FULL }
             );
-            if round == 22 {
+            if round == 22 && !sustained {
                 assert_eq!(jobs, 0);
                 assert_eq!(
                     replies,
@@ -652,7 +673,18 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                 assert_eq!(w.state.objects[DEFERRED].bytes[0], 31);
                 assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
             }
-            if round >= 22 {
+            if sustained {
+                if round == 1 {
+                    assert_eq!(jobs, 1);
+                    assert_eq!(sent.first(), Some(&20));
+                    assert_eq!(w.state.objects[P1_ACK].version, u64::from(grant == 3500));
+                }
+                probes.extend_from_slice(&sent[usize::from(round == 1)..]);
+                if strategy == Recovery::PriorWork && grant == 3500 && round > 1 {
+                    assert_eq!(sent, (16..22).collect::<Vec<_>>());
+                }
+            }
+            if round >= 22 || sustained {
                 println!("prepaid grant={grant} round={round} reset={reset_until} sent={sent:?} jobs={jobs} queries={} ack={}",replies.len(),w.state.objects[P1_ACK].version);
             }
             if reset_until == 25 {
@@ -681,6 +713,22 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                 .collect::<Vec<_>>(),
             [24, 24]
         );
+        if sustained {
+            if strategy == Recovery::PriorWork && grant == 3500 {
+                assert!(replies.is_empty());
+                assert_eq!(w.state.step, START + 22 * 64);
+                assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+            } else {
+                assert_eq!(replies, [None]);
+                assert_eq!(probes, (16..=31).collect::<Vec<_>>());
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(1))
+                );
+                check_publication(&w, &policy, &permit);
+            }
+            continue;
+        }
         assert_eq!(replies.pop(), Some(None));
         let denied = if grant == 1440 { 6 } else { 18 };
         assert_eq!(
@@ -702,4 +750,70 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
             check_publication(&w, &policy, &permit);
         }
     }
+}
+pub(in super::super) fn prior_work(blocks: &mut Vec<Block>) {
+    reuse_decoder(blocks, 23);
+    let end = blocks.iter_mut().find(|x| x.id == "s23_end").unwrap();
+    edit(end, 25, literal(P1_ACK));
+    end.terminator = Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![25],
+        next: "prior".into(),
+        next_args: vec![9103, 9100, 23, 24],
+    };
+
+    // Binary status, digest, width, decoded frame. Missing reads have
+    // only status. Pad for safe indexing and pass through only width zero.
+    blocks.push(Block {
+        id: "prior".into(),
+        params: vec![n(9103), n(9100), b(30), n(31), b(33)],
+        instructions: vec![
+            i(
+                1,
+                Op::ConstBytes {
+                    hex: "10".repeat(35),
+                },
+            ),
+            i(2, Op::Concat(33, 1)),
+            i(3, Op::ConstU32(33)),
+            i(4, Op::ByteAt(2, 3)),
+            i(5, Op::ConstU32(0)),
+            i(6, Op::EqU32(4, 5)),
+            i(7, Op::ConstU32(34)),
+            i(8, Op::Add(7, 9103)),
+            i(9, Op::ConstU32(16)),
+            i(32, Op::ByteAt(2, 8)),
+        ],
+        terminator: branch(
+            6,
+            "scan",
+            vec![9103, 9100, 30, 31, 32],
+            "scan",
+            vec![9103, 9100, 30, 31, 9],
+        ),
+    });
+}
+#[test]
+fn prior_work_pressure() {
+    prepayment(Recovery::PriorWork, &[(1440, 22), (3500, 22)]);
+}
+
+pub(in super::super) fn confirmed(blocks: &mut [Block]) {
+    // Keep the ACK on the publication path, outside the fixed-width cursor.
+    let balance = blocks.iter_mut().find(|x| x.id == "balance").unwrap();
+    balance.instructions.retain(|x| !matches!(x.id, 19 | 20));
+    edit(balance, 22, Op::EqU32(18, 21));
+    let store = blocks.iter_mut().find(|x| x.id == "store_cursor").unwrap();
+    let at = store.instructions.iter().position(|x| x.id == 11).unwrap();
+    store.instructions.insert(at, i(43, literal("")));
+    edit(store, 11, Op::Concat4(2, 10, 16, 43));
+}
+#[test]
+fn confirmed_pressure() {
+    prepayment(Recovery::Confirmed, &[(3500, 22), (1440, 22)]);
+}
+
+#[test]
+fn confirmed_fallback() {
+    successor_trial(Recovery::Confirmed, false);
 }

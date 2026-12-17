@@ -4575,3 +4575,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-17 — E001 G1cs / G1ct
 
 7b8f78b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- ack_cursor_recovery prepayment_pressure --nocapture 分两次过滤，两项五支及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。工作前低配额 22 期均停滞，补给后新图当期完成，旧图持续失态至第 25 期仍重探。G1 未过。
+
+### 2026-12-17 — E001 G1cu / G1cv / G1cw
+
+6aef998，见 G1-STREAM、G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- prior_work_pressure confirmed_pressure confirmed_fallback --nocapture 本地三项五支通过，另两项 reuse_sample_ 解码回归通过。改动文件 rustfmt 和 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。18002，64 tick，B1 提交前限额，每期失态，1440 / 3500 A 第 18 / 4 期完成，各一次工作一次有效查询，无拒绝。B2 回退验证在工作后才限额。下一步检查跨协议工作线索和无工作回执时的持续低配额。G1 未过。

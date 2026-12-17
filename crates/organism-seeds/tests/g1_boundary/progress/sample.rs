@@ -212,8 +212,19 @@ fn sample_phase() {
 // Read each plain byte once. Preserve the invalid-marker edge and the
 // original bounded loop. Only validated escaped bytes reach the pair block.
 pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
-    let plain = blocks.remove(blocks.iter().position(|x| x.id == "s343_copy").unwrap());
-    let read = blocks.iter_mut().find(|x| x.id == "s343_read").unwrap();
+    reuse_decoder(blocks, 343);
+}
+fn reuse_decoder(blocks: &mut Vec<Block>, out: u32) {
+    let plain = blocks.remove(
+        blocks
+            .iter()
+            .position(|x| x.id == format!("s{out}_copy"))
+            .unwrap(),
+    );
+    let read = blocks
+        .iter_mut()
+        .find(|x| x.id == format!("s{out}_read"))
+        .unwrap();
     let Terminator::Branch {
         if_false,
         false_args,
@@ -222,9 +233,12 @@ pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
     else {
         unreachable!()
     };
-    assert_eq!(if_false, "s343_marker");
+    assert_eq!(*if_false, format!("s{out}_marker"));
     false_args.push(801);
-    let marker = blocks.iter_mut().find(|x| x.id == "s343_marker").unwrap();
+    let marker = blocks
+        .iter_mut()
+        .find(|x| x.id == format!("s{out}_marker"))
+        .unwrap();
     assert_eq!(marker.params, plain.params);
     marker.params.push(n(810));
     let Op::EqU32(801, delimiter) = marker.instructions[1].op else {
@@ -235,7 +249,7 @@ pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
         i(801, Op::ConstU32(1)),
         i(802, Op::Add(800, 801)),
         i(803, Op::PackByte(810)),
-        i(804, Op::Concat(343, 803)),
+        i(804, Op::Concat(out, 803)),
     ];
     let Terminator::Branch {
         condition,
@@ -252,7 +266,10 @@ pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
     *condition = 811;
     *if_false = target;
     *false_args = args;
-    let unmask = blocks.iter_mut().find(|x| x.id == "s343_unmask").unwrap();
+    let unmask = blocks
+        .iter_mut()
+        .find(|x| x.id == format!("s{out}_unmask"))
+        .unwrap();
     let Terminator::Branch {
         if_false,
         false_args,
@@ -261,9 +278,12 @@ pub(in super::super) fn reuse_sample(blocks: &mut Vec<Block>) {
     else {
         unreachable!()
     };
-    assert_eq!(if_false, "s343_pair");
+    assert_eq!(*if_false, format!("s{out}_pair"));
     false_args.extend([801, 802, 804]);
-    let pair = blocks.iter_mut().find(|x| x.id == "s343_pair").unwrap();
+    let pair = blocks
+        .iter_mut()
+        .find(|x| x.id == format!("s{out}_pair"))
+        .unwrap();
     pair.params.extend([n(801), n(802), n(804)]);
     pair.instructions.drain(..4);
 }

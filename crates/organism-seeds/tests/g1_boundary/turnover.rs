@@ -27,6 +27,8 @@ enum Recovery {
     BinarySample,
     ReuseSample,
     AckCursor,
+    PriorWork,
+    Confirmed,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -482,6 +484,8 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::BinarySample
                 | Recovery::ReuseSample
                 | Recovery::AckCursor
+                | Recovery::PriorWork
+                | Recovery::Confirmed
         ) {
             epoch::progress::cold_reserve(blocks);
         }
@@ -494,6 +498,8 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::BinarySample
                 | Recovery::ReuseSample
                 | Recovery::AckCursor
+                | Recovery::PriorWork
+                | Recovery::Confirmed
         ) {
             epoch::progress::stable_cursor(blocks);
         }
@@ -505,6 +511,8 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::BinarySample
                 | Recovery::ReuseSample
                 | Recovery::AckCursor
+                | Recovery::PriorWork
+                | Recovery::Confirmed
         ) {
             epoch::progress::shared_cursor(blocks);
         }
@@ -515,6 +523,8 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::BinarySample
                 | Recovery::ReuseSample
                 | Recovery::AckCursor
+                | Recovery::PriorWork
+                | Recovery::Confirmed
         ) {
             epoch::progress::wide_cursor(blocks);
             if matches!(
@@ -523,17 +533,38 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                     | Recovery::BinarySample
                     | Recovery::ReuseSample
                     | Recovery::AckCursor
+                    | Recovery::PriorWork
+                    | Recovery::Confirmed
             ) {
                 epoch::progress::lean_cursor(blocks);
                 if matches!(
                     recovery,
-                    Recovery::BinarySample | Recovery::ReuseSample | Recovery::AckCursor
+                    Recovery::BinarySample
+                        | Recovery::ReuseSample
+                        | Recovery::AckCursor
+                        | Recovery::PriorWork
+                        | Recovery::Confirmed
                 ) {
                     epoch::progress::binary_sample(blocks);
-                    if matches!(recovery, Recovery::ReuseSample | Recovery::AckCursor) {
+                    if matches!(
+                        recovery,
+                        Recovery::ReuseSample
+                            | Recovery::AckCursor
+                            | Recovery::PriorWork
+                            | Recovery::Confirmed
+                    ) {
                         epoch::progress::reuse_sample(blocks);
-                        if recovery == Recovery::AckCursor {
+                        if matches!(
+                            recovery,
+                            Recovery::AckCursor | Recovery::PriorWork | Recovery::Confirmed
+                        ) {
                             epoch::progress::ack_cursor(blocks);
+                            if matches!(recovery, Recovery::PriorWork | Recovery::Confirmed) {
+                                epoch::progress::prior_work(blocks);
+                                if recovery == Recovery::Confirmed {
+                                    epoch::progress::confirmed(blocks);
+                                }
+                            }
                         }
                     }
                 }
@@ -580,6 +611,8 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                         | Recovery::BinarySample
                         | Recovery::ReuseSample
                         | Recovery::AckCursor
+                        | Recovery::PriorWork
+                        | Recovery::Confirmed
                 ) {
                     // One ASCII letter or digit for the first 62 blocks.
                     let alphabet =
