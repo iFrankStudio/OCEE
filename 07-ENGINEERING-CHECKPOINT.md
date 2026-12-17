@@ -4482,3 +4482,7 @@ d7989df，见 G1-STREAM 连续丢失反馈。RUST_MIN_STACK=16777216，cargo tes
 ### 2026-12-17 — E001 G1bs
 
 f25870a，见 G1-STREAM 两期低配额。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary epoch_low_feedback -- --nocapture 一项三支和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24 后续 A [563,477,100000]。发布次期完成，查询与证据在第 4 期完成，累计均为 48 B。未保存证据时需免费重取。下一步考察恢复中途再次失态与低配额持续时的进度保存。G1 未过。
+
+### 2026-12-17 — E001 G1bt
+
+647ceb7，见 G1-STREAM 固定配额对照。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_baseline --nocapture 一项三支通过。C / Prefix / 24，256 tick 一期。14000 A 保留 VM 两期完成，每期失态四期均重复同样 37 帧。563 A 四期零帧。累计 48 B。下一轮持久保存查询位置。G1 未过。

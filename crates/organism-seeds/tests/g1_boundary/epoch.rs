@@ -37,7 +37,10 @@ fn site(w: &World, action: &Action) -> Option<Site> {
 
 // Lose execution immediately after B1 is charged, leaving its ACK in transit.
 fn paid(policy: &Policy<'_>) -> (World, Permit) {
-    let (mut w, permit) = setup(policy);
+    paid_period(policy, Config::default().epoch_length)
+}
+fn paid_period(policy: &Policy<'_>, period: u64) -> (World, Permit) {
+    let (mut w, permit) = setup_period(policy, period);
     run(&mut w, policy, &permit, true, VERSION_VALUE);
     audit_job(&w, 0, 0, 0, VERSION_VALUE);
     let data = input(&w.state.objects[JOB].bytes[1..19], 1, 10);
@@ -251,53 +254,7 @@ fn exercise(
     }
     assert_eq!(rejected, denials);
     assert_eq!(org.last_return, Some(Value::U32(u32::from(success))));
-    let bills: Vec<_> = w
-        .state
-        .service_events
-        .iter()
-        .filter(|s| s.b_gas_charged != 0)
-        .map(|s| s.b_gas_charged)
-        .collect();
-    assert_eq!(bills, [24, 24]);
-    let protocol = &w.state.protocol_service.as_ref().unwrap().protocol;
-    let mut jobs = Vec::new();
-    let mut queries = Vec::new();
-    for e in &w.audit {
-        if let Some(Action::Send { bytes, .. }) = &e.action {
-            if let Ok(f) = protocol.decode(bytes) {
-                let job = f.operation == Operation::RemoteEval && f.body.len() == 18;
-                let query = f.operation == Operation::Result && f.body.is_empty();
-                if !job && !query {
-                    continue;
-                }
-                if query && e.result.code == Code::Gas {
-                    assert_eq!(f.request_id, 257);
-                    assert!(e.result.payload.is_empty());
-                    continue;
-                }
-                assert_eq!(e.result.code, Code::Ok);
-                let id = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
-                let service = w
-                    .state
-                    .service_events
-                    .iter()
-                    .find(|s| s.request_message_id == id)
-                    .unwrap();
-                assert!(service.diagnostic.is_none());
-                if job {
-                    jobs.push(f.request_id);
-                    assert_eq!(service.b_gas_charged, 24);
-                    if f.request_id == 257 {
-                        assert_eq!(f.body, &w.state.objects[JOB].bytes[1..19]);
-                    }
-                } else {
-                    queries.push(f.request_id);
-                    assert_eq!(service.b_gas_charged, 0);
-                }
-            }
-        }
-    }
-    assert_eq!(jobs, [256, 257]);
+    let queries = ledger(&w);
     let refetched = cold && denials.contains(&Evidence);
     if refetched {
         assert_eq!(queries, [256, 257, 257]);
@@ -612,3 +569,58 @@ fn epoch_low_feedback() {
         }
     });
 }
+
+fn ledger(w: &World) -> Vec<u32> {
+    let bills: Vec<_> = w
+        .state
+        .service_events
+        .iter()
+        .filter(|s| s.b_gas_charged != 0)
+        .map(|s| s.b_gas_charged)
+        .collect();
+    assert_eq!(bills, [24, 24]);
+    let protocol = &w.state.protocol_service.as_ref().unwrap().protocol;
+    let mut jobs = Vec::new();
+    let mut queries = Vec::new();
+    for e in &w.audit {
+        if let Some(Action::Send { bytes, .. }) = &e.action {
+            if let Ok(f) = protocol.decode(bytes) {
+                let job = f.operation == Operation::RemoteEval && f.body.len() == 18;
+                let query = f.operation == Operation::Result && f.body.is_empty();
+                if !job && !query {
+                    continue;
+                }
+                if query && e.result.code == Code::Gas {
+                    assert_eq!(f.request_id, 257);
+                    assert!(e.result.payload.is_empty());
+                    continue;
+                }
+                assert_eq!(e.result.code, Code::Ok);
+                let id = u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap());
+                let service = w
+                    .state
+                    .service_events
+                    .iter()
+                    .find(|s| s.request_message_id == id)
+                    .unwrap();
+                assert!(service.diagnostic.is_none());
+                if job {
+                    jobs.push(f.request_id);
+                    assert_eq!(service.b_gas_charged, 24);
+                    if f.request_id == 257 {
+                        assert_eq!(f.body, &w.state.objects[JOB].bytes[1..19]);
+                    }
+                } else {
+                    queries.push(f.request_id);
+                    assert_eq!(service.b_gas_charged, 0);
+                }
+            }
+        }
+    }
+    assert_eq!(jobs, [256, 257]);
+
+    queries
+}
+
+#[path = "progress.rs"]
+mod progress;

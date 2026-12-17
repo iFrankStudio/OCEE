@@ -728,8 +728,12 @@ fn audit_frames(
 }
 
 fn setup(policy: &Policy<'_>) -> (World, Permit) {
+    setup_period(policy, Config::default().epoch_length)
+}
+fn setup_period(policy: &Policy<'_>, epoch_length: u64) -> (World, Permit) {
     let mut w = World::with_protocol(
         Config {
+            epoch_length,
             seed: 24,
             a_gas_per_epoch: 100000,
             ..Config::default()
