@@ -4531,3 +4531,7 @@ d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1ce
 
 cb0d1c0，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cold_reserve --nocapture 两项六条轨迹通过，替换过滤器为 metered_reserve 后旧版三项通过。cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、64 tick、每期失态，1440 A 五组前三期将无样本预留由 960 下调至 924 A，第四期开始探测，第 20–24 期完成，均无重查或重交，各 48 B。1321 A 六期停滞且先验未再下降。下一步检查长期暂停时单字节序号回绕后的恢复。G1 未过。
+
+### 2026-12-17 — E001 G1cf / G1cg
+
+fd74790，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cursor_rollover stable_cursor_ --nocapture（分两次过滤，共三项三轨迹），cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、64 tick，1321 A 257 期后 1440 A。旧图第 256 次打包报错，恢复仍反复探测 16。跳过无变化写入后低配额仅写三次，恢复第 17 期完成。有样本六期对照亦通过。下一轮检验后继任务接管已有游标。G1 未过。

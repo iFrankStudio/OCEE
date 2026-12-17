@@ -1289,3 +1289,201 @@ fn cold_reserve_floor() {
         1321,
     );
 }
+
+#[test]
+fn cursor_rollover() {
+    let pack = sequence(true, true, Recovery::ColdReserve);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, 18002);
+    pressure::grant(&mut w, START / 64, 1321);
+    pressure::grant(&mut w, START / 64 + 257, 1440);
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        copy.tick(None);
+    }
+    assert!(w == copy);
+    for round in 1..=261 {
+        w = pressure::reset_execution(&w);
+        let start = w.audit.len();
+        let (_, sends) = search_epoch(&mut w, &policy, &permit);
+        let writes: Vec<_> = w.audit[start..]
+            .iter()
+            .filter(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==DEFERRED))
+            .collect();
+        let cursor = &w.state.objects[DEFERRED];
+        if round % 50 == 0 || round >= 255 {
+            println!(
+                "rollover round={round} seq={} version={} sends={sends:?} writes={:?}",
+                cursor.bytes[1],
+                cursor.version,
+                writes.iter().map(|e| e.result.code).collect::<Vec<_>>()
+            );
+        }
+        assert_eq!(cursor.bytes[0], 16);
+        assert_eq!(cursor.version, (round - 1).min(254));
+        assert_eq!(cursor.bytes[1], round.min(255) as u8);
+        if round <= 255 {
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].result.code, Code::Ok);
+        } else {
+            assert!(writes.is_empty());
+            assert!(w.audit[start..]
+                .iter()
+                .any(|e| e.action.is_none() && e.result.code == Code::InvalidCode));
+        }
+        if round <= 257 {
+            assert!(sends.is_empty());
+        } else {
+            assert_eq!(sends.len(), 1);
+            assert_eq!(sends[0].0, 16);
+        }
+    }
+    assert_eq!(ledger(&w), [256]);
+}
+
+// Preserve the last durable candidate alongside the sequence and estimate.
+// A pause without a changed candidate or prior need not consume a version.
+pub(in super::super) fn stable_cursor(blocks: &mut Vec<Block>) {
+    // Inline the input length check into its sole predecessor to stay at
+    // 128 blocks. The same conditional still precedes the input digest.
+    let size = blocks.remove(blocks.iter().position(|x| x.id == "size_job").unwrap());
+    let entry = blocks.iter_mut().find(|x| x.id == "delimiter").unwrap();
+    assert!(matches!(&entry.terminator,Terminator::Jump{target,..} if target=="size_job"));
+    entry.instructions.extend([
+        i(80, Op::Len(INPUT)),
+        i(81, Op::ConstU32(52)),
+        i(82, Op::EqU32(80, 81)),
+    ]);
+    entry.terminator = size.terminator;
+    let Terminator::Branch { condition, .. } = &mut entry.terminator else {
+        unreachable!()
+    };
+    *condition = 82;
+
+    let load = blocks.iter_mut().find(|x| x.id == "load_cursor").unwrap();
+    edit(load, 14, Op::Concat(350, 8));
+    load.instructions.retain(|x| x.id != 13);
+    edit(
+        load,
+        20,
+        Op::ConstBytes {
+            hex: "10004b".into(),
+        },
+    );
+
+    let store = blocks.iter_mut().find(|x| x.id == "store_cursor").unwrap();
+    store.instructions.extend([
+        i(26, Op::Sub(6, 3)),
+        i(27, Op::ByteAt(350, 26)),
+        i(28, Op::Xor(27, 352)),
+        i(29, Op::Add(28, 24)),
+        i(30, Op::ConstU32(0)),
+        i(31, Op::EqU32(29, 30)),
+    ]);
+    let write = std::mem::replace(
+        &mut store.terminator,
+        branch(31, "pause", vec![5], "commit_cursor", vec![1, 5, 9]),
+    );
+    blocks.push(Block {
+        id: "commit_cursor".into(),
+        params: vec![b(1), b(5), n(9)],
+        instructions: vec![],
+        terminator: write,
+    });
+}
+fn stable_trial(pauses: u64, warm: bool) {
+    let pack = sequence(true, true, Recovery::StableCursor);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, 18002);
+    let first = START / 64;
+    if warm {
+        pressure::grant(&mut w, first, 1490);
+    }
+    pressure::grant(&mut w, first + u64::from(warm), 1321);
+    pressure::grant(&mut w, first + u64::from(warm) + pauses, 1440);
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        copy.tick(None);
+    }
+    assert!(w == copy);
+    let mut next = 16;
+    let mut saves = 0;
+    for round in 0..pauses + 18 {
+        w = pressure::reset_execution(&w);
+        let paused = (u64::from(warm)..u64::from(warm) + pauses).contains(&round);
+        let start = w.audit.len();
+        let before = w.state.objects.get(DEFERRED).cloned();
+        let (_, sends) = search_epoch(&mut w, &policy, &permit);
+        let writes: Vec<_> = w.audit[start..]
+            .iter()
+            .filter(|e| matches!(&e.action,Some(Action::Write{key,..}) if key==DEFERRED))
+            .collect();
+        let cursor = &w.state.objects[DEFERRED];
+        if paused {
+            assert!(sends.is_empty());
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(2))
+            );
+        } else if next <= 31 {
+            assert_eq!(sends.len(), 1);
+            assert_eq!(sends[0].0, next);
+            if next == 31 {
+                assert_eq!(w.state.objects[P1_ACK].version, 1);
+            }
+            next += 1;
+        } else {
+            assert!(sends.is_empty());
+        }
+        if (paused && !warm && round < 3) || (!sends.is_empty() && next <= 31) {
+            assert_eq!(writes.len(), 1);
+            assert_eq!(writes[0].result.code, Code::Ok);
+            assert_eq!(cursor.version, saves);
+            saves += 1;
+            assert_eq!(cursor.bytes[0], next);
+            assert_eq!(cursor.bytes[1], saves as u8);
+            if paused {
+                assert_eq!(cursor.bytes[2], 75 - 3 * saves as u8);
+            } else {
+                assert_eq!(u64::from(cursor.bytes[2]), sends[0].1 / 4);
+            }
+        } else {
+            assert!(writes.is_empty());
+            assert_eq!(Some(cursor), before.as_ref());
+        }
+        if round % 50 == 0 || round == pauses {
+            println!("stable round={round} saves={saves} next={next}");
+        }
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            assert_eq!(next, 32);
+            assert_eq!(ledger(&w), [256, 257]);
+            check_publication(&w, &policy, &permit);
+            println!(
+                "stable pauses={pauses} warm={warm} saves={saves} end={}",
+                w.state.step
+            );
+            return;
+        }
+    }
+    panic!("did not finish after grant restoration");
+}
+
+#[test]
+fn stable_cursor_warm() {
+    stable_trial(6, true);
+}
+
+#[test]
+fn stable_cursor_long() {
+    stable_trial(257, false);
+}

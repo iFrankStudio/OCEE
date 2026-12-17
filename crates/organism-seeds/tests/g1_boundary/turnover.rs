@@ -20,6 +20,7 @@ enum Recovery {
     Reserve,
     Metered(u32),
     ColdReserve,
+    StableCursor,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -457,6 +458,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::Reserve
                 | Recovery::Metered(_)
                 | Recovery::ColdReserve
+                | Recovery::StableCursor
         ) {
             uncertain::tagged(blocks);
         }
@@ -473,6 +475,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
             | Recovery::Reserve
             | Recovery::Metered(_)
             | Recovery::ColdReserve
+            | Recovery::StableCursor
     ) {
         epoch::fold_reserved(
             blocks,
@@ -483,19 +486,27 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                     | Recovery::Reserve
                     | Recovery::Metered(_)
                     | Recovery::ColdReserve
+                    | Recovery::StableCursor
             ),
         );
         if let Recovery::Cursor(stride) = recovery {
             epoch::progress::install(blocks, stride);
         } else if matches!(
             recovery,
-            Recovery::Budget | Recovery::Reserve | Recovery::Metered(_) | Recovery::ColdReserve
+            Recovery::Budget
+                | Recovery::Reserve
+                | Recovery::Metered(_)
+                | Recovery::ColdReserve
+                | Recovery::StableCursor
         ) {
             epoch::progress::budget_graph(blocks, recovery != Recovery::Budget);
             if let Recovery::Metered(base) = recovery {
                 epoch::progress::metered(blocks, base);
-            } else if recovery == Recovery::ColdReserve {
+            } else if matches!(recovery, Recovery::ColdReserve | Recovery::StableCursor) {
                 epoch::progress::cold_reserve(blocks);
+                if recovery == Recovery::StableCursor {
+                    epoch::progress::stable_cursor(blocks);
+                }
             }
         }
         epoch::rebuild_write(blocks, "evidence");
