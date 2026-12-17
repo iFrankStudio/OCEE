@@ -4523,3 +4523,7 @@ d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cc
 
 9e8b18b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- reserve_ balance_evidence_loss --nocapture 本地三项通过（旧图四路径、新图五路径及五组正常配额，目标 31 正常支有重合）。cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。协议 18002、64 tick，查前观察 819/820/999 A 暂停，1000 A 放行并存证，失态后均单查询、无重交、累计各 48 B。正常存证增加 35 A。下一步检验不同帧编码开销下的临界余量与连续低配额停滞。G1 未过。
+
+### 2026-12-17 — E001 G1cd
+
+5cdac83，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- metered_reserve --nocapture 本地三项通过（六主轨迹、八分支），cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、64 tick、期界失态。固定阈值在 1490 A 连停六期。v2 按发送回执调整至 924 或 928 A，恒定 1490 或首期 1490 后 1440 均第 17 期完成，无重复查询或工作。v1 临界重查反例保留。v2 恒定 1440 冷启动仍连停六期。下一步检验无历史样本时有下限的预留调整及跨种子安全性。G1 未过。
