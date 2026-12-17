@@ -502,19 +502,7 @@ fn position(
     assert!(ranges
         .iter()
         .any(|&(first, len, _)| first as usize + len == target as usize + 1));
-    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
-        assert_eq!(w.state.objects[key].version, 1);
-    }
-    assert_eq!(
-        &w.state.objects[VERSION_VALUE].bytes[1..],
-        &1504606843u32.to_le_bytes()
-    );
-    let mut second = pressure::cold_start(&w);
-    run(&mut second, &policy, &permit, true, VERSION_VALUE);
-    assert!(second.audit[w.audit.len()..]
-        .iter()
-        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
-    assert_eq!(second.state.service_events, w.state.service_events);
+    check_publication(&w, &policy, &permit);
     if adaptive {
         assert_eq!(
             ranges.iter().map(|r| r.1).sum::<usize>(),
@@ -522,6 +510,22 @@ fn position(
         );
     }
     (queries.len() - 1, ranges[0].1)
+}
+
+fn check_publication(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(w.state.objects[key].version, 1);
+    }
+    assert_eq!(
+        &w.state.objects[VERSION_VALUE].bytes[1..],
+        &1504606843u32.to_le_bytes()
+    );
+    let mut second = pressure::cold_start(w);
+    run(&mut second, policy, permit, true, VERSION_VALUE);
+    assert!(second.audit[w.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+    assert_eq!(second.state.service_events, w.state.service_events);
 }
 
 fn positions(pack: &Bundle, budget: u64, adaptive: bool) -> Vec<usize> {
@@ -706,4 +710,123 @@ fn balance_failed_save() {
     for fault in [(0, 995), (1, 998)] {
         assert_eq!(position(&pack, 170, 35, 3500, true, Some(fault)).0, 1);
     }
+}
+
+#[test]
+fn balance_evidence_loss() {
+    let pack = sequence(true, true, Recovery::Budget);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut root, permit) = paid_protocol(&policy, 64, 18002);
+    pressure::grant(&mut root, START / 64, 3500);
+    let mut replay = World::from_snapshot(&root.snapshot_json()).unwrap();
+    while root.state.step < START {
+        root.tick(None);
+        replay.tick(None);
+    }
+    let step = |w: &mut World, copy: &mut World| {
+        let r = policy.step(w, &permit).unwrap();
+        assert_eq!(r, policy.step(copy, &permit).unwrap());
+    };
+    for next in [21, 26, 31] {
+        assert!(root == replay);
+        root = pressure::reset_execution(&root);
+        replay = World::from_snapshot(&root.snapshot_json()).unwrap();
+        for _ in 0..64 {
+            step(&mut root, &mut replay);
+        }
+        assert_eq!(root.state.objects[DEFERRED].bytes[0], next);
+    }
+    assert!(root == replay);
+    assert_eq!(ledger(&root), [256]);
+    let epoch = root.state.step / 64;
+    let start = root.audit.len();
+    let finish = |mut w: World, name: &str, expected: &[u32], proof: &Action| {
+        let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+        while w.state.step < START + 6 * 64 && w.state.organisms[&ORGANISM_ID].last_return.is_none()
+        {
+            step(&mut w, &mut copy);
+        }
+        assert!(w == copy);
+        let queries = ledger(&w);
+        println!(
+            "evidence-case {name} queries={queries:?} end={}",
+            w.state.step
+        );
+        assert_eq!(queries, expected);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        let writes: Vec<_> = w.audit[start..]
+            .iter()
+            .filter(|e| {
+                e.result.code == Code::Ok
+                    && matches!(&e.action,Some(Action::Write{key,..}) if key==P1_ACK)
+            })
+            .collect();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].action.as_ref(), Some(proof));
+        check_publication(&w, &policy, &permit);
+    };
+
+    let mut control = pressure::reset_execution(&root);
+    replay = World::from_snapshot(&control.snapshot_json()).unwrap();
+    while control.state.objects[P1_ACK].version == 0 && control.state.step < (epoch + 1) * 64 {
+        step(&mut control, &mut replay);
+    }
+    assert!(control == replay);
+    assert_eq!(control.state.objects[P1_ACK].version, 1);
+    let proof = control.audit.last().unwrap().action.clone().unwrap();
+    assert_eq!(site(&control, &proof), Some(Evidence));
+    let low = 3500 - control.state.nodes[&NodeId::A].gas_available - 1;
+    println!(
+        "evidence-case grant={low} cost={}",
+        control.audit.last().unwrap().result.gas_charged
+    );
+    finish(control, "control", &[256, 257], &proof);
+
+    let boundary = |grant, status| {
+        let mut w = pressure::reset_execution(&root);
+        pressure::grant(&mut w, epoch, grant);
+        pressure::grant(&mut w, epoch + 1, 3500);
+        let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+        while w.state.step < (epoch + 1) * 64 {
+            step(&mut w, &mut copy);
+        }
+        assert!(w == copy);
+        assert_eq!(ledger(&w), [256, 257]);
+        let actions: Vec<_> = w.audit[start..]
+            .iter()
+            .filter_map(|e| site(&w, e.action.as_ref()?).map(|s| (s, e.result.code)))
+            .collect();
+        assert_eq!(actions, [(Query, Code::Ok), (Evidence, status)]);
+        for key in [DEFERRED, PENDING, COMPLETION, VERSION_VALUE] {
+            assert_eq!(w.state.objects[key], root.state.objects[key]);
+        }
+        w
+    };
+    let saved = boundary(low + 1, Code::Ok);
+    assert_eq!(saved.state.objects[P1_ACK].version, 1);
+    finish(
+        pressure::cold_start(&saved),
+        "saved-cold",
+        &[256, 257],
+        &proof,
+    );
+
+    let failed = boundary(low, Code::Gas);
+    assert_eq!(failed.state.objects[P1_ACK], root.state.objects[P1_ACK]);
+    let rejected = failed.audit[start..]
+        .iter()
+        .find(|e| e.action.as_ref() == Some(&proof))
+        .unwrap();
+    assert_eq!(rejected.result.gas_charged, 0);
+
+    let cold = pressure::cold_start(&failed);
+    finish(failed, "warm", &[256, 257], &proof);
+    finish(cold, "cold", &[256, 257, 257], &proof);
 }

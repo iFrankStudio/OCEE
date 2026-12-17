@@ -4515,3 +4515,7 @@ d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 
 118c8da，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_failed_save balance_positions cursor_positions balance_quota_response --nocapture。种子 170、64 tick，单期 995 / 998 A 分别触发首次创建 / 更新游标时 Gas，恢复 3500 A 后均仅重探一帧，无重复工作、有效查询或扣费，第五期完成。未覆盖连续短缺或命中后证据写失败，下一轮优先检验后者。G1 未过。
 本地定向四项十四条轨迹通过，其中两条为保存失败轨迹。
+
+### 2026-12-17 — E001 G1cb
+
+00dc52f，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_evidence_loss balance_failed_save balance_positions cursor_positions balance_quota_response --nocapture 本地五项通过，含新增四条共享前缀路径及既有十四条轨迹。C / Prefix，协议 18002、64 tick。第四期 1321 A 证据写失败，恢复 3500 A 后保留 VM 仅重写，失态则重查一次。1322 A 恰好写成功后失态无重查。各支均正确发布，未重交，累计各 48 B。单查询反例已保留。下一步检验查询前预留证据写入费用能否避免该窗口。G1 未过。
