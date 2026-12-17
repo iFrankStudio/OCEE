@@ -4543,3 +4543,7 @@ fd74790，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1ci
 
 19905ec，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- successor_cursor stable_cursor_warm balance_evidence_loss task_paid_recovery epoch_rebuild --nocapture 六项及全工作区 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、3500 A，后继任务边界三支中旧图 255 后停滞，新图两支通过。夹具由宿主付费写入构造，非 255 代任务。下一轮检查宽序号的冷启动开销。G1 未过。
+
+### 2026-12-17 — E001 G1cj / G1ck
+
+4bfdadf，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- wide_low --nocapture 一项三支及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。C / Prefix、18002、64 tick、1440 A，原双字节图冷启动停滞，减少额外拼接后第 20 期完成，序号 255 交接仍通过。下一轮检查未参与校准的目标与特殊编码开销。G1 未过。

@@ -23,6 +23,7 @@ enum Recovery {
     StableCursor,
     SharedCursor,
     WideCursor,
+    LeanCursor,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     let resolve = recovery != Recovery::Off;
@@ -474,20 +475,30 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                 | Recovery::StableCursor
                 | Recovery::SharedCursor
                 | Recovery::WideCursor
+                | Recovery::LeanCursor
         ) {
             epoch::progress::cold_reserve(blocks);
         }
         if matches!(
             recovery,
-            Recovery::StableCursor | Recovery::SharedCursor | Recovery::WideCursor
+            Recovery::StableCursor
+                | Recovery::SharedCursor
+                | Recovery::WideCursor
+                | Recovery::LeanCursor
         ) {
             epoch::progress::stable_cursor(blocks);
         }
-        if matches!(recovery, Recovery::SharedCursor | Recovery::WideCursor) {
+        if matches!(
+            recovery,
+            Recovery::SharedCursor | Recovery::WideCursor | Recovery::LeanCursor
+        ) {
             epoch::progress::shared_cursor(blocks);
         }
-        if recovery == Recovery::WideCursor {
+        if matches!(recovery, Recovery::WideCursor | Recovery::LeanCursor) {
             epoch::progress::wide_cursor(blocks);
+            if recovery == Recovery::LeanCursor {
+                epoch::progress::lean_cursor(blocks);
+            }
         }
         epoch::rebuild_write(blocks, "evidence");
         epoch::rebuild_write(blocks, "publish");
@@ -523,7 +534,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         .map(|(idx, b)| {
             (
                 b.id.clone(),
-                if recovery == Recovery::WideCursor {
+                if matches!(recovery, Recovery::WideCursor | Recovery::LeanCursor) {
                     // One ASCII letter or digit for the first 62 blocks.
                     let alphabet =
                         b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";

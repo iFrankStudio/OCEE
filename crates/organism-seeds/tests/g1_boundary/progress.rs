@@ -1655,7 +1655,7 @@ fn successor_trial(strategy: Recovery, saturated: bool) {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].result.code, Code::Ok);
         assert_eq!(w.state.objects[DEFERRED].version, prior.version + round);
-        if strategy == Recovery::WideCursor {
+        if matches!(strategy, Recovery::WideCursor | Recovery::LeanCursor) {
             let record = &w.state.objects[DEFERRED];
             assert_eq!(record.bytes.len(), 36);
             assert_eq!(
@@ -1725,4 +1725,88 @@ fn successor_cursor_wide() {
     successor_trial(Recovery::SharedCursor, true);
     successor_trial(Recovery::WideCursor, true);
     successor_trial(Recovery::WideCursor, false);
+}
+
+pub(in super::super) fn lean_cursor(blocks: &mut [Block]) {
+    let binding = blocks.iter_mut().find(|x| x.id == "binding").unwrap();
+    // Preserve the byte order in the digest, without copying input and
+    // proof into an intermediate buffer.
+    edit(binding, 10, literal(""));
+    edit(binding, 11, Op::Concat4(3, 31, 6, 10));
+    let load = blocks.iter_mut().find(|x| x.id == "load_cursor").unwrap();
+    load.instructions.retain(|x| x.id != 5);
+    edit(
+        load,
+        19,
+        Op::ConstBytes {
+            hex: "00000000".into(),
+        },
+    );
+    // The wide receipt is 37 bytes including its status. A legacy or
+    // missing receipt must not contribute a high byte.
+    edit(load, 26, Op::Sub(2, 25));
+    edit(load, 27, Op::ConstU32(3));
+    edit(load, 28, Op::ByteAt(6, 27));
+    edit(load, 29, Op::And(28, 26));
+}
+
+#[test]
+fn wide_low() {
+    low_trial(Recovery::WideCursor);
+    low_trial(Recovery::LeanCursor);
+    successor_trial(Recovery::LeanCursor, true);
+}
+fn low_trial(strategy: Recovery) {
+    let pack = sequence(true, true, strategy);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, 18002);
+    pressure::grant(&mut w, START / 64, 1440);
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        copy.tick(None);
+    }
+    assert!(w == copy);
+    let mut next = 16;
+    let mut idle = 0;
+    for epoch in 1..=24 {
+        w = pressure::reset_execution(&w);
+        let before = w.state.objects.get(DEFERRED).cloned();
+        let (balance, sends) = search_epoch(&mut w, &policy, &permit);
+        let cursor = &w.state.objects[DEFERRED];
+        println!(
+            "wide-low epoch={epoch} next={next} balance={balance:?} sends={sends:?} cursor={:?}",
+            &cursor.bytes[..4]
+        );
+        if !sends.is_empty() {
+            assert_eq!(sends.len(), 1);
+            assert_eq!(sends[0].0, next);
+            next += 1;
+        }
+        if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+            assert!(strategy == Recovery::LeanCursor);
+            assert_eq!(epoch, 20);
+            assert_eq!(next, 32);
+            assert_eq!(ledger(&w), [256, 257]);
+            check_publication(&w, &policy, &permit);
+            return;
+        }
+        if sends.is_empty() && Some(cursor) == before.as_ref() {
+            assert!(balance.unwrap() < 660 + 4 * u64::from(cursor.bytes[3]));
+            idle += 1;
+            if idle == 3 {
+                break;
+            }
+        } else {
+            idle = 0;
+        }
+    }
+    assert!(strategy == Recovery::WideCursor);
+    assert_eq!(idle, 3);
+    assert_eq!(next, 16);
+    assert_eq!(ledger(&w), [256]);
 }
