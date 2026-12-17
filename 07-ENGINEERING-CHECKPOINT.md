@@ -4519,3 +4519,7 @@ d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cb
 
 00dc52f，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_evidence_loss balance_failed_save balance_positions cursor_positions balance_quota_response --nocapture 本地五项通过，含新增四条共享前缀路径及既有十四条轨迹。C / Prefix，协议 18002、64 tick。第四期 1321 A 证据写失败，恢复 3500 A 后保留 VM 仅重写，失态则重查一次。1322 A 恰好写成功后失态无重查。各支均正确发布，未重交，累计各 48 B。单查询反例已保留。下一步检验查询前预留证据写入费用能否避免该窗口。G1 未过。
+
+### 2026-12-17 — E001 G1cc
+
+9e8b18b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- reserve_ balance_evidence_loss --nocapture 本地三项通过（旧图四路径、新图五路径及五组正常配额，目标 31 正常支有重合）。cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。协议 18002、64 tick，查前观察 819/820/999 A 暂停，1000 A 放行并存证，失态后均单查询、无重交、累计各 48 B。正常存证增加 35 A。下一步检验不同帧编码开销下的临界余量与连续低配额停滞。G1 未过。

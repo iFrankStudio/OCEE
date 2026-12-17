@@ -552,7 +552,7 @@ fn cursor_positions() {
 
 // Use the VM's public Observe payload. Only checkpoint when the pending
 // result search has no durable receipt. Never use a cursor as an answer.
-pub(in super::super) fn budget_graph(blocks: &mut Vec<Block>) {
+pub(in super::super) fn budget_graph(blocks: &mut Vec<Block>, reserve: bool) {
     install(blocks, 8);
     // Fold two adjacent pairs of checks without changing either failure edge.
     blocks.retain(|b| !matches!(b.id.as_str(), "result_opcode" | "result_check"));
@@ -617,6 +617,28 @@ pub(in super::super) fn budget_graph(blocks: &mut Vec<Block>) {
     };
     for (args, reg) in [(true_args, 14), (false_args, 15)] {
         *args.iter_mut().find(|r| **r == 350).unwrap() = reg;
+    }
+    if reserve {
+        // Reuse the post-miss Observe before the first probe too. Feed the
+        // predecessor so result_increment checks the original candidate.
+        let Terminator::Branch {
+            if_true,
+            true_args,
+            if_false,
+            false_args,
+            ..
+        } = &mut load.terminator
+        else {
+            unreachable!()
+        };
+        for (edge, args, reg) in [(if_true, true_args, 16), (if_false, false_args, 17)] {
+            assert_eq!(edge, "result_scan");
+            *edge = "result_increment".into();
+            assert_eq!(args.pop(), Some(9600));
+            let candidate = args.last_mut().unwrap();
+            load.instructions.push(i(reg, Op::Sub(*candidate, 1)));
+            *candidate = reg;
+        }
     }
     let inc = blocks
         .iter_mut()
@@ -714,7 +736,16 @@ fn balance_failed_save() {
 
 #[test]
 fn balance_evidence_loss() {
-    let pack = sequence(true, true, Recovery::Budget);
+    evidence_recovery(Recovery::Budget);
+}
+
+#[test]
+fn reserve_before_query() {
+    evidence_recovery(Recovery::Reserve);
+}
+
+fn evidence_recovery(strategy: Recovery) {
+    let pack = sequence(true, true, strategy);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -789,7 +820,7 @@ fn balance_evidence_loss() {
     );
     finish(control, "control", &[256, 257], &proof);
 
-    let boundary = |grant, status| {
+    let fourth_epoch = |grant| {
         let mut w = pressure::reset_execution(&root);
         pressure::grant(&mut w, epoch, grant);
         pressure::grant(&mut w, epoch + 1, 3500);
@@ -798,6 +829,61 @@ fn balance_evidence_loss() {
             step(&mut w, &mut copy);
         }
         assert!(w == copy);
+        w
+    };
+
+    if strategy == Recovery::Reserve {
+        for (grant, balance) in [(1321, 819), (1322, 820), (1501, 999), (1502, 1000)] {
+            let w = fourth_epoch(grant);
+            let tail = &w.audit[start..];
+            let observed = tail
+                .iter()
+                .find(|e| matches!(e.action, Some(Action::Observe { .. })))
+                .unwrap();
+            let view: serde_json::Value = serde_json::from_slice(&observed.result.payload).unwrap();
+            println!("reserve grant={grant} view={view}");
+            assert_eq!(view[1].as_u64(), Some(balance));
+            if balance == 1000 {
+                let query = tail
+                    .iter()
+                    .find(|e| matches!(e.action, Some(Action::Send { .. })))
+                    .unwrap();
+                assert!(observed.step < query.step);
+                assert_eq!(site(&w, query.action.as_ref().unwrap()), Some(Query));
+                assert_eq!(ledger(&w), [256, 257]);
+                assert_eq!(w.state.objects[P1_ACK].version, 1);
+                assert_eq!(w.state.objects[DEFERRED], root.state.objects[DEFERRED]);
+                assert!(tail
+                    .iter()
+                    .any(|e| e.action.as_ref() == Some(&proof) && e.result.code == Code::Ok));
+            } else {
+                assert!(tail
+                    .iter()
+                    .all(|e| !matches!(e.action, Some(Action::Send { .. }))));
+                assert_eq!(
+                    w.state.organisms[&ORGANISM_ID].last_return,
+                    Some(Value::U32(2))
+                );
+                assert_eq!(w.state.objects[DEFERRED].bytes[0], 31);
+                assert_eq!(
+                    w.state.objects[DEFERRED].version,
+                    root.state.objects[DEFERRED].version + 1
+                );
+                for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+                    assert_eq!(w.state.objects[key], root.state.objects[key]);
+                }
+            }
+            finish(
+                pressure::cold_start(&w),
+                "reserved-cold",
+                &[256, 257],
+                &proof,
+            );
+        }
+        return;
+    }
+    let boundary = |grant, status| {
+        let w = fourth_epoch(grant);
         assert_eq!(ledger(&w), [256, 257]);
         let actions: Vec<_> = w.audit[start..]
             .iter()
@@ -829,4 +915,10 @@ fn balance_evidence_loss() {
     let cold = pressure::cold_start(&failed);
     finish(failed, "warm", &[256, 257], &proof);
     finish(cold, "cold", &[256, 257, 257], &proof);
+}
+
+#[test]
+fn reserve_positions() {
+    let pack = sequence(true, true, Recovery::Reserve);
+    assert_eq!(positions(&pack, 3500, true), [1; 5]);
 }
