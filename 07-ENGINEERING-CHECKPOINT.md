@@ -4494,3 +4494,7 @@ f960870，见 G1-STREAM 保存下一候选。RUST_MIN_STACK=16777216，cargo tes
 ### 2026-12-17 — E001 G1bv
 
 079335e，见 G1-STREAM 保存间隔。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_spacing --nocapture 一项两支复现反例。C / Prefix / 24，64 tick、3500 A，间隔 8 连续 16 期未推进，间隔 4 第 14 期完成，但有效查询两次，累计 48 B。下一轮调整间隔验证完成期余量。G1 未过。
+
+### 2026-12-17 — E001 G1bw
+
+064b936，见 G1-STREAM 第五个候选与保存余量。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_ epoch_cold_chain permissions rejected_send_p1 --nocapture 六项及 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，64 tick、3500 A，间隔 5 第 11 期单查询完成，间隔 4 第 14 期重复查询，间隔 8 在 16 期内未完成，均无重交或重复扣费。间隔为事后选择。下一步检验不同目标位置与后继任务复用。G1 未过。

@@ -16,6 +16,7 @@ fn repeat(
     permit: &Permit,
     budget: u64,
     reset: bool,
+    spacing: Option<u32>,
     expected: Expect,
 ) {
     let success = expected != Expect::Stalled;
@@ -71,26 +72,29 @@ fn repeat(
             .collect();
         let org = &w.state.organisms[&ORGANISM_ID];
         println!(
-            "period budget={budget} reset={reset} k={k} step={} sends={} progress={:?} return={:?}",
+            "period spacing={spacing:?} budget={budget} reset={reset} k={k} step={} sends={} progress={:?} return={:?}",
             w.state.step,
             sends.len(),
             w.state.objects.get(DEFERRED).map(|o| o.version),
             org.last_return
         );
-        if success && reset {
+        if success && reset && sends.is_empty() {
+            assert_eq!(w.state.objects[P1_ACK].version, 1);
+            assert_eq!(org.last_return, Some(Value::U32(1)));
+        } else if success && reset {
             let first = opcode(&sends[0], None).unwrap();
             assert_eq!(first, saved.unwrap_or(16));
             let obj = &w.state.objects[DEFERRED];
             let next = obj.bytes[0];
             let observed: Vec<_> = sends.iter().map(|f| opcode(f, None).unwrap()).collect();
-            let stride = if period == 64 {
+            let stride = u64::from(spacing.unwrap());
+            if period == 64 {
                 let last = *observed.last().unwrap();
                 assert_eq!(observed, (first..=last).collect::<Vec<_>>());
                 assert!(next <= last + 1);
                 if org.last_return.is_some() {
                     assert_eq!(last, 70);
                 }
-                4
             } else {
                 let (lo, hi, resume) = [(16u8, 45u8, 40u8), (40, 69, 64), (64, 70, 64)][k];
                 assert_eq!(observed, (lo..=hi).collect::<Vec<_>>());
@@ -98,8 +102,7 @@ fn repeat(
                 if org.last_return.is_some() {
                     assert_eq!(k, 2);
                 }
-                8
-            };
+            }
             if org.last_return.is_none() {
                 assert!(next > first);
             }
@@ -183,6 +186,7 @@ fn repeated_epoch_baseline() {
                     a,
                     budget,
                     reset,
+                    None,
                     if reset { Expect::Stalled } else { Expect::Once },
                 )
             });
@@ -193,7 +197,7 @@ fn repeated_epoch_baseline() {
 // The cursor is a hint, never a receipt. Only empty evidence marks an
 // unresolved claim. The input is automatically threaded by sequence().
 pub(in super::super) fn install(blocks: &mut Vec<Block>, stride: u32) {
-    assert!(matches!(stride, 4 | 8));
+    assert!(matches!(stride, 4 | 5 | 8));
     let scan = blocks.iter_mut().find(|b| b.id == "result_scan").unwrap();
     let params = scan.params.clone();
     // The spare byte vector accepts a write receipt, or a dummy on a direct
@@ -248,9 +252,18 @@ pub(in super::super) fn install(blocks: &mut Vec<Block>, stride: u32) {
     assert_eq!(args.last(), Some(&534));
     let mut skip = args.clone();
     skip.push(9600);
+    // For a non-divisor of the first candidate, subtract the phase
+    // before testing the boundary. Floor division still counts groups.
+    let position = if 16 % stride == 0 {
+        534
+    } else {
+        inc.instructions
+            .extend([i(7, Op::ConstU32(16 % stride)), i(8, Op::Sub(534, 7))]);
+        8
+    };
     inc.instructions.extend([
         i(1, Op::ConstU32(stride)),
-        i(2, Op::Mod(534, 1)),
+        i(2, Op::Mod(position, 1)),
         i(3, Op::Len(9600)),
         i(4, Op::Add(2, 3)),
         i(5, Op::ConstU32(0)),
@@ -303,6 +316,7 @@ fn repeated_epoch_cursor() {
                     a,
                     budget,
                     reset,
+                    Some(8),
                     if budget == 14000 {
                         Expect::Once
                     } else {
@@ -317,7 +331,7 @@ fn repeated_epoch_cursor() {
 #[test]
 fn repeated_epoch_spacing() {
     std::thread::scope(|scope| {
-        for stride in [4, 8] {
+        for stride in [4, 5, 8] {
             scope.spawn(move || {
                 let pack = sequence(true, true, Recovery::Cursor(stride));
                 let policy = Policy {
@@ -332,7 +346,10 @@ fn repeated_epoch_spacing() {
                     &permit,
                     3500,
                     true,
-                    if stride == 4 {
+                    Some(stride),
+                    if stride == 5 {
+                        Expect::Once
+                    } else if stride == 4 {
                         Expect::Refetch
                     } else {
                         Expect::Stalled
