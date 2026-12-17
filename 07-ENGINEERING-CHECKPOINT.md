@@ -4502,3 +4502,7 @@ f960870，见 G1-STREAM 保存下一候选。RUST_MIN_STACK=16777216，cargo tes
 ### 2026-12-17 — E001 G1bx
 
 cffb62c，见 G1-STREAM 相邻目标。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cursor_positions --nocapture，五组协议种子、64 tick、3500 A，全完成但两支重复有效查询，累计均 48 B。下一轮按 Observe 可见配额决定暂停。G1 未过。
+
+### 2026-12-17 — E001 G1by
+
+d62bfcb，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- balance_positions cursor_positions --nocapture 两项十条轨迹通过。C / Prefix，64 tick、3500 A，低于 1000 A 暂停。五支均第四期完成，重复有效查询由两支降至零，每支累计 48 B。下一轮改变配额检验暂停位置。G1 未过。

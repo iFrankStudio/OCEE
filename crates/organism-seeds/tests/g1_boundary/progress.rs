@@ -361,7 +361,7 @@ fn repeated_epoch_spacing() {
 }
 
 // Protocol seed and expected target are fixture and audit inputs only.
-fn position(pack: &Bundle, seed: u64, target: u8, budget: u64) -> usize {
+fn position(pack: &Bundle, seed: u64, target: u8, budget: u64, adaptive: bool) -> usize {
     let policy = Policy {
         bundle: pack,
         group: Group::C,
@@ -389,7 +389,10 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64) -> usize {
                 r.code,
                 Code::Ok | Code::Conflict | Code::Empty | Code::NotFound | Code::Gas
             ));
-            if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+            if matches!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(0 | 1))
+            ) {
                 break;
             }
         }
@@ -406,11 +409,36 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64) -> usize {
             .collect();
         let next = w.state.objects.get(DEFERRED).map_or(16, |o| o.bytes[0]);
         ranges.push((first, frames.len(), next));
+        if adaptive && !frames.contains(&target) && w.state.objects[P1_ACK].version == 0 {
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(2))
+            );
+            let tail = &w.audit[start..];
+            let writes: Vec<_> = tail
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| matches!(&e.action,Some(Action::Write{key,..}) if key==DEFERRED))
+                .collect();
+            assert_eq!(writes.len(), 1);
+            let (at, e) = writes[0];
+            assert_eq!(e.result.code, Code::Ok);
+            assert!(matches!(tail[at - 1].action, Some(Action::Observe { .. })));
+            let view: serde_json::Value =
+                serde_json::from_slice(&tail[at - 1].result.payload).unwrap();
+            assert!(view[1].as_u64().unwrap() < 1000);
+            assert!(tail[at + 1..].iter().all(|e| e.action.is_none()));
+            assert_eq!(next, first + frames.len() as u8);
+            assert_eq!(w.state.objects[DEFERRED].version + 1, ranges.len() as u64);
+        }
         if let Some(&last) = frames.last() {
             assert_eq!(frames, (first..=last).collect::<Vec<_>>());
             assert!(last <= target && next <= last + 1);
         }
-        if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+        if matches!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(0 | 1))
+        ) {
             break;
         }
         assert!(
@@ -445,12 +473,14 @@ fn position(pack: &Bundle, seed: u64, target: u8, budget: u64) -> usize {
     queries.len() - 1
 }
 
-fn positions(pack: &Bundle, budget: u64) -> Vec<usize> {
+fn positions(pack: &Bundle, budget: u64, adaptive: bool) -> Vec<usize> {
     std::thread::scope(|scope| {
         [18002, 21205, 30077, 64518, 170]
             .into_iter()
             .enumerate()
-            .map(|(k, seed)| scope.spawn(move || position(pack, seed, 31 + k as u8, budget)))
+            .map(|(k, seed)| {
+                scope.spawn(move || position(pack, seed, 31 + k as u8, budget, adaptive))
+            })
             .collect::<Vec<_>>()
             .into_iter()
             .map(|h| h.join().unwrap())
@@ -461,6 +491,149 @@ fn positions(pack: &Bundle, budget: u64) -> Vec<usize> {
 #[test]
 fn cursor_positions() {
     let pack = sequence(true, true, Recovery::Cursor(5));
-    let counts = positions(&pack, 3500);
+    let counts = positions(&pack, 3500, false);
     assert_eq!(counts, [2, 2, 1, 1, 1]);
+}
+
+// Use the VM's public Observe payload. Only checkpoint when the pending
+// result search has no durable receipt. Never use a cursor as an answer.
+pub(in super::super) fn budget_graph(blocks: &mut Vec<Block>) {
+    install(blocks, 8);
+    // Fold two adjacent pairs of checks without changing either failure edge.
+    blocks.retain(|b| !matches!(b.id.as_str(), "result_opcode" | "result_check"));
+    let kind = blocks.iter_mut().find(|b| b.id == "result_kind").unwrap();
+    kind.instructions.pop();
+    kind.instructions.extend([
+        i(478, Op::ByteAt(473, 9103)),
+        i(479, Op::Xor(478, 472)),
+        i(480, Op::Xor(475, 476)),
+        i(481, Op::Add(479, 480)),
+        i(482, Op::ConstU32(0)),
+        i(477, Op::EqU32(481, 482)),
+    ]);
+    for (from, to) in [
+        ("result_kind", "result_status"),
+        ("result_status", "result_id"),
+    ] {
+        let block = blocks.iter_mut().find(|b| b.id == from).unwrap();
+        let Terminator::Branch { if_true, .. } = &mut block.terminator else {
+            unreachable!()
+        };
+        *if_true = to.into();
+    }
+    let id = blocks.iter_mut().find(|b| b.id == "result_id").unwrap();
+    id.instructions.pop();
+    id.instructions.extend([
+        i(518, Op::XorFold(513)),
+        i(519, Op::PackByte(518)),
+        i(520, Op::PackByte(511)),
+        i(521, Op::Concat(515, 519)),
+        i(522, Op::Concat(516, 520)),
+        i(517, Op::EqBytes(521, 522)),
+    ]);
+
+    // Append the sequence number to the scratch copy of HELLO after its
+    // checksum has already been measured. Probes use only its first 4 bytes.
+    let load = blocks.iter_mut().find(|b| b.id == "load_cursor").unwrap();
+    load.instructions = vec![
+        i(1, Op::ConstU32(1)),
+        i(2, Op::ConstU32(0)),
+        i(4, Op::PackByte(2)),
+        i(5, Op::Concat(4, 4)),
+        i(6, Op::Concat(890, 5)),
+        i(3, Op::ByteAt(6, 1)),
+        i(7, Op::ConstU32(2)),
+        i(8, Op::Slice(6, 1, 7)),
+        i(9, Op::Concat(INPUT, 8)),
+        i(11, Op::Sha256(9)),
+        i(12, Op::Concat4(4, 8, 11, 9600)),
+        i(10, Op::EqBytes(12, 890)),
+        i(13, Op::Slice(6, 7, 1)),
+        i(14, Op::Concat(350, 13)),
+        i(15, Op::Concat(350, 4)),
+    ];
+    let Terminator::Branch {
+        true_args,
+        false_args,
+        ..
+    } = &mut load.terminator
+    else {
+        unreachable!()
+    };
+    for (args, reg) in [(true_args, 14), (false_args, 15)] {
+        *args.iter_mut().find(|r| **r == 350).unwrap() = reg;
+    }
+    let inc = blocks
+        .iter_mut()
+        .find(|b| b.id == "result_increment")
+        .unwrap();
+    inc.instructions.truncate(2);
+    let Terminator::Branch { true_args, .. } = &inc.terminator else {
+        unreachable!()
+    };
+    inc.terminator = Terminator::Yield {
+        call: WorldCall::Observe,
+        args: vec![],
+        next: "balance".into(),
+        next_args: true_args.clone(),
+    };
+    let store = blocks.iter_mut().find(|b| b.id == "store_cursor").unwrap();
+    let mut params = store.params.clone();
+    let args: Vec<_> = params.iter().map(|p| p.id).collect();
+    let mut skip = args.clone();
+    skip.push(9600);
+    params.push(b(890));
+    store.instructions = vec![
+        i(1, literal(DEFERRED)),
+        i(2, Op::PackByte(352)),
+        i(3, Op::ConstU32(1)),
+        i(4, Op::Len(350)),
+        i(6, Op::Sub(4, 3)),
+        i(7, Op::ByteAt(350, 6)),
+        i(9, Op::Sub(7, 3)),
+        i(8, Op::Add(7, 3)),
+        i(10, Op::PackByte(8)),
+        i(11, Op::Concat(2, 10)),
+        i(12, Op::Concat(INPUT, 11)),
+        i(13, Op::Sha256(12)),
+        i(5, Op::Concat(11, 13)),
+    ];
+    store.terminator = Terminator::Yield {
+        call: WorldCall::Write,
+        args: vec![1, 5, 9],
+        next: "pause".into(),
+        next_args: vec![],
+    };
+    blocks.push(Block {
+        id: "pause".into(),
+        params: vec![b(30)],
+        instructions: vec![i(1, Op::ConstU32(2))],
+        terminator: Terminator::Return { value: 1 },
+    });
+    blocks.push(Block {
+        id: "balance".into(),
+        params,
+        instructions: vec![
+            i(1, literal("payload")),
+            i(2, Op::JsonFieldBytes(890, 1)),
+            i(3, Op::ConstU32(1)),
+            i(4, Op::JsonIndex(2, 3)),
+            i(5, Op::Len(4)),
+            // One to three decimal digits all require the same pause.
+            i(6, Op::ConstU32(4)),
+            i(7, Op::Div(5, 6)),
+            i(8, Op::Len(9600)),
+            i(9, Op::Add(7, 8)),
+            i(11, Op::ConstU32(0)),
+            i(10, Op::EqU32(9, 11)),
+        ],
+        terminator: branch(10, "store_cursor", args, "result_scan", skip),
+    });
+}
+
+#[test]
+fn balance_positions() {
+    let pack = sequence(true, true, Recovery::Budget);
+    let counts = positions(&pack, 3500, true);
+    assert_eq!(counts, [1; 5]);
 }
