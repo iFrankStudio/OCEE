@@ -359,3 +359,108 @@ fn repeated_epoch_spacing() {
         }
     });
 }
+
+// Protocol seed and expected target are fixture and audit inputs only.
+fn position(pack: &Bundle, seed: u64, target: u8, budget: u64) -> usize {
+    let policy = Policy {
+        bundle: pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (mut w, permit) = paid_protocol(&policy, 64, seed);
+    assert!(w.state.step < START);
+    pressure::grant(&mut w, START / 64, budget);
+    let mut replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < START {
+        w.tick(None);
+        replay.tick(None);
+    }
+    let mut ranges = vec![];
+    for _ in 0..8 {
+        assert!(w == replay);
+        w = pressure::reset_execution(&w);
+        replay = World::from_snapshot(&w.snapshot_json()).unwrap();
+        let start = w.audit.len();
+        let first = w.state.objects.get(DEFERRED).map_or(16, |o| o.bytes[0]);
+        for _ in 0..64 {
+            let r = policy.step(&mut w, &permit).unwrap();
+            assert_eq!(r, policy.step(&mut replay, &permit).unwrap());
+            assert!(matches!(
+                r.code,
+                Code::Ok | Code::Conflict | Code::Empty | Code::NotFound | Code::Gas
+            ));
+            if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+                break;
+            }
+        }
+        assert!(w == replay);
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, budget);
+        let frames: Vec<_> = w.audit[start..]
+            .iter()
+            .filter_map(|e| match &e.action {
+                Some(Action::Send { bytes, .. }) if e.result.code == Code::Ok => {
+                    Some(opcode(bytes, None).unwrap())
+                }
+                _ => None,
+            })
+            .collect();
+        let next = w.state.objects.get(DEFERRED).map_or(16, |o| o.bytes[0]);
+        ranges.push((first, frames.len(), next));
+        if let Some(&last) = frames.last() {
+            assert_eq!(frames, (first..=last).collect::<Vec<_>>());
+            assert!(last <= target && next <= last + 1);
+        }
+        if w.state.organisms[&ORGANISM_ID].last_return.is_some() {
+            break;
+        }
+        assert!(
+            next > first || w.state.objects[P1_ACK].version == 1,
+            "seed={seed} {ranges:?}"
+        );
+    }
+    let queries = ledger(&w);
+    println!("matrix seed={seed} target={target} budget={budget} ranges={ranges:?} queries={queries:?} end={}",w.state.step);
+    assert_eq!(
+        w.state.organisms[&ORGANISM_ID].last_return,
+        Some(Value::U32(1))
+    );
+    assert_eq!(queries[0], 256);
+    assert!(queries.len() > 1 && queries[1..].iter().all(|&id| id == 257));
+    assert!(ranges
+        .iter()
+        .any(|&(first, len, _)| first as usize + len == target as usize + 1));
+    for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+        assert_eq!(w.state.objects[key].version, 1);
+    }
+    assert_eq!(
+        &w.state.objects[VERSION_VALUE].bytes[1..],
+        &1504606843u32.to_le_bytes()
+    );
+    let mut second = pressure::cold_start(&w);
+    run(&mut second, &policy, &permit, true, VERSION_VALUE);
+    assert!(second.audit[w.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+    assert_eq!(second.state.service_events, w.state.service_events);
+    queries.len() - 1
+}
+
+fn positions(pack: &Bundle, budget: u64) -> Vec<usize> {
+    std::thread::scope(|scope| {
+        [18002, 21205, 30077, 64518, 170]
+            .into_iter()
+            .enumerate()
+            .map(|(k, seed)| scope.spawn(move || position(pack, seed, 31 + k as u8, budget)))
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect()
+    })
+}
+
+#[test]
+fn cursor_positions() {
+    let pack = sequence(true, true, Recovery::Cursor(5));
+    let counts = positions(&pack, 3500);
+    assert_eq!(counts, [2, 2, 1, 1, 1]);
+}

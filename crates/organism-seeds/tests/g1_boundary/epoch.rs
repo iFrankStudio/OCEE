@@ -40,7 +40,10 @@ fn paid(policy: &Policy<'_>) -> (World, Permit) {
     paid_period(policy, Config::default().epoch_length)
 }
 fn paid_period(policy: &Policy<'_>, period: u64) -> (World, Permit) {
-    let (mut w, permit) = setup_period(policy, period);
+    paid_protocol(policy, period, 24)
+}
+fn paid_protocol(policy: &Policy<'_>, period: u64, seed: u64) -> (World, Permit) {
+    let (mut w, permit) = setup_protocol(policy, period, seed);
     run(&mut w, policy, &permit, true, VERSION_VALUE);
     audit_job(&w, 0, 0, 0, VERSION_VALUE);
     let data = input(&w.state.objects[JOB].bytes[1..19], 1, 10);

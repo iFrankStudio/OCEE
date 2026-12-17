@@ -735,6 +735,9 @@ fn setup(policy: &Policy<'_>) -> (World, Permit) {
     setup_period(policy, Config::default().epoch_length)
 }
 fn setup_period(policy: &Policy<'_>, epoch_length: u64) -> (World, Permit) {
+    setup_protocol(policy, epoch_length, 24)
+}
+fn setup_protocol(policy: &Policy<'_>, epoch_length: u64, seed: u64) -> (World, Permit) {
     let mut w = World::with_protocol(
         Config {
             epoch_length,
@@ -743,7 +746,7 @@ fn setup_period(policy: &Policy<'_>, epoch_length: u64) -> (World, Permit) {
             ..Config::default()
         },
         Family::P1,
-        24,
+        seed,
     );
     let service = w.state.protocol_service.as_mut().unwrap();
     service.protocol = service

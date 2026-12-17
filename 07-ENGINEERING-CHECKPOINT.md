@@ -4498,3 +4498,7 @@ f960870，见 G1-STREAM 保存下一候选。RUST_MIN_STACK=16777216，cargo tes
 ### 2026-12-17 — E001 G1bw
 
 064b936，见 G1-STREAM 第五个候选与保存余量。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_ epoch_cold_chain permissions rejected_send_p1 --nocapture 六项及 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，64 tick、3500 A，间隔 5 第 11 期单查询完成，间隔 4 第 14 期重复查询，间隔 8 在 16 期内未完成，均无重交或重复扣费。间隔为事后选择。下一步检验不同目标位置与后继任务复用。G1 未过。
+
+### 2026-12-17 — E001 G1bx
+
+cffb62c，见 G1-STREAM 相邻目标。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- cursor_positions --nocapture，五组协议种子、64 tick、3500 A，全完成但两支重复有效查询，累计均 48 B。下一轮按 Observe 可见配额决定暂停。G1 未过。
