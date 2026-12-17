@@ -26,6 +26,7 @@ fn repeat(
             w = pressure::reset_execution(&w);
             replay = World::from_snapshot(&w.snapshot_json()).unwrap();
         }
+        let saved = w.state.objects.get(DEFERRED).map(|o| o.bytes[0]);
         let start = w.audit.len();
         for _ in 0..PERIOD {
             let r = policy.step(&mut w, permit).unwrap();
@@ -65,6 +66,30 @@ fn repeat(
             w.state.objects.get(DEFERRED).map(|o| o.version),
             org.last_return
         );
+        if success && reset {
+            let first = opcode(&sends[0], None).unwrap();
+            assert_eq!(first, saved.unwrap_or(16));
+            let obj = &w.state.objects[DEFERRED];
+            let next = obj.bytes[0];
+            let (lo, hi, resume) = [(16u8, 45u8, 40u8), (40, 69, 64), (64, 70, 64)][k];
+            let observed: Vec<_> = sends.iter().map(|f| opcode(f, None).unwrap()).collect();
+            assert_eq!(observed, (lo..=hi).collect::<Vec<_>>());
+            assert_eq!(next, resume);
+            if org.last_return.is_none() {
+                assert!(next > first);
+            } else {
+                assert_eq!(k, 2);
+            }
+            let mut data = vec![0];
+            data.extend_from_slice(&w.state.objects[JOB].bytes);
+            data.push(next);
+            assert_eq!(obj.bytes[1..], Sha256::digest(data)[..]);
+            assert_eq!(u64::from(next), 24 + 8 * obj.version);
+            println!(
+                "cursor first={first} next={next} last={:?}",
+                opcode(sends.last().unwrap(), None)
+            );
+        }
         prefixes.push(sends);
         if org.vm_continuation.as_ref().unwrap().finished {
             break;
@@ -118,6 +143,116 @@ fn repeated_epoch_baseline() {
         for (budget, reset) in [(563, true), (14000, true), (14000, false)] {
             let (w, p, a) = (&root, &policy, &permit);
             scope.spawn(move || repeat(w, p, a, budget, reset, !reset));
+        }
+    });
+}
+
+// The cursor is a hint, never a receipt. Only empty evidence marks an
+// unresolved claim. The input is automatically threaded by sequence().
+pub(in super::super) fn install(blocks: &mut Vec<Block>) {
+    let scan = blocks.iter_mut().find(|b| b.id == "result_scan").unwrap();
+    let params = scan.params.clone();
+    // The spare byte vector accepts a write receipt, or a dummy on a direct
+    // edge. Failed checkpoint writes cannot advance the durable position.
+    scan.params.push(b(890));
+    let mut direct: Vec<_> = params.iter().map(|p| p.id).collect();
+    let index = direct.len() - 1;
+    direct.push(9600);
+    let mut restored = direct.clone();
+    restored[index] = 3;
+    let mut incoming = params.clone();
+    incoming.push(b(890));
+    let end = blocks.iter_mut().find(|b| b.id == "s343_end").unwrap();
+    let Terminator::Jump { target, args } = &end.terminator else {
+        unreachable!()
+    };
+    assert_eq!(target, "result_scan");
+    end.instructions.push(i(890, literal(DEFERRED)));
+    end.terminator = Terminator::Yield {
+        call: WorldCall::ReadBinary,
+        args: vec![890],
+        next: "load_cursor".into(),
+        next_args: args.clone(),
+    };
+    // Binary reads always have a tag, even for a missing object. Exact
+    // comparison rejects wrong length, stale input, or a nonempty receipt.
+    blocks.push(Block {
+        id: "load_cursor".into(),
+        params: incoming,
+        instructions: vec![
+            i(1, Op::ConstU32(1)),
+            i(2, Op::ConstU32(0)),
+            i(4, Op::PackByte(2)),
+            i(5, Op::Concat(890, 4)),
+            i(3, Op::ByteAt(5, 1)),
+            i(6, Op::PackByte(3)),
+            i(7, Op::Concat(INPUT, 6)),
+            i(8, Op::Sha256(7)),
+            i(9, Op::Concat4(4, 6, 8, 9600)),
+            i(10, Op::EqBytes(9, 890)),
+        ],
+        terminator: branch(10, "result_scan", restored, "result_scan", direct),
+    });
+    let inc = blocks
+        .iter_mut()
+        .find(|b| b.id == "result_increment")
+        .unwrap();
+    let Terminator::Jump { target, args } = &inc.terminator else {
+        unreachable!()
+    };
+    assert_eq!(target, "result_scan");
+    assert_eq!(args.last(), Some(&534));
+    let mut skip = args.clone();
+    skip.push(9600);
+    inc.instructions.extend([
+        i(1, Op::ConstU32(8)),
+        i(2, Op::Mod(534, 1)),
+        i(3, Op::Len(9600)),
+        i(4, Op::Add(2, 3)),
+        i(5, Op::ConstU32(0)),
+        i(6, Op::EqU32(4, 5)),
+    ]);
+    inc.terminator = branch(6, "store_cursor", args.clone(), "result_scan", skip);
+    let carry: Vec<_> = params.iter().map(|p| p.id).collect();
+    let next = carry[index];
+    // First checkpoint 24 uses create-only MAX. Each following group of
+    // eight compares against the preceding checkpoint's object version.
+    blocks.push(Block {
+        id: "store_cursor".into(),
+        params,
+        instructions: vec![
+            i(1, literal(DEFERRED)),
+            i(2, Op::PackByte(next)),
+            i(3, Op::Concat(INPUT, 2)),
+            i(4, Op::Sha256(3)),
+            i(5, Op::Concat(2, 4)),
+            i(6, Op::ConstU32(8)),
+            i(7, Op::Div(next, 6)),
+            i(8, Op::ConstU32(4)),
+            i(9, Op::Sub(7, 8)),
+        ],
+        terminator: Terminator::Yield {
+            call: WorldCall::Write,
+            args: vec![1, 5, 9],
+            next: "result_scan".into(),
+            next_args: carry,
+        },
+    });
+}
+
+#[test]
+fn repeated_epoch_cursor() {
+    let pack = sequence(true, true, Recovery::Cursor);
+    let policy = Policy {
+        bundle: &pack,
+        group: Group::C,
+        flags: settings(Group::C, 1),
+    };
+    let (root, permit) = paid_period(&policy, PERIOD);
+    std::thread::scope(|scope| {
+        for (budget, reset) in [(563, true), (14000, true), (14000, false)] {
+            let (w, p, a) = (&root, &policy, &permit);
+            scope.spawn(move || repeat(w, p, a, budget, reset, budget == 14000));
         }
     });
 }

@@ -4486,3 +4486,7 @@ f25870a，见 G1-STREAM 两期低配额。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-17 — E001 G1bt
 
 647ceb7，见 G1-STREAM 固定配额对照。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_baseline --nocapture 一项三支通过。C / Prefix / 24，256 tick 一期。14000 A 保留 VM 两期完成，每期失态四期均重复同样 37 帧。563 A 四期零帧。累计 48 B。下一轮持久保存查询位置。G1 未过。
+
+### 2026-12-17 — E001 G1bu
+
+f960870，见 G1-STREAM 保存下一候选。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- repeated_epoch_ permissions rejected_send_p1 --nocapture 四项和 cargo check --offline --locked --workspace --all-targets 通过，有既存警告。C / Prefix / 24，256 tick 一期，修正完成期检查后，14000 A 每期失态三期成功，无重交，累计 48 B，563 A 未推进。下轮验证更低配额下的保存间隔。G1 未过。

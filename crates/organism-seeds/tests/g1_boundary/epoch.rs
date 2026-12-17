@@ -623,4 +623,4 @@ fn ledger(w: &World) -> Vec<u32> {
 }
 
 #[path = "progress.rs"]
-mod progress;
+pub(super) mod progress;
