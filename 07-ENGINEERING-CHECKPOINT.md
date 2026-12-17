@@ -4567,3 +4567,7 @@ ce71a4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-17 — E001 G1cq
 
 65c9418，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- unfiltered_results distant_results --nocapture 分两次过滤，两项十二条轨迹及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。协议 300000–300007 不筛操作码，世界 24、64 tick、步 3072 起 3500 A，八支第 2–21 期完成，累计 482 帧，无重复。仍需检验最新图跨任务交接及付费前低配额。G1 未过。
+
+### 2026-12-17 — E001 G1cr
+
+a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- integrated_cursor --nocapture 本地两项四支通过。G1co 图复核 G1cg 长短暂停及 G1ci 两种交接，恢复无重复。下一轮在 B1 工作提交前施加低配额。G1 未过。

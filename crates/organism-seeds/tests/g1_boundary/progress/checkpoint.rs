@@ -105,7 +105,11 @@ pub(in super::super) fn stable_cursor(blocks: &mut Vec<Block>) {
     });
 }
 fn stable_trial(pauses: u64, warm: bool) {
-    let pack = sequence(true, true, Recovery::StableCursor);
+    pause_trial(Recovery::StableCursor, pauses, warm);
+}
+
+fn pause_trial(strategy: Recovery, pauses: u64, warm: bool) {
+    let pack = sequence(true, true, strategy);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
@@ -160,10 +164,16 @@ fn stable_trial(pauses: u64, warm: bool) {
             saves += 1;
             assert_eq!(cursor.bytes[0], next);
             assert_eq!(cursor.bytes[1], saves as u8);
-            if paused {
-                assert_eq!(cursor.bytes[2], 75 - 3 * saves as u8);
+            let estimate = if strategy == Recovery::ReuseSample {
+                assert_eq!(cursor.bytes[2], 0);
+                3
             } else {
-                assert_eq!(u64::from(cursor.bytes[2]), sends[0].1 / 4);
+                2
+            };
+            if paused {
+                assert_eq!(cursor.bytes[estimate], 75 - 3 * saves as u8);
+            } else {
+                assert_eq!(u64::from(cursor.bytes[estimate]), sends[0].1 / 4);
             }
         } else {
             assert!(writes.is_empty());
@@ -363,7 +373,10 @@ fn successor_trial(strategy: Recovery, saturated: bool) {
         assert_eq!(writes.len(), 1);
         assert_eq!(writes[0].result.code, Code::Ok);
         assert_eq!(w.state.objects[DEFERRED].version, prior.version + round);
-        if matches!(strategy, Recovery::WideCursor | Recovery::LeanCursor) {
+        if matches!(
+            strategy,
+            Recovery::WideCursor | Recovery::LeanCursor | Recovery::ReuseSample
+        ) {
             let record = &w.state.objects[DEFERRED];
             assert_eq!(record.bytes.len(), 36);
             assert_eq!(
@@ -517,4 +530,16 @@ fn low_trial(strategy: Recovery) {
     assert_eq!(idle, 3);
     assert_eq!(next, 16);
     assert_eq!(ledger(&w), [256]);
+}
+
+#[test]
+fn integrated_cursor_handoff() {
+    successor_trial(Recovery::ReuseSample, false);
+    successor_trial(Recovery::ReuseSample, true);
+}
+
+#[test]
+fn integrated_cursor_pause() {
+    pause_trial(Recovery::ReuseSample, 6, true);
+    pause_trial(Recovery::ReuseSample, 257, false);
 }
