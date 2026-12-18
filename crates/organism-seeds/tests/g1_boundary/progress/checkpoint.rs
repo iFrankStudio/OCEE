@@ -657,7 +657,7 @@ fn bounded_trial(
     assert!(root == copy);
     let sustained = matches!(
         strategy,
-        Recovery::PriorWork | Recovery::Confirmed | Recovery::Carried
+        Recovery::PriorWork | Recovery::Confirmed | Recovery::Carried | Recovery::Remember
     );
     for &(grant, reset_until) in cases {
         let mut probes = Vec::new();
@@ -746,7 +746,7 @@ fn bounded_trial(
                 if budget.change_to.is_none() && replies.is_empty() {
                     assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
                 }
-                if round == 22 && strategy == Recovery::Carried {
+                if round == 22 && matches!(strategy, Recovery::Carried | Recovery::Remember) {
                     window_progress(&w, seed, grant, 1, &probes, target);
                 }
                 if strategy == Recovery::PriorWork && grant == 3500 && round > 1 {
@@ -799,6 +799,61 @@ fn bounded_trial(
                     (w.state.step - begin).div_ceil(64)
                 );
                 check_publication(&w, &policy, &permit);
+                if strategy == Recovery::Remember {
+                    let mut targets = vec![target, 18];
+                    if target == 63 {
+                        let spec = serde_json::to_value(
+                            &w.state.protocol_service.as_ref().unwrap().protocol,
+                        )
+                        .unwrap();
+                        let codes = spec["opcodes"].as_array().unwrap();
+                        targets.push(
+                            (64u8..=67)
+                                .find(|v| !codes.iter().any(|c| c == *v))
+                                .unwrap(),
+                        );
+                    }
+                    for next in targets {
+                        let changed = next != target;
+                        println!("remember seed={seed} old={target} next={next}");
+                        let mut fork = w.clone();
+                        if changed {
+                            let protocol =
+                                &mut fork.state.protocol_service.as_mut().unwrap().protocol;
+                            let mut spec = serde_json::to_value(&*protocol).unwrap();
+                            let codes = spec["opcodes"].as_array_mut().unwrap();
+                            assert_eq!(codes[3], target);
+                            assert!(!codes.iter().any(|v| *v == next));
+                            codes[3] = next.into();
+                            *protocol = serde_json::from_value(spec).unwrap();
+                        }
+                        let mut expected = vec![work, target];
+                        if changed {
+                            expected.extend(16..=next);
+                        }
+                        handoff(
+                            fork,
+                            &policy,
+                            &permit,
+                            grant,
+                            true,
+                            work,
+                            next,
+                            seed,
+                            HandoffBudget {
+                                change_to: None,
+                                epochs: if next > target {
+                                    58
+                                } else if changed {
+                                    budget.epochs
+                                } else {
+                                    6
+                                },
+                            },
+                            Some(expected),
+                        );
+                    }
+                }
                 if matches!(strategy, Recovery::Confirmed | Recovery::Carried) {
                     handoff(
                         w,
@@ -810,6 +865,7 @@ fn bounded_trial(
                         target,
                         seed,
                         budget,
+                        None,
                     );
                 }
             }
@@ -914,6 +970,7 @@ fn handoff(
     target: u8,
     policy_seed: u64,
     budget: HandoffBudget,
+    expected: Option<Vec<u8>>,
 ) {
     let mut all = Vec::new();
     if carry {
@@ -951,10 +1008,19 @@ fn handoff(
         println!("handoff seed={policy_seed} quota={quota} width={width} round={round} sent={sends:?} paid={paid}");
         let codes: Vec<_> = sends.iter().map(|p| p.0).collect();
         all.extend_from_slice(&codes);
+        if let Some(path) = &expected {
+            assert!(path.starts_with(&all), "unexpected probe sequence {all:?}");
+            if round == 2 {
+                assert_eq!(all, path[..2]);
+            }
+        }
         if budget.change_to.is_none() && !all[1..].contains(&target) {
             assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
         }
-        if carry && (round == 10 || (round == 28 && budget.change_to.is_none())) {
+        if expected.is_none()
+            && carry
+            && (round == 10 || (round == 28 && budget.change_to.is_none()))
+        {
             window_progress(&w, policy_seed, grant, 2, &all[1..], target);
         }
         if width == 4 && !carry {
@@ -979,7 +1045,10 @@ fn handoff(
             if carry {
                 assert_eq!(
                     all,
-                    [work].into_iter().chain(16..=target).collect::<Vec<_>>()
+                    expected.unwrap_or_else(|| [work]
+                        .into_iter()
+                        .chain(16..=target)
+                        .collect::<Vec<_>>())
                 );
             } else {
                 assert_eq!(width, 0);
@@ -1136,4 +1205,111 @@ fn carried_steady_escape() {
 #[test]
 fn carried_steady_last() {
     steady_trial(207090, 127);
+}
+
+pub(in super::super) fn remember_result(blocks: &mut Vec<Block>) {
+    reuse_decoder(blocks, 462);
+    // The high length byte is zero for these short P1 ACKs. Only change the
+    // scratch copy, never the stored frame. Width 0 means no hint.
+    let query = blocks.iter_mut().find(|b| b.id == "query_first").unwrap();
+    query.instructions.extend([
+        i(16, Op::ByteAt(4, 9103)),
+        i(17, Op::ConstU32(0)),
+        i(18, Op::Div(11, 5)),
+        i(19, Op::Sub(17, 18)),
+        i(20, Op::And(16, 19)),
+        i(21, Op::ConstU32(2)),
+        i(22, Op::ReplaceByte(15, 21, 20)),
+    ]);
+    let Terminator::Yield { next_args, .. } = &mut query.terminator else {
+        unreachable!()
+    };
+    next_args[0] = 22;
+    let load = blocks.iter_mut().find(|b| b.id == "load_cursor").unwrap();
+    // Zero is outside the candidate range. Treating 16 as durable here
+    // would suppress the first fallback write after a speculative miss.
+    load.instructions.retain(|i| i.id != 17);
+    // Use the existing cold reserve floor before the first measurement.
+    edit(
+        load,
+        20,
+        Op::ConstBytes {
+            hex: "00000042".into(),
+        },
+    );
+    // Initial predecessor = hint - 1, or 15 for an ACK. A valid cursor
+    // suppresses the hint, including after a fallback.
+    load.instructions.extend([
+        i(40, Op::ByteAt(9300, 7)),
+        i(41, Op::Add(40, 1)),
+        i(42, Op::Div(1, 41)),
+        i(43, Op::Sub(2, 42)),
+        i(44, Op::And(43, 352)),
+        i(45, Op::Add(40, 44)),
+        i(46, Op::Sub(45, 1)),
+        i(47, Op::ReplaceByte(9300, 7, 2)),
+    ]);
+    let Terminator::Branch {
+        true_args,
+        false_args,
+        ..
+    } = &mut load.terminator
+    else {
+        unreachable!()
+    };
+    *true_args.iter_mut().find(|v| **v == 9300).unwrap() = 47;
+    *false_args.last_mut().unwrap() = 46;
+    let inc = blocks
+        .iter_mut()
+        .find(|b| b.id == "result_increment")
+        .unwrap();
+    // Equal candidates give a full mask, every other input gives zero.
+    // As with the cursor mask, subtraction wraps in the VM.
+    inc.instructions.extend([
+        i(1, Op::ConstU32(2)),
+        i(2, Op::ByteAt(9300, 1)),
+        i(3, Op::Xor(532, 2)),
+        i(4, Op::Add(3, 533)),
+        i(5, Op::Div(533, 4)),
+        i(6, Op::ConstU32(0)),
+        i(7, Op::Sub(6, 5)),
+        i(8, Op::ConstU32(16)),
+        i(9, Op::Sub(534, 8)),
+        i(10, Op::And(9, 7)),
+        i(11, Op::Sub(534, 10)),
+    ]);
+    let Terminator::Yield { next_args, .. } = &mut inc.terminator else {
+        unreachable!()
+    };
+    *next_args.last_mut().unwrap() = 11;
+}
+#[test]
+fn remembered_edge() {
+    bounded_trial(
+        Recovery::Remember,
+        &[(1440, 54)],
+        208700,
+        20,
+        63,
+        1280,
+        HandoffBudget {
+            change_to: None,
+            epochs: 10,
+        },
+    );
+}
+#[test]
+fn remembered_last() {
+    bounded_trial(
+        Recovery::Remember,
+        &[(1440, 118)],
+        207090,
+        20,
+        127,
+        1280,
+        HandoffBudget {
+            change_to: None,
+            epochs: 10,
+        },
+    );
 }

@@ -4599,3 +4599,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-18 — E001 G1db
 
 62cdf0b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- carried_steady --nocapture --test-threads=3 本地三项三支。另以 carried_distant confirmed_pressure --test-threads=2 回归四项六支，均通过。改动文件 rustfmt 和 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起每期 64 tick、1440 A，交接不调额。63、125、127 的 B1 和 B2 均分别用 50、112、114 期。仅工作线索跨代复用，结果仍逐码重探。下一步检验能否复用结果候选并在候选失效时安全回退。G1 未过。
+
+### 2026-12-18 — E001 G1dc
+
+18fbe25，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项，两个 B1 起点、五支 B2。另过滤 carried_steady_edge confirmed_pressure carried_pressure --test-threads=2 三项五支通过。改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起 1440 A、64 tick 期首失态。63 / 127 保持时 B2 从 G1db 的 50 / 114 期缩至 3 期，改为 18 均 6 期，63 改为 64 用 52 期。新图同步调整无样本预留，不作单因素耗时归因。下一步检验旧码重映射为另一有效操作时的误判风险。G1 未过。

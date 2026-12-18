@@ -30,9 +30,11 @@ enum Recovery {
     PriorWork,
     Confirmed,
     Carried,
+    Remember,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
-    let carry = recovery == Recovery::Carried;
+    let remember = recovery == Recovery::Remember;
+    let carry = remember || recovery == Recovery::Carried;
     let recovery = if carry { Recovery::Confirmed } else { recovery };
     let resolve = recovery != Recovery::Off;
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
@@ -575,6 +577,9 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
         }
         if carry {
             epoch::progress::carry_work(blocks);
+            if remember {
+                epoch::progress::remember_result(blocks);
+            }
         }
         epoch::rebuild_write(blocks, "evidence");
         epoch::rebuild_write(blocks, "publish");
