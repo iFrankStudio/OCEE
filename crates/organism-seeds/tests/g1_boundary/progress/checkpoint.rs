@@ -599,7 +599,10 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
         copy.tick(None);
     }
     assert!(root == copy);
-    let sustained = matches!(strategy, Recovery::PriorWork | Recovery::Confirmed);
+    let sustained = matches!(
+        strategy,
+        Recovery::PriorWork | Recovery::Confirmed | Recovery::Carried
+    );
     for &(grant, reset_until) in cases {
         let mut probes = Vec::new();
         let mut w = root.clone();
@@ -726,8 +729,8 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                     Some(Value::U32(1))
                 );
                 check_publication(&w, &policy, &permit);
-                if strategy == Recovery::Confirmed {
-                    handoff(w, &policy, &permit, grant);
+                if matches!(strategy, Recovery::Confirmed | Recovery::Carried) {
+                    handoff(w, &policy, &permit, grant, strategy == Recovery::Carried);
                 }
             }
             continue;
@@ -821,7 +824,11 @@ fn confirmed_fallback() {
     successor_trial(Recovery::Confirmed, false);
 }
 
-fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64) {
+fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64, carry: bool) {
+    let mut all = Vec::new();
+    if carry {
+        assert_eq!(w.state.objects[P1_ACK].bytes[33], 20);
+    }
     let width = w.state.objects[P1_ACK].bytes[32];
     assert_eq!(width, if grant == 1440 { 4 } else { 0 });
     let epoch = w.state.step.div_ceil(64);
@@ -849,7 +856,8 @@ fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64) {
             .count();
         println!("handoff width={width} round={round} sent={sends:?} paid={paid}");
         let codes: Vec<_> = sends.iter().map(|p| p.0).collect();
-        if width == 4 {
+        all.extend_from_slice(&codes);
+        if width == 4 && !carry {
             assert_eq!(paid, 0);
             assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
             if round >= 5 {
@@ -868,8 +876,12 @@ fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64) {
             assert_eq!(paid, 1);
         }
         if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
-            assert_eq!(width, 0);
-            assert_eq!(round, 4);
+            if carry {
+                assert_eq!(all, [20].into_iter().chain(16..=31).collect::<Vec<_>>());
+            } else {
+                assert_eq!(width, 0);
+                assert_eq!(round, 4);
+            }
             audit_job(&w, start, events, 2, VERSION_VALUE);
             let mut cold = pressure::cold_start(&w);
             run(&mut cold, policy, permit, true, VERSION_VALUE);
@@ -880,5 +892,63 @@ fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64) {
             return;
         }
     }
+    assert!(!carry);
     assert_eq!(width, 4);
+}
+// Independent graph format: hash(input || width || hint || frame),
+// width, hint, frame. The hint never replaces any byte of the evidence.
+pub(in super::super) fn carry_work(blocks: &mut Vec<Block>) {
+    reuse_decoder(blocks, 270);
+    let prior = blocks.iter_mut().find(|x| x.id == "prior").unwrap();
+    prior.instructions.truncate(2);
+    prior
+        .instructions
+        .extend([i(3, Op::ConstU32(34)), i(32, Op::ByteAt(2, 3))]);
+    prior.terminator = jump("scan", vec![9103, 9100, 30, 31, 32]);
+    let save = blocks.iter_mut().find(|x| x.id == "result_save").unwrap();
+    let Terminator::Branch { true_args, .. } = &mut save.terminator else {
+        unreachable!()
+    };
+    true_args.push(9300);
+    for (name, frame) in [("record", 9300), ("evidence", 30)] {
+        let block = blocks.iter_mut().find(|x| x.id == name).unwrap();
+        if name == "evidence" {
+            block.params.push(b(9300));
+        }
+        let at = block.instructions.iter().position(|x| x.id == 10).unwrap();
+        block.instructions.splice(
+            at..=at,
+            [
+                i(11, Op::ByteAt(9300, 9103)),
+                i(12, Op::PackByte(11)),
+                i(13, Op::Concat(9, 12)),
+                i(10, Op::Concat(13, frame)),
+            ],
+        );
+    }
+    let dispatch = blocks.iter_mut().find(|x| x.id == "dispatch").unwrap();
+    dispatch.instructions.splice(
+        7..8,
+        [
+            i(11, Op::ConstU32(2)),
+            i(12, Op::Sub(6, 11)),
+            i(8, Op::Slice(30, 11, 12)),
+        ],
+    );
+    // Keep the hint in the scratch template through a query-only restart.
+    let query = blocks.iter_mut().find(|x| x.id == "query_first").unwrap();
+    edit(query, 1, Op::ConstU32(35));
+    query.instructions.extend([
+        i(13, Op::ConstU32(34)),
+        i(14, Op::ByteAt(30, 13)),
+        i(15, Op::ReplaceByte(8, 9103, 14)),
+    ]);
+    let Terminator::Yield { next_args, .. } = &mut query.terminator else {
+        unreachable!()
+    };
+    next_args[0] = 15;
+}
+#[test]
+fn carried_pressure() {
+    prepayment(Recovery::Carried, &[(1440, 22), (3500, 22)]);
 }

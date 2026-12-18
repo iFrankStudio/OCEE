@@ -4583,3 +4583,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-17 — E001 G1cx
 
 80c1039，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- confirmed_pressure --nocapture 本地一项两支通过。B2 持续 3500 A、64 tick，工作回执支第 4 期完成，结果证据支十期未提交，六次拒绝。下一步在结果证据中保留独立工作线索。G1 未过。
+
+### 2026-12-18 — E001 G1cy
+
+265f56a，接续未提交的 G1cy，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- confirmed_pressure carried_pressure --nocapture 本地两项四支，cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。18002、64 tick，B1 1440 / 3500 A，B2 持续 3500 A，保留独立工作线索后两支均四期完成，旧图结果支十期未提交。下一步换工作码复验。G1 未过。

@@ -29,8 +29,11 @@ enum Recovery {
     AckCursor,
     PriorWork,
     Confirmed,
+    Carried,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
+    let carry = recovery == Recovery::Carried;
+    let recovery = if carry { Recovery::Confirmed } else { recovery };
     let resolve = recovery != Recovery::Off;
     let value = if repair { VERSION_VALUE } else { RESULT_KEY };
     let mut pack = carry_reply(true);
@@ -569,6 +572,9 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
                     }
                 }
             }
+        }
+        if carry {
+            epoch::progress::carry_work(blocks);
         }
         epoch::rebuild_write(blocks, "evidence");
         epoch::rebuild_write(blocks, "publish");
