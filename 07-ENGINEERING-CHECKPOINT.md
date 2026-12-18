@@ -4607,3 +4607,9 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-18 — E001 G1dd
 
 1c7bb2b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项、两个 B1 起点、四支改义至 B3 和五支 G1dc 对照。另过滤 confirmed_pressure carried_pressure --test-threads=2 两项四支通过。改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。1440 A、64 tick 期首失态，旧码 63 / 127 改作 Hello / Caps，结果移至 18。收到成功但结构不符的回复后，四支 B2 均 6 期纠正，B3 均 3 期直接复用。下一步检验同长有效帧的内容误判。G1 未过。
+
+### 2026-12-18 — E001 G1de
+
+629e7c8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项通过，两个 B1 起点、两支同长误判与九支对照。1440 A、64 tick 期首失态。旧码 63 / 127 改作普通加和，正确 FOLD32 在 18 可取。B2、B3 均第 3 期错误发布，冷重启仍保留，无自主纠错。下一步检验独立内容复核。G1 未过。
+
+cargo test --offline --locked --release -p ocee-protocol-sim 四项通过，实验文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有警告。cargo test --offline --locked --release -p ocee-world-kernel --lib 529/530，S29 s29_size_conditioned_liquidity_native 在 size_and_cost_fit.rs:179 失败。12 月 17 日改动前 debug 测试程序 ocee_world_kernel-b4b8a39cb9e6b6f9.exe 同过滤复现，29 行 S29_SIZE 输出一致，recovered=[]。保留该独立失败，未调整 S29。

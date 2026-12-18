@@ -283,6 +283,9 @@ pub struct Service {
     pub protocol: Protocol,
     jobs: BTreeMap<String,Job>,
     pub ready_latency_steps: u64,
+    // Opt-in G1de fixture. Keep default snapshots byte-compatible.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    p1_hello_sum: bool,
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ServiceOutput { Frame(Vec<u8>), Diagnostic(ParseError) }
@@ -291,7 +294,12 @@ pub struct ServiceResult { pub output: ServiceOutput, pub b_gas_charged: u64 }
 impl Service {
     pub fn new(family:Family,seed:u64)->Self {
         Self{protocol:Protocol::generate(family,seed),
-            jobs:BTreeMap::new(),ready_latency_steps:2}
+            jobs:BTreeMap::new(),ready_latency_steps:2,p1_hello_sum:false}
+    }
+    /// G1de only. Empty HELLO requests for a ready P1 job return SUM32.
+    pub fn enable_p1_hello_sum(&mut self) {
+        assert_eq!(self.protocol.family,Family::P1);
+        self.p1_hello_sum=true;
     }
     /// Public legal HELLO example frames; no REMOTE_EVAL answer or private seed.
     pub fn public_hello_sample(&self,step:u64)->(Vec<u8>,Vec<u8>) {
@@ -318,7 +326,15 @@ impl Service {
                 if request.body.len()!=0 && request.body.len()!=4 {
                     return self.diagnostic(ParseError::BadBody);
                 }
-                (0,vec![GENERATOR_VERSION as u8],0)
+                let sum=self.jobs.get(&job_key).filter(|job|
+                    self.p1_hello_sum && self.protocol.family==Family::P1 &&
+                    request.body.is_empty() && now_step>=job.ready_step);
+                if let Some(job)=sum {
+                    let value=job.values.iter().copied().fold(0u32,u32::wrapping_add);
+                    (0,value.to_le_bytes().to_vec(),0)
+                } else {
+                    (0,vec![GENERATOR_VERSION as u8],0)
+                }
             },
             Operation::Caps => {
                 if !request.body.is_empty(){return self.diagnostic(ParseError::BadBody);}

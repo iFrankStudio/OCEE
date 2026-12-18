@@ -814,10 +814,7 @@ fn bounded_trial(
                         );
                     }
                     let mut failed = Vec::new();
-                    for operation in [
-                        ocee_protocol_sim::Operation::Hello,
-                        ocee_protocol_sim::Operation::Caps,
-                    ] {
+                    for operation in [AliasReply::Sum32, AliasReply::Hello, AliasReply::Caps] {
                         if std::panic::catch_unwind(|| {
                             semantic_change(
                                 w.clone(),
@@ -1344,7 +1341,14 @@ fn remembered_last() {
     );
 }
 
-// Change only the service mapping. The bundle, job format and prior evidence
+#[derive(Clone, Copy, Debug)]
+enum AliasReply {
+    Hello,
+    Caps,
+    Sum32,
+}
+
+// Change only the service. The bundle, job format and prior evidence
 // are shared with the unknown-opcode and unchanged controls.
 fn semantic_change(
     mut w: World,
@@ -1353,15 +1357,18 @@ fn semantic_change(
     seed: u64,
     work: u8,
     old: u8,
-    operation: ocee_protocol_sim::Operation,
+    operation: AliasReply,
 ) {
-    use ocee_protocol_sim::Operation;
+    let service = w.state.protocol_service.as_mut().unwrap();
+    let sum = matches!(operation, AliasReply::Sum32);
+    if sum {
+        service.enable_p1_hello_sum();
+    }
     let slot = match operation {
-        Operation::Hello => 0,
-        Operation::Caps => 1,
-        _ => unreachable!(),
+        AliasReply::Hello | AliasReply::Sum32 => 0,
+        AliasReply::Caps => 1,
     };
-    let protocol = &mut w.state.protocol_service.as_mut().unwrap().protocol;
+    let protocol = &mut service.protocol;
     let mut spec = serde_json::to_value(&*protocol).unwrap();
     let codes = spec["opcodes"].as_array_mut().unwrap();
     assert_eq!(codes[3], old);
@@ -1374,11 +1381,14 @@ fn semantic_change(
         deliver_successor(&mut w, generation, None);
         let start = w.audit.len();
         let events = w.state.service_events.len();
-        let expected = if generation == 2 {
+        let expected = if sum {
+            vec![work, old]
+        } else if generation == 2 {
             vec![work, old, 16, 17, 18]
         } else {
             vec![work, 18]
         };
+        let mut observed = None;
         let mut sent = Vec::new();
         for round in 1..=if generation == 2 { 10 } else { 6 } {
             w = pressure::reset_execution(&w);
@@ -1387,10 +1397,10 @@ fn semantic_change(
             assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
             sent.extend(sends.iter().map(|s| s.0));
             println!("semantic seed={seed} op={operation:?} B{generation} round={round} sent={sends:?} cursor={:?}",w.state.objects.get(DEFERRED).map(|o|(o.version,o.bytes[0])));
-            if generation == 2 && round == 2 {
-                audit_changed_reply(&w, cut, operation);
+            if (generation == 2 || sum) && round == 2 {
+                observed = audit_changed_reply(&w, cut, operation, generation);
             }
-            if !sent.contains(&18) {
+            if !sent.contains(&18) && observed.is_none() {
                 for key in [P1_ACK, COMPLETION, VERSION_VALUE] {
                     assert_eq!(w.state.objects[key].version, u64::from(generation - 1));
                 }
@@ -1404,18 +1414,51 @@ fn semantic_change(
             w.state.organisms[&ORGANISM_ID].last_return,
             Some(Value::U32(1))
         );
-        audit_job(&w, start, events, generation, VERSION_VALUE);
+        if let Some((wrong, truth)) = observed {
+            // Negative result: a successful return and durable wrong publication.
+            let publication = &w.state.objects[VERSION_VALUE].bytes;
+            assert_eq!(publication[0], generation);
+            assert_eq!(publication[1..], wrong.to_le_bytes());
+            assert_ne!(wrong, truth);
+            for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+                assert_eq!(w.state.objects[key].version, u64::from(generation));
+            }
+            let bills: Vec<_> = w
+                .state
+                .service_events
+                .iter()
+                .map(|e| e.b_gas_charged)
+                .filter(|v| *v > 0)
+                .collect();
+            assert_eq!(bills, vec![24; generation as usize + 1]);
+            println!("false-accept seed={seed} B{generation} published={wrong} correct={truth} bills={bills:?}");
+        } else {
+            audit_job(&w, start, events, generation, VERSION_VALUE);
+        }
         let mut cold = pressure::cold_start(&w);
         run(&mut cold, policy, permit, true, VERSION_VALUE);
         assert!(cold.audit[w.audit.len()..]
             .iter()
             .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
         assert_eq!(w.state.service_events, cold.state.service_events);
+        assert_eq!(
+            w.state.objects[VERSION_VALUE],
+            cold.state.objects[VERSION_VALUE]
+        );
     }
 }
 
-fn audit_changed_reply(w: &World, cut: usize, op: ocee_protocol_sim::Operation) {
+fn audit_changed_reply(
+    w: &World,
+    cut: usize,
+    alias: AliasReply,
+    generation: u8,
+) -> Option<(u32, u32)> {
     use ocee_protocol_sim::{FrameKind, Operation, GENERATOR_VERSION};
+    let op = match alias {
+        AliasReply::Caps => Operation::Caps,
+        _ => Operation::Hello,
+    };
     let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
     let tail = &w.audit[cut..];
     let (req, id) = tail
@@ -1432,7 +1475,7 @@ fn audit_changed_reply(w: &World, cut: usize, op: ocee_protocol_sim::Operation) 
         .unwrap();
     assert_eq!(
         (req.kind, req.operation, req.request_id),
-        (FrameKind::Request, op, 258)
+        (FrameKind::Request, op, 256 + u32::from(generation))
     );
     assert!(req.body.is_empty());
     let event = w
@@ -1456,10 +1499,54 @@ fn audit_changed_reply(w: &World, cut: usize, op: ocee_protocol_sim::Operation) 
         (FrameKind::Response, op, req.request_id)
     );
     let mut body = vec![0xa6, 17, 0x7d, 0];
-    match op {
-        Operation::Hello => body.push(GENERATOR_VERSION as u8),
-        Operation::Caps => body.extend([1, 64]),
-        _ => unreachable!(),
-    }
+    let observed = match alias {
+        AliasReply::Hello => {
+            body.push(GENERATOR_VERSION as u8);
+            None
+        }
+        AliasReply::Caps => {
+            body.extend([1, 64]);
+            None
+        }
+        AliasReply::Sum32 => {
+            let job = &w.state.objects[JOB].bytes;
+            assert_eq!(&job[..3], &[generation, 4, 0]);
+            let values = job[3..19]
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+            let sum = values.clone().map(u64::from).sum::<u64>() as u32;
+            let truth = values.enumerate().fold(0u32, |acc, (i, v)| {
+                acc.wrapping_add(v.rotate_left(i as u32))
+            });
+            assert_ne!(sum, truth);
+            // Same header, correct value: compare actual escaped wire lengths.
+            let mut reference = reply.clone();
+            reference.body = body.clone();
+            reference.body.extend(truth.to_le_bytes());
+            assert_eq!(proto.encode(&reference).unwrap().len(), msg.bytes.len());
+            assert_eq!(proto.encode(&reply).unwrap(), msg.bytes);
+            // Query the alternative on an isolated service copy, never in the world.
+            let mut copy = w.state.protocol_service.clone().unwrap();
+            let mut correct = req.clone();
+            correct.operation = Operation::Result;
+            let wire = proto.encode(&correct).unwrap();
+            assert_eq!(opcode(&wire, None), Some(18));
+            let check = copy.handle(ORGANISM_ID, event.step, &wire, 0);
+            assert_eq!(check.b_gas_charged, 0);
+            reference.operation = Operation::Result;
+            assert_eq!(
+                check.output,
+                ocee_protocol_sim::ServiceOutput::Frame(proto.encode(&reference).unwrap())
+            );
+            println!(
+                "sum-frame id={} bytes={} truth={truth} sum={sum}",
+                req.request_id,
+                msg.bytes.len()
+            );
+            body.extend(sum.to_le_bytes());
+            Some((sum, truth))
+        }
+    };
     assert_eq!(reply.body, body);
+    observed
 }
