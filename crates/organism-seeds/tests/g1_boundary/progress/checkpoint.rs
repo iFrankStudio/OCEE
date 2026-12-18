@@ -813,6 +813,27 @@ fn bounded_trial(
                                 .unwrap(),
                         );
                     }
+                    let mut failed = Vec::new();
+                    for operation in [
+                        ocee_protocol_sim::Operation::Hello,
+                        ocee_protocol_sim::Operation::Caps,
+                    ] {
+                        if std::panic::catch_unwind(|| {
+                            semantic_change(
+                                w.clone(),
+                                &policy,
+                                &permit,
+                                seed,
+                                work,
+                                target,
+                                operation,
+                            )
+                        })
+                        .is_err()
+                        {
+                            failed.push(operation);
+                        }
+                    }
                     for next in targets {
                         let changed = next != target;
                         println!("remember seed={seed} old={target} next={next}");
@@ -853,6 +874,7 @@ fn bounded_trial(
                             Some(expected),
                         );
                     }
+                    assert!(failed.is_empty(), "semantic change failures: {failed:?}");
                 }
                 if matches!(strategy, Recovery::Confirmed | Recovery::Carried) {
                     handoff(
@@ -960,6 +982,28 @@ fn confirmed_fallback() {
     successor_trial(Recovery::Confirmed, false);
 }
 
+fn deliver_successor(w: &mut World, generation: u8, change_to: Option<u64>) {
+    let epoch = w.state.step.div_ceil(64);
+    if let Some(next) = change_to {
+        pressure::grant(w, epoch, next);
+    }
+    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
+    while w.state.step < epoch * 64 {
+        assert_eq!(w.tick(None), copy.tick(None));
+    }
+    let data = input(
+        &w.state.objects[JOB].bytes[1..19],
+        generation,
+        9 + u32::from(generation),
+    );
+    pressure::deliver_job(w, data.clone());
+    pressure::deliver_job(&mut copy, data);
+    while w.state.step < (epoch + 1) * 64 {
+        assert_eq!(w.tick(None), copy.tick(None));
+    }
+    assert!(*w == copy);
+}
+
 fn handoff(
     mut w: World,
     policy: &Policy<'_>,
@@ -978,22 +1022,8 @@ fn handoff(
     }
     let width = w.state.objects[P1_ACK].bytes[32];
     assert_eq!(width, if grant == 1440 { 4 } else { 0 });
-    let epoch = w.state.step.div_ceil(64);
     let quota = budget.change_to.unwrap_or(grant);
-    if let Some(next) = budget.change_to {
-        pressure::grant(&mut w, epoch, next);
-    }
-    let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
-    while w.state.step < epoch * 64 {
-        assert_eq!(w.tick(None), copy.tick(None));
-    }
-    let data = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
-    pressure::deliver_job(&mut w, data.clone());
-    pressure::deliver_job(&mut copy, data);
-    while w.state.step < (epoch + 1) * 64 {
-        assert_eq!(w.tick(None), copy.tick(None));
-    }
-    assert!(w == copy);
+    deliver_successor(&mut w, 2, budget.change_to);
     let events = w.state.service_events.len();
     let start = w.audit.len();
     assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, quota);
@@ -1312,4 +1342,124 @@ fn remembered_last() {
             epochs: 10,
         },
     );
+}
+
+// Change only the service mapping. The bundle, job format and prior evidence
+// are shared with the unknown-opcode and unchanged controls.
+fn semantic_change(
+    mut w: World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    seed: u64,
+    work: u8,
+    old: u8,
+    operation: ocee_protocol_sim::Operation,
+) {
+    use ocee_protocol_sim::Operation;
+    let slot = match operation {
+        Operation::Hello => 0,
+        Operation::Caps => 1,
+        _ => unreachable!(),
+    };
+    let protocol = &mut w.state.protocol_service.as_mut().unwrap().protocol;
+    let mut spec = serde_json::to_value(&*protocol).unwrap();
+    let codes = spec["opcodes"].as_array_mut().unwrap();
+    assert_eq!(codes[3], old);
+    assert!(!codes.iter().any(|v| *v == 18));
+    codes[slot] = old.into();
+    codes[3] = 18.into();
+    *protocol = serde_json::from_value(spec).unwrap();
+
+    for generation in [2u8, 3] {
+        deliver_successor(&mut w, generation, None);
+        let start = w.audit.len();
+        let events = w.state.service_events.len();
+        let expected = if generation == 2 {
+            vec![work, old, 16, 17, 18]
+        } else {
+            vec![work, 18]
+        };
+        let mut sent = Vec::new();
+        for round in 1..=if generation == 2 { 10 } else { 6 } {
+            w = pressure::reset_execution(&w);
+            let cut = w.audit.len();
+            let (_, sends) = search_epoch(&mut w, policy, permit);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+            sent.extend(sends.iter().map(|s| s.0));
+            println!("semantic seed={seed} op={operation:?} B{generation} round={round} sent={sends:?} cursor={:?}",w.state.objects.get(DEFERRED).map(|o|(o.version,o.bytes[0])));
+            if generation == 2 && round == 2 {
+                audit_changed_reply(&w, cut, operation);
+            }
+            if !sent.contains(&18) {
+                for key in [P1_ACK, COMPLETION, VERSION_VALUE] {
+                    assert_eq!(w.state.objects[key].version, u64::from(generation - 1));
+                }
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                break;
+            }
+        }
+        assert_eq!(sent, expected);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        audit_job(&w, start, events, generation, VERSION_VALUE);
+        let mut cold = pressure::cold_start(&w);
+        run(&mut cold, policy, permit, true, VERSION_VALUE);
+        assert!(cold.audit[w.audit.len()..]
+            .iter()
+            .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+        assert_eq!(w.state.service_events, cold.state.service_events);
+    }
+}
+
+fn audit_changed_reply(w: &World, cut: usize, op: ocee_protocol_sim::Operation) {
+    use ocee_protocol_sim::{FrameKind, Operation, GENERATOR_VERSION};
+    let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
+    let tail = &w.audit[cut..];
+    let (req, id) = tail
+        .iter()
+        .find_map(|e| {
+            let Some(Action::Send { bytes, .. }) = &e.action else {
+                return None;
+            };
+            Some((
+                proto.decode(bytes).unwrap(),
+                u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap()),
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        (req.kind, req.operation, req.request_id),
+        (FrameKind::Request, op, 258)
+    );
+    assert!(req.body.is_empty());
+    let event = w
+        .state
+        .service_events
+        .iter()
+        .find(|s| s.request_message_id == id)
+        .unwrap();
+    assert_eq!((event.diagnostic, event.b_gas_charged), (None, 0));
+    let msg = tail
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Receive { .. })) && e.result.code == Code::Ok)
+        .flat_map(|e| {
+            serde_json::from_slice::<Vec<ocee_world_kernel::Message>>(&e.result.payload).unwrap()
+        })
+        .find(|m| m.id == event.response_message_id)
+        .unwrap();
+    let reply = proto.decode(&msg.bytes).unwrap();
+    assert_eq!(
+        (reply.kind, reply.operation, reply.request_id),
+        (FrameKind::Response, op, req.request_id)
+    );
+    let mut body = vec![0xa6, 17, 0x7d, 0];
+    match op {
+        Operation::Hello => body.push(GENERATOR_VERSION as u8),
+        Operation::Caps => body.extend([1, 64]),
+        _ => unreachable!(),
+    }
+    assert_eq!(reply.body, body);
 }

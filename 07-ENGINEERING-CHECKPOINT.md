@@ -4603,3 +4603,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-18 — E001 G1dc
 
 18fbe25，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项，两个 B1 起点、五支 B2。另过滤 carried_steady_edge confirmed_pressure carried_pressure --test-threads=2 三项五支通过。改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起 1440 A、64 tick 期首失态。63 / 127 保持时 B2 从 G1db 的 50 / 114 期缩至 3 期，改为 18 均 6 期，63 改为 64 用 52 期。新图同步调整无样本预留，不作单因素耗时归因。下一步检验旧码重映射为另一有效操作时的误判风险。G1 未过。
+
+### 2026-12-18 — E001 G1dd
+
+1c7bb2b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项、两个 B1 起点、四支改义至 B3 和五支 G1dc 对照。另过滤 confirmed_pressure carried_pressure --test-threads=2 两项四支通过。改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。1440 A、64 tick 期首失态，旧码 63 / 127 改作 Hello / Caps，结果移至 18。收到成功但结构不符的回复后，四支 B2 均 6 期纠正，B3 均 3 期直接复用。下一步检验同长有效帧的内容误判。G1 未过。
