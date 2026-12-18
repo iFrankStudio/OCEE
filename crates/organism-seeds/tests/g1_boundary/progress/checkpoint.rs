@@ -582,13 +582,18 @@ fn ack_cursor_recovery() {
 }
 
 fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
+    protocol_trial(strategy, cases, 18002, 20, 31);
+}
+
+fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8, target: u8) {
+    println!("protocol={seed}");
     let pack = sequence(true, true, strategy);
     let policy = Policy {
         bundle: &pack,
         group: Group::C,
         flags: settings(Group::C, 1),
     };
-    let (mut root, permit) = setup_protocol(&policy, 64, 18002);
+    let (mut root, permit) = setup_protocol(&policy, 64, seed);
     run(&mut root, &policy, &permit, true, VERSION_VALUE);
     audit_job(&root, 0, 0, 0, VERSION_VALUE);
     let data = input(&root.state.objects[JOB].bytes[1..19], 1, 10);
@@ -679,7 +684,7 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
             if sustained {
                 if round == 1 {
                     assert_eq!(jobs, 1);
-                    assert_eq!(sent.first(), Some(&20));
+                    assert_eq!(sent.first(), Some(&work));
                     assert_eq!(w.state.objects[P1_ACK].version, u64::from(grant == 3500));
                 }
                 probes.extend_from_slice(&sent[usize::from(round == 1)..]);
@@ -723,14 +728,22 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
                 assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
             } else {
                 assert_eq!(replies, [None]);
-                assert_eq!(probes, (16..=31).collect::<Vec<_>>());
+                assert_eq!(probes, (16..=target).collect::<Vec<_>>());
                 assert_eq!(
                     w.state.organisms[&ORGANISM_ID].last_return,
                     Some(Value::U32(1))
                 );
                 check_publication(&w, &policy, &permit);
                 if matches!(strategy, Recovery::Confirmed | Recovery::Carried) {
-                    handoff(w, &policy, &permit, grant, strategy == Recovery::Carried);
+                    handoff(
+                        w,
+                        &policy,
+                        &permit,
+                        grant,
+                        strategy == Recovery::Carried,
+                        work,
+                        target,
+                    );
                 }
             }
             continue;
@@ -824,10 +837,18 @@ fn confirmed_fallback() {
     successor_trial(Recovery::Confirmed, false);
 }
 
-fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64, carry: bool) {
+fn handoff(
+    mut w: World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    grant: u64,
+    carry: bool,
+    work: u8,
+    target: u8,
+) {
     let mut all = Vec::new();
     if carry {
-        assert_eq!(w.state.objects[P1_ACK].bytes[33], 20);
+        assert_eq!(w.state.objects[P1_ACK].bytes[33], work);
     }
     let width = w.state.objects[P1_ACK].bytes[32];
     assert_eq!(width, if grant == 1440 { 4 } else { 0 });
@@ -877,7 +898,10 @@ fn handoff(mut w: World, policy: &Policy<'_>, permit: &Permit, grant: u64, carry
         }
         if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
             if carry {
-                assert_eq!(all, [20].into_iter().chain(16..=31).collect::<Vec<_>>());
+                assert_eq!(
+                    all,
+                    [work].into_iter().chain(16..=target).collect::<Vec<_>>()
+                );
             } else {
                 assert_eq!(width, 0);
                 assert_eq!(round, 4);
@@ -951,4 +975,17 @@ pub(in super::super) fn carry_work(blocks: &mut Vec<Block>) {
 #[test]
 fn carried_pressure() {
     prepayment(Recovery::Carried, &[(1440, 22), (3500, 22)]);
+}
+
+#[test]
+fn carried_protocols() {
+    for (seed, work, target) in [(300000, 19, 31), (300004, 26, 21)] {
+        protocol_trial(
+            Recovery::Carried,
+            &[(1440, 22), (3500, 22)],
+            seed,
+            work,
+            target,
+        );
+    }
 }
