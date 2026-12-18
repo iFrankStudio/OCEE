@@ -4617,3 +4617,7 @@ cargo test --offline --locked --release -p ocee-protocol-sim 四项通过，实�
 ### 2026-12-18 — E001 G1df
 
 0d0e116，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture 本地一项两支，改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。208700、每 64 tick 失态、1440 A。历史高字节规则拒绝 G1de 同长加和，B2 六期修正、B3 三期复用。未改码 B2 三期，B1 从 50 增至 54 期。下一轮挑战输入变化和高字节碰撞。G1 未过。
+
+### 2026-12-18 — E001 G1dg
+
+0bac390，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2。两项、两个 B1 起点、六支。普通输入两协议均通过，208700 的 0xfb00000b 在 1440 A、64 tick 失态下同时揭示误拒真值与误收错值。固定前项时两种运算通过历史字节筛查的输入集合不相交，枚举 2^24 个加和通过项复核。仅三期观测首探，下一步追踪未改码恢复。G1 未过。

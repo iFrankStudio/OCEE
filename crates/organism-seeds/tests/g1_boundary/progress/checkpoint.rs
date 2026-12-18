@@ -809,6 +809,11 @@ fn bounded_trial(
                 );
                 check_publication(&w, &policy, &permit);
                 if strategy == Recovery::History {
+                    if seed == 208700 {
+                        for changed in [false, true] {
+                            collision_trial(w.clone(), &policy, &permit, work, target, changed);
+                        }
+                    }
                     handoff(
                         w.clone(),
                         &policy,
@@ -1016,6 +1021,9 @@ fn confirmed_fallback() {
 }
 
 fn deliver_successor(w: &mut World, generation: u8, change_to: Option<u64>) {
+    deliver_operand(w, generation, change_to, 9 + u32::from(generation));
+}
+fn deliver_operand(w: &mut World, generation: u8, change_to: Option<u64>, operand: u32) {
     let epoch = w.state.step.div_ceil(64);
     if let Some(next) = change_to {
         pressure::grant(w, epoch, next);
@@ -1024,11 +1032,7 @@ fn deliver_successor(w: &mut World, generation: u8, change_to: Option<u64>) {
     while w.state.step < epoch * 64 {
         assert_eq!(w.tick(None), copy.tick(None));
     }
-    let data = input(
-        &w.state.objects[JOB].bytes[1..19],
-        generation,
-        9 + u32::from(generation),
-    );
+    let data = input(&w.state.objects[JOB].bytes[1..19], generation, operand);
     pressure::deliver_job(w, data.clone());
     pressure::deliver_job(&mut copy, data);
     while w.state.step < (epoch + 1) * 64 {
@@ -1396,24 +1400,8 @@ fn semantic_change(
     old: u8,
     operation: AliasReply,
 ) {
-    let service = w.state.protocol_service.as_mut().unwrap();
+    install_alias(&mut w, operation, old);
     let sum = matches!(operation, AliasReply::Sum32);
-    if matches!(operation, AliasReply::Sum32 | AliasReply::ScreenedSum) {
-        service.enable_p1_hello_sum();
-    }
-    let slot = match operation {
-        AliasReply::Hello | AliasReply::Sum32 | AliasReply::ScreenedSum => 0,
-        AliasReply::Caps => 1,
-    };
-    let protocol = &mut service.protocol;
-    let mut spec = serde_json::to_value(&*protocol).unwrap();
-    let codes = spec["opcodes"].as_array_mut().unwrap();
-    assert_eq!(codes[3], old);
-    assert!(!codes.iter().any(|v| *v == 18));
-    codes[slot] = old.into();
-    codes[3] = 18.into();
-    *protocol = serde_json::from_value(spec).unwrap();
-
     for generation in [2u8, 3] {
         deliver_successor(&mut w, generation, None);
         let start = w.audit.len();
@@ -1485,56 +1473,38 @@ fn semantic_change(
     }
 }
 
+fn install_alias(w: &mut World, operation: AliasReply, old: u8) {
+    let service = w.state.protocol_service.as_mut().unwrap();
+
+    if matches!(operation, AliasReply::Sum32 | AliasReply::ScreenedSum) {
+        service.enable_p1_hello_sum();
+    }
+    let slot = match operation {
+        AliasReply::Hello | AliasReply::Sum32 | AliasReply::ScreenedSum => 0,
+        AliasReply::Caps => 1,
+    };
+    let protocol = &mut service.protocol;
+    let mut spec = serde_json::to_value(&*protocol).unwrap();
+    let codes = spec["opcodes"].as_array_mut().unwrap();
+    assert_eq!(codes[3], old);
+    assert!(!codes.iter().any(|v| *v == 18));
+    codes[slot] = old.into();
+    codes[3] = 18.into();
+    *protocol = serde_json::from_value(spec).unwrap();
+}
 fn audit_changed_reply(
     w: &World,
     cut: usize,
     alias: AliasReply,
     generation: u8,
 ) -> Option<(u32, u32)> {
-    use ocee_protocol_sim::{FrameKind, Operation, GENERATOR_VERSION};
+    use ocee_protocol_sim::{Operation, GENERATOR_VERSION};
     let op = match alias {
         AliasReply::Caps => Operation::Caps,
         _ => Operation::Hello,
     };
+    let (req, reply, step, len) = received_query(w, cut, op, generation);
     let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
-    let tail = &w.audit[cut..];
-    let (req, id) = tail
-        .iter()
-        .find_map(|e| {
-            let Some(Action::Send { bytes, .. }) = &e.action else {
-                return None;
-            };
-            Some((
-                proto.decode(bytes).unwrap(),
-                u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap()),
-            ))
-        })
-        .unwrap();
-    assert_eq!(
-        (req.kind, req.operation, req.request_id),
-        (FrameKind::Request, op, 256 + u32::from(generation))
-    );
-    assert!(req.body.is_empty());
-    let event = w
-        .state
-        .service_events
-        .iter()
-        .find(|s| s.request_message_id == id)
-        .unwrap();
-    assert_eq!((event.diagnostic, event.b_gas_charged), (None, 0));
-    let msg = tail
-        .iter()
-        .filter(|e| matches!(e.action, Some(Action::Receive { .. })) && e.result.code == Code::Ok)
-        .flat_map(|e| {
-            serde_json::from_slice::<Vec<ocee_world_kernel::Message>>(&e.result.payload).unwrap()
-        })
-        .find(|m| m.id == event.response_message_id)
-        .unwrap();
-    let reply = proto.decode(&msg.bytes).unwrap();
-    assert_eq!(
-        (reply.kind, reply.operation, reply.request_id),
-        (FrameKind::Response, op, req.request_id)
-    );
     let mut body = vec![0xa6, 17, 0x7d, 0];
     let observed = match alias {
         AliasReply::Hello => {
@@ -1560,15 +1530,15 @@ fn audit_changed_reply(
             let mut reference = reply.clone();
             reference.body = body.clone();
             reference.body.extend(truth.to_le_bytes());
-            assert_eq!(proto.encode(&reference).unwrap().len(), msg.bytes.len());
-            assert_eq!(proto.encode(&reply).unwrap(), msg.bytes);
+            assert_eq!(proto.encode(&reference).unwrap().len(), len);
+
             // Query the alternative on an isolated service copy, never in the world.
             let mut copy = w.state.protocol_service.clone().unwrap();
             let mut correct = req.clone();
             correct.operation = Operation::Result;
             let wire = proto.encode(&correct).unwrap();
             assert_eq!(opcode(&wire, None), Some(18));
-            let check = copy.handle(ORGANISM_ID, event.step, &wire, 0);
+            let check = copy.handle(ORGANISM_ID, step, &wire, 0);
             assert_eq!(check.b_gas_charged, 0);
             reference.operation = Operation::Result;
             assert_eq!(
@@ -1577,8 +1547,7 @@ fn audit_changed_reply(
             );
             println!(
                 "sum-frame id={} bytes={} truth={truth} sum={sum}",
-                req.request_id,
-                msg.bytes.len()
+                req.request_id, len
             );
             body.extend(sum.to_le_bytes());
             Some((sum, truth))
@@ -1639,6 +1608,149 @@ fn history_screen() {
         208700,
         20,
         63,
+        1280,
+        HandoffBudget {
+            change_to: None,
+            epochs: 10,
+        },
+    );
+}
+
+fn received_query(
+    w: &World,
+    cut: usize,
+    op: ocee_protocol_sim::Operation,
+    generation: u8,
+) -> (
+    ocee_protocol_sim::Decoded,
+    ocee_protocol_sim::Decoded,
+    u64,
+    usize,
+) {
+    use ocee_protocol_sim::FrameKind;
+    let proto = &w.state.protocol_service.as_ref().unwrap().protocol;
+    let tail = &w.audit[cut..];
+    let (req, id) = tail
+        .iter()
+        .find_map(|e| {
+            let Some(Action::Send { bytes, .. }) = &e.action else {
+                return None;
+            };
+            Some((
+                proto.decode(bytes).unwrap(),
+                u64::from_le_bytes(e.result.payload.as_slice().try_into().unwrap()),
+            ))
+        })
+        .unwrap();
+    assert_eq!(
+        (req.kind, req.operation, req.request_id),
+        (FrameKind::Request, op, 256 + u32::from(generation))
+    );
+    assert!(req.body.is_empty());
+    let event = w
+        .state
+        .service_events
+        .iter()
+        .find(|s| s.request_message_id == id)
+        .unwrap();
+    assert_eq!((event.diagnostic, event.b_gas_charged), (None, 0));
+    let msg = tail
+        .iter()
+        .filter(|e| matches!(e.action, Some(Action::Receive { .. })) && e.result.code == Code::Ok)
+        .flat_map(|e| {
+            serde_json::from_slice::<Vec<ocee_world_kernel::Message>>(&e.result.payload).unwrap()
+        })
+        .find(|m| m.id == event.response_message_id)
+        .unwrap();
+    let reply = proto.decode(&msg.bytes).unwrap();
+    assert_eq!(
+        (reply.kind, reply.operation, reply.request_id),
+        (FrameKind::Response, op, req.request_id)
+    );
+    assert_eq!(proto.encode(&reply).unwrap(), msg.bytes);
+    (req, reply, event.step, msg.bytes.len())
+}
+
+fn collision_trial(
+    mut w: World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    work: u8,
+    old: u8,
+    changed: bool,
+) {
+    if changed {
+        install_alias(&mut w, AliasReply::ScreenedSum, old);
+    }
+    let previous = w.state.objects[VERSION_VALUE].bytes[4];
+    deliver_operand(&mut w, 2, None, 0xfb00_000b);
+    let operands = w.state.objects[JOB].bytes[3..19]
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect::<Vec<_>>();
+    let truth = ocee_protocol_sim::fold32(&operands).unwrap();
+    let sum = operands.iter().copied().fold(0u32, u32::wrapping_add);
+    assert_eq!(previous, sum.to_le_bytes()[3]);
+    assert_ne!(previous, truth.to_le_bytes()[3]);
+    let mut sent = Vec::new();
+    for round in 1..=3 {
+        w = pressure::reset_execution(&w);
+        let cut = w.audit.len();
+        let (_, sends) = search_epoch(&mut w, policy, permit);
+        sent.extend(sends.iter().map(|s| s.0));
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+        if round == 2 {
+            if changed {
+                assert_eq!(
+                    audit_changed_reply(&w, cut, AliasReply::ScreenedSum, 2),
+                    Some((sum, truth))
+                );
+            } else {
+                let (_, reply, _, len) =
+                    received_query(&w, cut, ocee_protocol_sim::Operation::Result, 2);
+                assert_eq!(len, 21);
+                assert_eq!(
+                    reply.body,
+                    [&[0xa6, 17, 0x7d, 0][..], &truth.to_le_bytes()].concat()
+                );
+                assert_eq!(w.state.objects[DEFERRED].bytes[0], 16);
+            }
+        }
+    }
+    println!(
+        "collision changed={changed} truth={truth} sum={sum} sent={sent:?} version={}",
+        w.state.objects[VERSION_VALUE].version
+    );
+    let bills: Vec<_> = w
+        .state
+        .service_events
+        .iter()
+        .map(|s| s.b_gas_charged)
+        .filter(|n| *n > 0)
+        .collect();
+    assert_eq!(bills, [24, 24, 24]);
+    if changed {
+        assert_eq!(sent, [work, old]);
+        assert_eq!(w.state.objects[VERSION_VALUE].version, 2);
+        assert_eq!(w.state.objects[VERSION_VALUE].bytes[1..], sum.to_le_bytes());
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+    } else {
+        assert_eq!(sent, [work, old, 16]);
+        assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
+    }
+}
+
+#[test]
+fn history_screen_last() {
+    bounded_trial(
+        Recovery::History,
+        &[(1440, 118)],
+        207090,
+        20,
+        127,
         1280,
         HandoffBudget {
             change_to: None,
