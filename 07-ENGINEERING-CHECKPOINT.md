@@ -4621,3 +4621,7 @@ cargo test --offline --locked --release -p ocee-protocol-sim 四项通过，实�
 ### 2026-12-18 — E001 G1dg
 
 0bac390，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2。两项、两个 B1 起点、六支。普通输入两协议均通过，208700 的 0xfb00000b 在 1440 A、64 tick 失态下同时揭示误拒真值与误收错值。固定前项时两种运算通过历史字节筛查的输入集合不相交，枚举 2^24 个加和通过项复核。仅三期观测首探，下一步追踪未改码恢复。G1 未过。
+
+### 2026-12-18 — E001 G1dh
+
+a1fbeb8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- ::history_screen --skip history_screen_last --nocapture 本地一项四支通过，实验文件 rustfmt 通过。208700、1440 A、64 tick 失态，延长未改码碰撞支至最多 56 期。第 50 期再次收到真值，第 51 期正确发布，比普通输入多 48 期，无重复计费。改码误收仍在。下一步检查顺序搜索遇同长错误回复。G1 未过。

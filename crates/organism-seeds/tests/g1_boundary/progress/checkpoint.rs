@@ -1740,6 +1740,49 @@ fn collision_trial(
     } else {
         assert_eq!(sent, [work, old, 16]);
         assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
+        for round in 4..=56 {
+            if sent.last() != Some(&old) {
+                for key in [P1_ACK, COMPLETION, VERSION_VALUE] {
+                    assert_eq!(w.state.objects[key].version, 1);
+                }
+            }
+            w = pressure::reset_execution(&w);
+            let cut = w.audit.len();
+            let (_, sends) = search_epoch(&mut w, policy, permit);
+            assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+            sent.extend(sends.iter().map(|s| s.0));
+            if sends.iter().any(|s| s.0 == old) {
+                let (_, reply, _, len) =
+                    received_query(&w, cut, ocee_protocol_sim::Operation::Result, 2);
+                assert_eq!(len, 21);
+                assert_eq!(reply.body[4..], truth.to_le_bytes());
+                println!("collision retry round={round} truth={truth}");
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                println!("collision recovered round={round} sent={sent:?}");
+                break;
+            }
+        }
+        assert_eq!(sent[2..], (16..=old).collect::<Vec<_>>());
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        for key in [P1_ACK, COMPLETION, VERSION_VALUE] {
+            assert_eq!(w.state.objects[key].version, 2);
+        }
+        assert_eq!(
+            w.state.objects[VERSION_VALUE].bytes,
+            [&[2][..], &truth.to_le_bytes()].concat()
+        );
+        assert_eq!(
+            w.state
+                .service_events
+                .iter()
+                .filter(|s| s.b_gas_charged > 0)
+                .count(),
+            bills.len()
+        );
     }
 }
 
