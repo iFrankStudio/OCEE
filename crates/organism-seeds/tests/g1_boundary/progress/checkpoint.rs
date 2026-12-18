@@ -586,7 +586,15 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
 }
 
 fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8, target: u8) {
-    bounded_trial(strategy, cases, seed, work, target, START, 10);
+    bounded_trial(
+        strategy,
+        cases,
+        seed,
+        work,
+        target,
+        START,
+        HandoffBudget::baseline(10),
+    );
 }
 
 fn window_progress(w: &World, seed: u64, grant: u64, generation: u64, probes: &[u8], target: u8) {
@@ -603,6 +611,22 @@ fn window_progress(w: &World, seed: u64, grant: u64, generation: u64, probes: &[
     }
 }
 
+// None keeps the existing quota across the delivery epoch and B2.
+#[derive(Clone, Copy)]
+struct HandoffBudget {
+    change_to: Option<u64>,
+    epochs: u64,
+}
+
+impl HandoffBudget {
+    fn baseline(epochs: u64) -> Self {
+        Self {
+            change_to: Some(3500),
+            epochs,
+        }
+    }
+}
+
 fn bounded_trial(
     strategy: Recovery,
     cases: &[(u64, u64)],
@@ -610,7 +634,7 @@ fn bounded_trial(
     work: u8,
     target: u8,
     begin: u64,
-    b2_limit: u64,
+    budget: HandoffBudget,
 ) {
     println!("protocol={seed}");
     let pack = sequence(true, true, strategy);
@@ -719,6 +743,9 @@ fn bounded_trial(
                     assert_eq!(w.state.objects[P1_ACK].version, u64::from(grant == 3500));
                 }
                 probes.extend_from_slice(&sent[usize::from(round == 1)..]);
+                if budget.change_to.is_none() && replies.is_empty() {
+                    assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
+                }
                 if round == 22 && strategy == Recovery::Carried {
                     window_progress(&w, seed, grant, 1, &probes, target);
                 }
@@ -727,7 +754,7 @@ fn bounded_trial(
                 }
             }
             if round >= 22 || sustained {
-                println!("prepaid grant={grant} round={round} reset={reset_until} sent={sent:?} jobs={jobs} queries={} ack={}",replies.len(),w.state.objects[P1_ACK].version);
+                println!("prepaid seed={seed} grant={grant} round={round} reset={reset_until} sent={sent:?} jobs={jobs} queries={} ack={}",replies.len(),w.state.objects[P1_ACK].version);
             }
             if reset_until == 25 {
                 if round == 23 {
@@ -782,7 +809,7 @@ fn bounded_trial(
                         work,
                         target,
                         seed,
-                        b2_limit,
+                        budget,
                     );
                 }
             }
@@ -886,7 +913,7 @@ fn handoff(
     work: u8,
     target: u8,
     policy_seed: u64,
-    limit: u64,
+    budget: HandoffBudget,
 ) {
     let mut all = Vec::new();
     if carry {
@@ -895,7 +922,10 @@ fn handoff(
     let width = w.state.objects[P1_ACK].bytes[32];
     assert_eq!(width, if grant == 1440 { 4 } else { 0 });
     let epoch = w.state.step.div_ceil(64);
-    pressure::grant(&mut w, epoch, 3500);
+    let quota = budget.change_to.unwrap_or(grant);
+    if let Some(next) = budget.change_to {
+        pressure::grant(&mut w, epoch, next);
+    }
     let mut copy = World::from_snapshot(&w.snapshot_json()).unwrap();
     while w.state.step < epoch * 64 {
         assert_eq!(w.tick(None), copy.tick(None));
@@ -909,18 +939,22 @@ fn handoff(
     assert!(w == copy);
     let events = w.state.service_events.len();
     let start = w.audit.len();
-    for round in 1..=limit {
+    assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, quota);
+    for round in 1..=budget.epochs {
         w = pressure::reset_execution(&w);
         let (_, sends) = search_epoch(&mut w, policy, permit);
-        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 3500);
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, quota);
         let paid = w.state.service_events[events..]
             .iter()
             .filter(|e| e.b_gas_charged > 0)
             .count();
-        println!("handoff width={width} round={round} sent={sends:?} paid={paid}");
+        println!("handoff seed={policy_seed} quota={quota} width={width} round={round} sent={sends:?} paid={paid}");
         let codes: Vec<_> = sends.iter().map(|p| p.0).collect();
         all.extend_from_slice(&codes);
-        if round == 10 && carry {
+        if budget.change_to.is_none() && !all[1..].contains(&target) {
+            assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
+        }
+        if carry && (round == 10 || (round == 28 && budget.change_to.is_none())) {
             window_progress(&w, policy_seed, grant, 2, &all[1..], target);
         }
         if width == 4 && !carry {
@@ -1045,14 +1079,61 @@ fn carried_distant_edge() {
         20,
         63,
         1280,
-        28,
+        HandoffBudget::baseline(28),
     );
 }
 #[test]
 fn carried_distant_escape() {
-    bounded_trial(Recovery::Carried, &[(3500, 28)], 233435, 20, 125, 1280, 28);
+    bounded_trial(
+        Recovery::Carried,
+        &[(3500, 28)],
+        233435,
+        20,
+        125,
+        1280,
+        HandoffBudget::baseline(28),
+    );
 }
 #[test]
 fn carried_distant_last() {
-    bounded_trial(Recovery::Carried, &[(3500, 28)], 207090, 20, 127, 1280, 28);
+    bounded_trial(
+        Recovery::Carried,
+        &[(3500, 28)],
+        207090,
+        20,
+        127,
+        1280,
+        HandoffBudget::baseline(28),
+    );
+}
+
+fn steady_trial(seed: u64, target: u8) {
+    let epochs = u64::from(target - 16 + 1) + 6;
+    bounded_trial(
+        Recovery::Carried,
+        &[(1440, epochs)],
+        seed,
+        20,
+        target,
+        1280,
+        HandoffBudget {
+            change_to: None,
+            epochs,
+        },
+    );
+}
+
+#[test]
+fn carried_steady_edge() {
+    steady_trial(208700, 63);
+}
+
+#[test]
+fn carried_steady_escape() {
+    steady_trial(233435, 125);
+}
+
+#[test]
+fn carried_steady_last() {
+    steady_trial(207090, 127);
 }

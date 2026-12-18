@@ -4595,3 +4595,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-18 — E001 G1da
 
 40bfe4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- carried_distant --nocapture --test-threads=4 本地三项四支。另以 confirmed_pressure carried_pressure carried_protocols 过滤回归三项八支，均通过。改动文件 rustfmt 检查及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起每 64 tick 失态，3500 A 的结果码 63、125、127 两代均分别用 11、23、24 期。63 的 B1 1440 A 用 50 期，B2 3500 A 用 11 期。B2 原十期内四支均未完成，延长时间后无重复提交。下一步检验 B2 也维持 1440 A 的交接。G1 未过。
+
+### 2026-12-18 — E001 G1db
+
+62cdf0b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- carried_steady --nocapture --test-threads=3 本地三项三支。另以 carried_distant confirmed_pressure --test-threads=2 回归四项六支，均通过。改动文件 rustfmt 和 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起每期 64 tick、1440 A，交接不调额。63、125、127 的 B1 和 B2 均分别用 50、112、114 期。仅工作线索跨代复用，结果仍逐码重探。下一步检验能否复用结果候选并在候选失效时安全回退。G1 未过。
