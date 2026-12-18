@@ -4613,3 +4613,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 629e7c8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- remembered_ --nocapture --test-threads=2 本地两项通过，两个 B1 起点、两支同长误判与九支对照。1440 A、64 tick 期首失态。旧码 63 / 127 改作普通加和，正确 FOLD32 在 18 可取。B2、B3 均第 3 期错误发布，冷重启仍保留，无自主纠错。下一步检验独立内容复核。G1 未过。
 
 cargo test --offline --locked --release -p ocee-protocol-sim 四项通过，实验文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有警告。cargo test --offline --locked --release -p ocee-world-kernel --lib 529/530，S29 s29_size_conditioned_liquidity_native 在 size_and_cost_fit.rs:179 失败。12 月 17 日改动前 debug 测试程序 ocee_world_kernel-b4b8a39cb9e6b6f9.exe 同过滤复现，29 行 S29_SIZE 输出一致，recovered=[]。保留该独立失败，未调整 S29。
+
+### 2026-12-18 — E001 G1df
+
+0d0e116，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture 本地一项两支，改动文件 rustfmt、cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。208700、每 64 tick 失态、1440 A。历史高字节规则拒绝 G1de 同长加和，B2 六期修正、B3 三期复用。未改码 B2 三期，B1 从 50 增至 54 期。下一轮挑战输入变化和高字节碰撞。G1 未过。

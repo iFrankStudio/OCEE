@@ -31,9 +31,11 @@ enum Recovery {
     Confirmed,
     Carried,
     Remember,
+    History,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
-    let remember = recovery == Recovery::Remember;
+    let history = recovery == Recovery::History;
+    let remember = history || recovery == Recovery::Remember;
     let carry = remember || recovery == Recovery::Carried;
     let recovery = if carry { Recovery::Confirmed } else { recovery };
     let resolve = recovery != Recovery::Off;
@@ -579,6 +581,9 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
             epoch::progress::carry_work(blocks);
             if remember {
                 epoch::progress::remember_result(blocks);
+                if history {
+                    epoch::progress::history_screen_graph(blocks);
+                }
             }
         }
         epoch::rebuild_write(blocks, "evidence");
@@ -700,7 +705,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
     blocks.insert(0, entry);
     if resolve {
         for block in blocks {
-            uncertain::compact(block);
+            uncertain::compact(block, history);
         }
     }
     println!("sequence size={}", pack.programs[1].canonical_bytes().len());

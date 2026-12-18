@@ -657,7 +657,11 @@ fn bounded_trial(
     assert!(root == copy);
     let sustained = matches!(
         strategy,
-        Recovery::PriorWork | Recovery::Confirmed | Recovery::Carried | Recovery::Remember
+        Recovery::PriorWork
+            | Recovery::Confirmed
+            | Recovery::Carried
+            | Recovery::Remember
+            | Recovery::History
     );
     for &(grant, reset_until) in cases {
         let mut probes = Vec::new();
@@ -746,7 +750,12 @@ fn bounded_trial(
                 if budget.change_to.is_none() && replies.is_empty() {
                     assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
                 }
-                if round == 22 && matches!(strategy, Recovery::Carried | Recovery::Remember) {
+                if round == 22
+                    && matches!(
+                        strategy,
+                        Recovery::Carried | Recovery::Remember | Recovery::History
+                    )
+                {
                     window_progress(&w, seed, grant, 1, &probes, target);
                 }
                 if strategy == Recovery::PriorWork && grant == 3500 && round > 1 {
@@ -799,6 +808,33 @@ fn bounded_trial(
                     (w.state.step - begin).div_ceil(64)
                 );
                 check_publication(&w, &policy, &permit);
+                if strategy == Recovery::History {
+                    handoff(
+                        w.clone(),
+                        &policy,
+                        &permit,
+                        grant,
+                        true,
+                        work,
+                        target,
+                        seed,
+                        HandoffBudget {
+                            change_to: None,
+                            epochs: 6,
+                        },
+                        Some(vec![work, target]),
+                    );
+                    semantic_change(
+                        w,
+                        &policy,
+                        &permit,
+                        seed,
+                        work,
+                        target,
+                        AliasReply::ScreenedSum,
+                    );
+                    continue;
+                }
                 if strategy == Recovery::Remember {
                     let mut targets = vec![target, 18];
                     if target == 63 {
@@ -1346,6 +1382,7 @@ enum AliasReply {
     Hello,
     Caps,
     Sum32,
+    ScreenedSum,
 }
 
 // Change only the service. The bundle, job format and prior evidence
@@ -1361,11 +1398,11 @@ fn semantic_change(
 ) {
     let service = w.state.protocol_service.as_mut().unwrap();
     let sum = matches!(operation, AliasReply::Sum32);
-    if sum {
+    if matches!(operation, AliasReply::Sum32 | AliasReply::ScreenedSum) {
         service.enable_p1_hello_sum();
     }
     let slot = match operation {
-        AliasReply::Hello | AliasReply::Sum32 => 0,
+        AliasReply::Hello | AliasReply::Sum32 | AliasReply::ScreenedSum => 0,
         AliasReply::Caps => 1,
     };
     let protocol = &mut service.protocol;
@@ -1400,7 +1437,7 @@ fn semantic_change(
             if (generation == 2 || sum) && round == 2 {
                 observed = audit_changed_reply(&w, cut, operation, generation);
             }
-            if !sent.contains(&18) && observed.is_none() {
+            if !sent.contains(&18) && (!sum || observed.is_none()) {
                 for key in [P1_ACK, COMPLETION, VERSION_VALUE] {
                     assert_eq!(w.state.objects[key].version, u64::from(generation - 1));
                 }
@@ -1414,7 +1451,7 @@ fn semantic_change(
             w.state.organisms[&ORGANISM_ID].last_return,
             Some(Value::U32(1))
         );
-        if let Some((wrong, truth)) = observed {
+        if let Some((wrong, truth)) = observed.filter(|_| sum) {
             // Negative result: a successful return and durable wrong publication.
             let publication = &w.state.objects[VERSION_VALUE].bytes;
             assert_eq!(publication[0], generation);
@@ -1508,7 +1545,7 @@ fn audit_changed_reply(
             body.extend([1, 64]);
             None
         }
-        AliasReply::Sum32 => {
+        AliasReply::Sum32 | AliasReply::ScreenedSum => {
             let job = &w.state.objects[JOB].bytes;
             assert_eq!(&job[..3], &[generation, 4, 0]);
             let values = job[3..19]
@@ -1549,4 +1586,63 @@ fn audit_changed_reply(
     };
     assert_eq!(reply.body, body);
     observed
+}
+
+// A local continuity hypothesis, not an independent implementation of FOLD32.
+pub(in super::super) fn history_screen_graph(blocks: &mut [Block]) {
+    // The unsampled reserve already starts at 66 units. Keep the measured
+    // byte directly instead of decaying a prior from 75 down to 66.
+    let store = blocks.iter_mut().find(|b| b.id == "store_cursor").unwrap();
+    store.instructions.retain(|i| !matches!(i.id, 17..=25 | 29));
+    edit(store, 16, Op::Slice(350, 15, 3));
+    edit(store, 31, Op::EqU32(28, 30));
+    let q = blocks.iter_mut().find(|b| b.id == "query_first").unwrap();
+    // Preserve the previous high byte (just before the checksum) in the
+    // second scratch length byte. Only the request ID goes onto the wire.
+    q.instructions.extend([
+        i(23, Op::Sub(2, 21)),
+        i(24, Op::ByteAt(30, 23)),
+        i(25, Op::ConstU32(3)),
+        i(26, Op::ReplaceByte(22, 25, 24)),
+    ]);
+    let Terminator::Yield { next_args, .. } = &mut q.terminator else {
+        unreachable!()
+    };
+    next_args[0] = 26;
+    let id = blocks.iter_mut().find(|b| b.id == "result_id").unwrap();
+    assert_eq!(id.instructions.pop().unwrap().id, 517);
+    // The hint in byte 2 is nonzero only on the speculative path. Fold a
+    // mismatch into the existing ID/checksum comparison, without replacing it.
+    id.instructions.extend([
+        i(1, Op::ConstU32(2)),
+        i(2, Op::ByteAt(9300, 1)),
+        i(3, Op::ConstU32(1)),
+        i(4, Op::Add(2, 3)),
+        i(5, Op::Div(3, 4)),
+        i(6, Op::Sub(3, 5)),
+        i(7, Op::ConstU32(3)),
+        i(8, Op::Slice(9300, 7, 6)),
+        i(9, Op::Len(513)),
+        i(10, Op::Sub(9, 1)),
+        i(11, Op::Slice(513, 10, 6)),
+        i(12, Op::Concat(521, 11)),
+        i(13, Op::Concat(522, 8)),
+        i(517, Op::EqBytes(12, 13)),
+    ]);
+}
+
+#[test]
+fn history_screen() {
+    bounded_trial(
+        Recovery::History,
+        &[(1440, 54)],
+        208700,
+        20,
+        63,
+        1280,
+        HandoffBudget {
+            change_to: None,
+            epochs: 10,
+        },
+    );
 }

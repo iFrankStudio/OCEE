@@ -1,7 +1,22 @@
 use super::*;
 
 // Only register indices change. Preserve literal values, bounds and edge order.
-pub(super) fn compact(block: &mut Block) {
+pub(super) fn compact(block: &mut Block, share_constants: bool) {
+    // Only the history variant shares identical u32 literals within a block.
+    let mut aliases = Vec::new();
+    if share_constants {
+        let mut first = std::collections::BTreeMap::new();
+        block.instructions.retain(|inst| {
+            if let Op::ConstU32(value) = inst.op {
+                let original = *first.entry(value).or_insert(inst.id);
+                if original != inst.id {
+                    aliases.push((inst.id, original));
+                    return false;
+                }
+            }
+            true
+        });
+    }
     let mut ids = std::collections::BTreeMap::new();
     for id in block
         .params
@@ -12,6 +27,9 @@ pub(super) fn compact(block: &mut Block) {
         let new = ids.len() as u32;
         assert!(ids.insert(*id, new).is_none());
         *id = new;
+    }
+    for (duplicate, original) in aliases {
+        ids.insert(duplicate, ids[&original]);
     }
     let reg = |v: &mut u32| *v = ids[&*v];
     use Op::*;
