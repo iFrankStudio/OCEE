@@ -4591,3 +4591,7 @@ a8edc17，见 G1-STREAM 和 G1-EVIDENCE。RUST_MIN_STACK=16777216，cargo test -
 ### 2026-12-18 — E001 G1cz
 
 7d1a0c5，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- carried_protocols --nocapture 本地一项四支通过。64 tick，B1 1440 / 3500 A、B2 3500 A，300000 和 300004 均首期提交，B2 分别四期、两期完成。下一步检验较远结果码下的交接预算。G1 未过。
+
+### 2026-12-18 — E001 G1da
+
+40bfe4b，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- carried_distant --nocapture --test-threads=4 本地三项四支。另以 confirmed_pressure carried_pressure carried_protocols 过滤回归三项八支，均通过。改动文件 rustfmt 检查及 cargo check --offline --locked --workspace --all-targets 通过，有缓存警告。步 1280 起每 64 tick 失态，3500 A 的结果码 63、125、127 两代均分别用 11、23、24 期。63 的 B1 1440 A 用 50 期，B2 3500 A 用 11 期。B2 原十期内四支均未完成，延长时间后无重复提交。下一步检验 B2 也维持 1440 A 的交接。G1 未过。

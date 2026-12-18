@@ -586,6 +586,32 @@ fn prepayment(strategy: Recovery, cases: &[(u64, u64)]) {
 }
 
 fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8, target: u8) {
+    bounded_trial(strategy, cases, seed, work, target, START, 10);
+}
+
+fn window_progress(w: &World, seed: u64, grant: u64, generation: u64, probes: &[u8], target: u8) {
+    assert!(!probes.is_empty());
+    assert_eq!(probes, (16..=target).take(probes.len()).collect::<Vec<_>>());
+    let version = w.state.objects[VERSION_VALUE].version;
+    println!(
+        "window seed={seed} grant={grant} B{generation} count={} last={:?} version={version}",
+        probes.len(),
+        probes.last()
+    );
+    if probes.last() != Some(&target) {
+        assert_eq!(version, generation - 1);
+    }
+}
+
+fn bounded_trial(
+    strategy: Recovery,
+    cases: &[(u64, u64)],
+    seed: u64,
+    work: u8,
+    target: u8,
+    begin: u64,
+    b2_limit: u64,
+) {
     println!("protocol={seed}");
     let pack = sequence(true, true, strategy);
     let policy = Policy {
@@ -599,7 +625,8 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
     let data = input(&root.state.objects[JOB].bytes[1..19], 1, 10);
     pressure::deliver_job(&mut root, data);
     let mut copy = World::from_snapshot(&root.snapshot_json()).unwrap();
-    while root.state.step < START {
+    assert!(root.state.step <= begin);
+    while root.state.step < begin {
         root.tick(None);
         copy.tick(None);
     }
@@ -611,13 +638,13 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
     for &(grant, reset_until) in cases {
         let mut probes = Vec::new();
         let mut w = root.clone();
-        pressure::grant(&mut w, START / 64, grant);
+        pressure::grant(&mut w, begin / 64, grant);
         if !sustained {
-            pressure::grant(&mut w, START / 64 + 22, FULL);
+            pressure::grant(&mut w, begin / 64 + 22, FULL);
         }
         let mut jobs = 0;
         let mut replies = Vec::new();
-        for round in 1..=if sustained { 22 } else { 28 } {
+        for round in 1..=if sustained { reset_until } else { 28 } {
             if round <= reset_until {
                 w = pressure::reset_execution(&w);
             }
@@ -670,7 +697,11 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
             let denied = if grant == 1440 { 6 } else { 18 };
             assert_eq!(
                 w.state.nodes[&NodeId::A].gas_per_epoch,
-                if round <= 22 { grant } else { FULL }
+                if sustained || round <= 22 {
+                    grant
+                } else {
+                    FULL
+                }
             );
             if round == 22 && !sustained {
                 assert_eq!(jobs, 0);
@@ -688,6 +719,9 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
                     assert_eq!(w.state.objects[P1_ACK].version, u64::from(grant == 3500));
                 }
                 probes.extend_from_slice(&sent[usize::from(round == 1)..]);
+                if round == 22 && strategy == Recovery::Carried {
+                    window_progress(&w, seed, grant, 1, &probes, target);
+                }
                 if strategy == Recovery::PriorWork && grant == 3500 && round > 1 {
                     assert_eq!(sent, (16..22).collect::<Vec<_>>());
                 }
@@ -724,7 +758,7 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
         if sustained {
             if strategy == Recovery::PriorWork && grant == 3500 {
                 assert!(replies.is_empty());
-                assert_eq!(w.state.step, START + 22 * 64);
+                assert_eq!(w.state.step, begin + 22 * 64);
                 assert_eq!(w.state.objects[VERSION_VALUE].version, 0);
             } else {
                 assert_eq!(replies, [None]);
@@ -732,6 +766,10 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
                 assert_eq!(
                     w.state.organisms[&ORGANISM_ID].last_return,
                     Some(Value::U32(1))
+                );
+                println!(
+                    "B1 seed={seed} grant={grant} epochs={}",
+                    (w.state.step - begin).div_ceil(64)
                 );
                 check_publication(&w, &policy, &permit);
                 if matches!(strategy, Recovery::Confirmed | Recovery::Carried) {
@@ -743,6 +781,8 @@ fn protocol_trial(strategy: Recovery, cases: &[(u64, u64)], seed: u64, work: u8,
                         strategy == Recovery::Carried,
                         work,
                         target,
+                        seed,
+                        b2_limit,
                     );
                 }
             }
@@ -845,6 +885,8 @@ fn handoff(
     carry: bool,
     work: u8,
     target: u8,
+    policy_seed: u64,
+    limit: u64,
 ) {
     let mut all = Vec::new();
     if carry {
@@ -867,7 +909,7 @@ fn handoff(
     assert!(w == copy);
     let events = w.state.service_events.len();
     let start = w.audit.len();
-    for round in 1..=10 {
+    for round in 1..=limit {
         w = pressure::reset_execution(&w);
         let (_, sends) = search_epoch(&mut w, policy, permit);
         assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 3500);
@@ -878,6 +920,9 @@ fn handoff(
         println!("handoff width={width} round={round} sent={sends:?} paid={paid}");
         let codes: Vec<_> = sends.iter().map(|p| p.0).collect();
         all.extend_from_slice(&codes);
+        if round == 10 && carry {
+            window_progress(&w, policy_seed, grant, 2, &all[1..], target);
+        }
         if width == 4 && !carry {
             assert_eq!(paid, 0);
             assert_eq!(w.state.objects[VERSION_VALUE].version, 1);
@@ -906,6 +951,7 @@ fn handoff(
                 assert_eq!(width, 0);
                 assert_eq!(round, 4);
             }
+            println!("B2 seed={policy_seed} grant={grant} epochs={round}");
             audit_job(&w, start, events, 2, VERSION_VALUE);
             let mut cold = pressure::cold_start(&w);
             run(&mut cold, policy, permit, true, VERSION_VALUE);
@@ -988,4 +1034,25 @@ fn carried_protocols() {
             target,
         );
     }
+}
+
+#[test]
+fn carried_distant_edge() {
+    bounded_trial(
+        Recovery::Carried,
+        &[(3500, 28), (1440, 54)],
+        208700,
+        20,
+        63,
+        1280,
+        28,
+    );
+}
+#[test]
+fn carried_distant_escape() {
+    bounded_trial(Recovery::Carried, &[(3500, 28)], 233435, 20, 125, 1280, 28);
+}
+#[test]
+fn carried_distant_last() {
+    bounded_trial(Recovery::Carried, &[(3500, 28)], 207090, 20, 127, 1280, 28);
 }
