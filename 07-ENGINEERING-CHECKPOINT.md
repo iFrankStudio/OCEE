@@ -4625,3 +4625,7 @@ cargo test --offline --locked --release -p ocee-protocol-sim 四项通过，实�
 ### 2026-12-18 — E001 G1dh
 
 a1fbeb8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- ::history_screen --skip history_screen_last --nocapture 本地一项四支通过，实验文件 rustfmt 通过。208700、1440 A、64 tick 失态，延长未改码碰撞支至最多 56 期。第 50 期再次收到真值，第 51 期正确发布，比普通输入多 48 期，无重复计费。改码误收仍在。下一步检查顺序搜索遇同长错误回复。G1 未过。
+
+### 2026-12-19 — E001 G1di
+
+628639f，见 G1-STREAM v1–v3。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2 本地两项通过，本轮 208700 / 207090 各三支，1440 A、64 tick 失态、B2 上限十期。v2 复跑揭示 21/22 字节差异，v3 增加实收 21 字节对照。临时改码 16 和 17 分别在第四、五期误发首探拒绝的 1588851417，原支第六期正确发布 1504606851。逐期复演、账单及冷启通过。下一步隔离静态改码对公开样本的影响。G1 未过。

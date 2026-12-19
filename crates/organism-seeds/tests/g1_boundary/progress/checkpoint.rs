@@ -809,6 +809,7 @@ fn bounded_trial(
                 );
                 check_publication(&w, &policy, &permit);
                 if strategy == Recovery::History {
+                    sequential_alias(w.clone(), &policy, &permit, seed, work, target);
                     if seed == 208700 {
                         for changed in [false, true] {
                             collision_trial(w.clone(), &policy, &permit, work, target, changed);
@@ -1460,19 +1461,141 @@ fn semantic_change(
         } else {
             audit_job(&w, start, events, generation, VERSION_VALUE);
         }
-        let mut cold = pressure::cold_start(&w);
-        run(&mut cold, policy, permit, true, VERSION_VALUE);
-        assert!(cold.audit[w.audit.len()..]
-            .iter()
-            .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
-        assert_eq!(w.state.service_events, cold.state.service_events);
-        assert_eq!(
-            w.state.objects[VERSION_VALUE],
-            cold.state.objects[VERSION_VALUE]
-        );
+        check_cold_publication(&w, policy, permit);
     }
 }
+fn check_cold_publication(w: &World, policy: &Policy<'_>, permit: &Permit) {
+    let mut cold = pressure::cold_start(w);
+    run(&mut cold, policy, permit, true, VERSION_VALUE);
+    assert!(cold.audit[w.audit.len()..]
+        .iter()
+        .all(|e| matches!(e.action, None | Some(Action::Read { .. }))));
+    assert_eq!(w.state.service_events, cold.state.service_events);
+    assert_eq!(
+        w.state.objects[VERSION_VALUE],
+        cold.state.objects[VERSION_VALUE]
+    );
+}
 
+fn sequential_alias(
+    mut w: World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    seed: u64,
+    work: u8,
+    old: u8,
+) {
+    install_alias(&mut w, AliasReply::ScreenedSum, old);
+    let mut first = None;
+    deliver_successor(&mut w, 2, None);
+    let previous = w.state.objects[VERSION_VALUE].bytes[4];
+    for code in [work, old] {
+        w = pressure::reset_execution(&w);
+        let cut = w.audit.len();
+        let (_, sends) = search_epoch(&mut w, policy, permit);
+        assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+        assert_eq!(sends.iter().map(|s| s.0).collect::<Vec<_>>(), [code]);
+        if code == old {
+            assert_eq!(
+                received_query(&w, cut, ocee_protocol_sim::Operation::Hello, 2).3,
+                21
+            );
+            first = audit_changed_reply(&w, cut, AliasReply::ScreenedSum, 2);
+            assert_eq!(w.state.objects[DEFERRED].bytes[0], 16);
+        }
+    }
+    for (alias, route) in [
+        (None, &[16, 17, 18][..]),
+        (Some((4, 17u8)), &[16, 17][..]),
+        (Some((3, 16)), &[16][..]),
+    ] {
+        let mut trial = w.clone();
+        let original = trial
+            .state
+            .protocol_service
+            .as_ref()
+            .unwrap()
+            .protocol
+            .clone();
+        let mut sent = Vec::new();
+        let mut expected = None;
+        for round in 3..=10 {
+            let active = alias.filter(|&(epoch, _)| round == epoch);
+            if let Some((_, code)) = active {
+                let mut spec = serde_json::to_value(&original).unwrap();
+                assert!(!spec["opcodes"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| *v == code));
+                spec["opcodes"][0] = code.into();
+                trial.state.protocol_service.as_mut().unwrap().protocol =
+                    serde_json::from_value(spec).unwrap();
+            }
+            trial = pressure::reset_execution(&trial);
+            let cut = trial.audit.len();
+            let (_, sends) = search_epoch(&mut trial, policy, permit);
+            assert_eq!(trial.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+            sent.extend(sends.iter().map(|s| s.0));
+            println!(
+                "sequential seed={seed} alias={alias:?} round={round} sent={sent:?} publication={:?}",
+                trial.state.objects[VERSION_VALUE].bytes
+            );
+            if let Some((_, code)) = active {
+                assert_eq!(sends.iter().map(|s| s.0).collect::<Vec<_>>(), [code]);
+                assert_eq!(
+                    received_query(&trial, cut, ocee_protocol_sim::Operation::Hello, 2).3,
+                    if code == 16 { 21 } else { 22 }
+                );
+                let observed = audit_changed_reply(&trial, cut, AliasReply::ScreenedSum, 2);
+                assert_eq!(observed, first);
+                let (wrong, truth) = observed.unwrap();
+                assert_ne!(wrong.to_le_bytes()[3], previous);
+                assert_eq!(truth.to_le_bytes()[3], previous);
+                expected = Some(wrong);
+                trial.state.protocol_service.as_mut().unwrap().protocol = original.clone();
+            }
+            if sends.iter().any(|s| s.0 == 18) {
+                let (_, reply, _, len) =
+                    received_query(&trial, cut, ocee_protocol_sim::Operation::Result, 2);
+                assert_eq!(len, 21);
+                let operands = trial.state.objects[JOB].bytes[3..19]
+                    .chunks_exact(4)
+                    .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+                    .collect::<Vec<_>>();
+                let truth = ocee_protocol_sim::fold32(&operands).unwrap();
+                assert_eq!(reply.body[4..], truth.to_le_bytes());
+                expected = Some(truth);
+            }
+            if trial.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                break;
+            }
+        }
+        assert_eq!(sent, route);
+        assert_eq!(
+            trial.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+            assert_eq!(trial.state.objects[key].version, 2);
+        }
+        assert_eq!(
+            trial.state.objects[VERSION_VALUE].bytes,
+            [&[2][..], &expected.unwrap().to_le_bytes()].concat()
+        );
+        assert_eq!(
+            trial
+                .state
+                .service_events
+                .iter()
+                .map(|e| e.b_gas_charged)
+                .filter(|v| *v > 0)
+                .collect::<Vec<_>>(),
+            [24, 24, 24]
+        );
+        check_cold_publication(&trial, policy, permit);
+    }
+}
 fn install_alias(w: &mut World, operation: AliasReply, old: u8) {
     let service = w.state.protocol_service.as_mut().unwrap();
 
