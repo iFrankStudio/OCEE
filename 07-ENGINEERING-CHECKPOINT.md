@@ -4629,3 +4629,7 @@ a1fbeb8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-19 — E001 G1di
 
 628639f，见 G1-STREAM v1–v3。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2 本地两项通过，本轮 208700 / 207090 各三支，1440 A、64 tick 失态、B2 上限十期。v2 复跑揭示 21/22 字节差异，v3 增加实收 21 字节对照。临时改码 16 和 17 分别在第四、五期误发首探拒绝的 1588851417，原支第六期正确发布 1504606851。逐期复演、账单及冷启通过。下一步隔离静态改码对公开样本的影响。G1 未过。
+
+### 2026-12-19 — E001 G1dj
+
+bba0a34，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2 本地两项通过，新增两种子四支。208700 / 207090，1440 A、64 tick 失态、B2 最多十期。B2 全程固定协议、相同公开样本，16 返回 SUM32 时第四期误发 1588851417，短 HELLO 对照第六期正确发布 1504606851。复演、计费、只读冷启通过。尚未验证自 B1 起固定协议或未知任务泛化。下一步检验个体能否用独立已知答案的小任务区分同长运算并计入代价。G1 未过。

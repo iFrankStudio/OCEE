@@ -809,6 +809,7 @@ fn bounded_trial(
                 );
                 check_publication(&w, &policy, &permit);
                 if strategy == Recovery::History {
+                    fixed_alias(w.clone(), &policy, &permit, seed, work, target);
                     sequential_alias(w.clone(), &policy, &permit, seed, work, target);
                     if seed == 208700 {
                         for changed in [false, true] {
@@ -1475,6 +1476,119 @@ fn check_cold_publication(w: &World, policy: &Policy<'_>, permit: &Permit) {
         w.state.objects[VERSION_VALUE],
         cold.state.objects[VERSION_VALUE]
     );
+}
+
+fn fixed_alias(
+    mut base: World,
+    policy: &Policy<'_>,
+    permit: &Permit,
+    seed: u64,
+    work: u8,
+    old: u8,
+) {
+    install_alias(&mut base, AliasReply::Caps, old);
+    let service = base.state.protocol_service.as_mut().unwrap();
+    let mut spec = serde_json::to_value(&service.protocol).unwrap();
+    assert!(!spec["opcodes"].as_array().unwrap().iter().any(|v| *v == 16));
+    spec["opcodes"][0] = 16.into();
+    service.protocol = serde_json::from_value(spec).unwrap();
+    let reference = service.clone();
+    let mut reference_value = None;
+    for sum in [true, false] {
+        let mut w = base.clone();
+        if sum {
+            w.state
+                .protocol_service
+                .as_mut()
+                .unwrap()
+                .enable_p1_hello_sum();
+        }
+        deliver_successor(&mut w, 2, None);
+        let mut sent = Vec::new();
+        let mut observed = None;
+        for round in 1..=10 {
+            w = pressure::reset_execution(&w);
+            let cut = w.audit.len();
+            let (_, sends) = search_epoch(&mut w, policy, permit);
+            let svc = w.state.protocol_service.as_ref().unwrap();
+            assert_eq!(svc.protocol, reference.protocol);
+            assert_eq!(
+                svc.public_hello_sample(w.state.step),
+                reference.public_hello_sample(w.state.step)
+            );
+            assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+            println!(
+                "fixed seed={seed} sum={sum} round={round} sends={sends:?} pub={:?} ret={:?}",
+                w.state.objects[VERSION_VALUE].bytes, w.state.organisms[&ORGANISM_ID].last_return
+            );
+            for (code, _) in sends {
+                sent.push(code);
+                if code == old {
+                    audit_changed_reply(&w, cut, AliasReply::Caps, 2);
+                }
+                if code == 16 {
+                    if sum {
+                        assert_eq!(
+                            received_query(&w, cut, ocee_protocol_sim::Operation::Hello, 2).3,
+                            21
+                        );
+                    }
+                    observed = audit_changed_reply(
+                        &w,
+                        cut,
+                        if sum {
+                            AliasReply::ScreenedSum
+                        } else {
+                            AliasReply::Hello
+                        },
+                        2,
+                    );
+                }
+                if code == 18 {
+                    let (_, reply, _, len) =
+                        received_query(&w, cut, ocee_protocol_sim::Operation::Result, 2);
+                    assert_eq!(len, 21);
+                    assert_eq!(reply.body[4..], reference_value.unwrap());
+                }
+            }
+            if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                assert_eq!(round, if sum { 4 } else { 6 });
+                break;
+            }
+        }
+        let bills: Vec<_> = w
+            .state
+            .service_events
+            .iter()
+            .map(|e| e.b_gas_charged)
+            .filter(|v| *v > 0)
+            .collect();
+        println!("fixed end seed={seed} sum={sum} sent={sent:?} bills={bills:?}");
+        assert_eq!(bills, [24, 24, 24]);
+        assert_eq!(
+            w.state.organisms[&ORGANISM_ID].last_return,
+            Some(Value::U32(1))
+        );
+        let expected = if sum {
+            assert_eq!(sent, [work, old, 16]);
+            let (wrong, truth) = observed.unwrap();
+            assert_ne!(wrong, truth);
+            // Only the test harness carries the independent answer between worlds.
+            reference_value = Some(truth.to_le_bytes());
+            wrong.to_le_bytes()
+        } else {
+            assert_eq!(sent, [work, old, 16, 17, 18]);
+            reference_value.unwrap()
+        };
+        assert_eq!(
+            w.state.objects[VERSION_VALUE].bytes,
+            [&[2][..], &expected].concat()
+        );
+        for key in [PENDING, P1_ACK, COMPLETION, VERSION_VALUE] {
+            assert_eq!(w.state.objects[key].version, 2);
+        }
+        check_cold_publication(&w, policy, permit);
+    }
 }
 
 fn sequential_alias(
