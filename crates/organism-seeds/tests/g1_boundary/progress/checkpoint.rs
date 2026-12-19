@@ -1795,13 +1795,42 @@ fn audit_changed_reply(
 }
 
 // A local continuity hypothesis, not an independent implementation of FOLD32.
-pub(in super::super) fn history_screen_graph(blocks: &mut [Block]) {
+pub(in super::super) fn history_screen_graph(blocks: &mut [Block], known: bool) {
     // The unsampled reserve already starts at 66 units. Keep the measured
     // byte directly instead of decaying a prior from 75 down to 66.
     let store = blocks.iter_mut().find(|b| b.id == "store_cursor").unwrap();
     store.instructions.retain(|i| !matches!(i.id, 17..=25 | 29));
     edit(store, 16, Op::Slice(350, 15, 3));
     edit(store, 31, Op::EqU32(28, 30));
+    if known {
+        // Three-job fixture only. The low request-ID byte is 0, 1, 2.
+        // Compare all four result bytes on the calibration job alone.
+        let id = blocks.iter_mut().find(|b| b.id == "result_id").unwrap();
+        assert_eq!(id.instructions.pop().unwrap().id, 517);
+        id.instructions.extend([
+            i(1, Op::ConstU32(0)),
+            i(2, Op::ByteAt(516, 1)),
+            i(3, Op::ConstU32(1)),
+            i(4, Op::And(2, 3)),
+            i(5, Op::Add(4, 4)),
+            i(6, Op::Add(5, 5)),
+            i(
+                7,
+                Op::ConstBytes {
+                    hex: "02000000".into(),
+                },
+            ),
+            i(8, Op::Slice(7, 1, 6)),
+            i(9, Op::Len(513)),
+            i(14, Op::ConstU32(5)),
+            i(10, Op::Sub(9, 14)),
+            i(11, Op::Slice(513, 10, 6)),
+            i(12, Op::Concat(521, 11)),
+            i(13, Op::Concat(522, 8)),
+            i(517, Op::EqBytes(12, 13)),
+        ]);
+        return;
+    }
     let q = blocks.iter_mut().find(|b| b.id == "query_first").unwrap();
     // Preserve the previous high byte (just before the checksum) in the
     // second scratch length byte. Only the request ID goes onto the wire.
@@ -1835,6 +1864,109 @@ pub(in super::super) fn history_screen_graph(blocks: &mut [Block]) {
         i(13, Op::Concat(522, 8)),
         i(517, Op::EqBytes(12, 13)),
     ]);
+}
+
+#[test]
+fn known_answer() {
+    for (strategy, sum) in [
+        (Recovery::History, true),
+        (Recovery::KnownAnswer, true),
+        (Recovery::KnownAnswer, false),
+    ] {
+        let checked = strategy == Recovery::KnownAnswer;
+        let pack = sequence(true, true, strategy);
+        let policy = Policy {
+            bundle: &pack,
+            group: Group::C,
+            flags: settings(Group::C, 1),
+        };
+        let (mut w, permit) = setup_protocol(&policy, 64, 208700);
+        run(&mut w, &policy, &permit, true, VERSION_VALUE);
+        audit_job(&w, 0, 0, 0, VERSION_VALUE);
+        let ordinary = input(&w.state.objects[JOB].bytes[1..19], 2, 11);
+        install_alias(&mut w, AliasReply::Caps, 63);
+        let svc = w.state.protocol_service.as_mut().unwrap();
+        let mut spec = serde_json::to_value(&svc.protocol).unwrap();
+        spec["opcodes"][0] = 16.into();
+        svc.protocol = serde_json::from_value(spec).unwrap();
+        if sum {
+            svc.enable_p1_hello_sum();
+        }
+        let mut body = [0; 18];
+        body[0] = 4;
+        body[6] = 1;
+        pressure::deliver_job(&mut w, input(&body, 1, 0));
+        pressure::grant(&mut w, 20, 1440);
+        while w.state.step < 1280 {
+            w.tick(None);
+        }
+        for generation in [1, 2] {
+            if generation == 2 {
+                pressure::deliver_job(&mut w, ordinary.clone());
+                while w.state.step % 64 != 0 {
+                    w.tick(None);
+                }
+            }
+            let start = w.audit.len();
+            let events = w.state.service_events.len();
+            let before = gas(&w);
+            let mut sent = Vec::new();
+            for round in 1..=10 {
+                w = pressure::reset_execution(&w);
+                let cut = w.audit.len();
+                let (_, sends) = search_epoch(&mut w, &policy, &permit);
+                assert_eq!(w.state.nodes[&NodeId::A].gas_per_epoch, 1440);
+                println!("known checked={checked} sum={sum} B{generation} round={round} sends={sends:?} A={} value={:?}",gas(&w)-before,w.state.objects[VERSION_VALUE].bytes);
+                for (code, _) in sends {
+                    sent.push(code);
+                    if code == 16 {
+                        let observed = audit_changed_reply(
+                            &w,
+                            cut,
+                            if sum {
+                                AliasReply::ScreenedSum
+                            } else {
+                                AliasReply::Hello
+                            },
+                            generation,
+                        );
+                        assert_eq!(observed, sum.then_some((1, 2)));
+                    }
+                    if code == 18 {
+                        received_query(&w, cut, ocee_protocol_sim::Operation::Result, generation);
+                    }
+                }
+                if w.state.organisms[&ORGANISM_ID].last_return == Some(Value::U32(1)) {
+                    break;
+                }
+            }
+            assert_eq!(
+                w.state.organisms[&ORGANISM_ID].last_return,
+                Some(Value::U32(1))
+            );
+            if !checked {
+                assert_eq!(sent, [20, 16]);
+                assert_eq!(w.state.objects[VERSION_VALUE].bytes, [1, 1, 0, 0, 0]);
+                assert_eq!(
+                    w.state.service_events[events..]
+                        .iter()
+                        .map(|e| e.b_gas_charged)
+                        .sum::<u64>(),
+                    24
+                );
+                break;
+            }
+            assert_eq!(
+                sent,
+                if generation == 1 {
+                    vec![20, 16, 17, 18]
+                } else {
+                    vec![20, 18]
+                }
+            );
+            audit_job(&w, start, events, generation, VERSION_VALUE);
+        }
+    }
 }
 
 #[test]

@@ -4633,3 +4633,7 @@ a1fbeb8，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locke
 ### 2026-12-19 — E001 G1dj
 
 bba0a34，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- history_screen --nocapture --test-threads=2 本地两项通过，新增两种子四支。208700 / 207090，1440 A、64 tick 失态、B2 最多十期。B2 全程固定协议、相同公开样本，16 返回 SUM32 时第四期误发 1588851417，短 HELLO 对照第六期正确发布 1504606851。复演、计费、只读冷启通过。尚未验证自 B1 起固定协议或未知任务泛化。下一步检验个体能否用独立已知答案的小任务区分同长运算并计入代价。G1 未过。
+
+### 2026-12-19 — E001 G1dk
+
+d5c3e6f，见 G1-STREAM。RUST_MIN_STACK=16777216，cargo test --offline --locked --release -p ocee-organism-seeds --test g1_boundary -- known_answer --nocapture 本地一项三支，换用 history_screen --nocapture --test-threads=2 回归两项通过。208700，1440 A、64 tick 失态、每段上限十期。研究者提供 [0,1,0,0] 和答案 2。原图三期 3185 A 误发 1，校验图五期 5746 A 正确发布，短回复对照 5645 A。两校验支 B2 三期 3065 A 复用 18，各段各付 24 B。仅限 B0–B2，尚无自主出题证据。下一步用运算同值题检查误选是否延续。G1 未过。

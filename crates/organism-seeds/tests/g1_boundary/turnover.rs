@@ -32,9 +32,11 @@ enum Recovery {
     Carried,
     Remember,
     History,
+    KnownAnswer,
 }
 fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
-    let history = recovery == Recovery::History;
+    let known = recovery == Recovery::KnownAnswer;
+    let history = known || recovery == Recovery::History;
     let remember = history || recovery == Recovery::Remember;
     let carry = remember || recovery == Recovery::Carried;
     let recovery = if carry { Recovery::Confirmed } else { recovery };
@@ -582,7 +584,7 @@ fn sequence(repair: bool, resume: bool, recovery: Recovery) -> Bundle {
             if remember {
                 epoch::progress::remember_result(blocks);
                 if history {
-                    epoch::progress::history_screen_graph(blocks);
+                    epoch::progress::history_screen_graph(blocks, known);
                 }
             }
         }
